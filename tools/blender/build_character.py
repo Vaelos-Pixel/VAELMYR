@@ -1,11 +1,14 @@
-﻿"""Personnage joueur low-poly stylisé, avec squelette et animations (idle, run, work).
+﻿"""Les six héros jouables de Vaelmyr, avec squelette, animations et texture « peinte » cuite.
 
 Usage : blender --background --factory-startup --python tools/blender/build_character.py
-        [-- --preview chemin.png [--pose idle|run|work] [--frame N]]
+        -- --class gardien|pretre|archer|mage|berserker|assassin|all
+           [--no-bake] [--preview chemin.png [--pose idle|run|work|select] [--frame N]]
 
-Le personnage regarde vers +Y dans Blender (soit -Z dans Godot).
-Chaque partie du corps suit un seul os (skinning rigide) : simple et propre en low-poly.
-Les objets « Weapon » et « Armor » sont séparés pour être affichés/cachés par le jeu.
+Sorties : assets/models/characters/<classe>.glb
+Le personnage regarde vers +Y dans Blender (soit -Z dans Godot). Tous partagent le même
+squelette, donc les mêmes animations. Chaque pièce suit un seul os (skinning rigide).
+Objets : « Body » (corps et tenue), « Weapon » (main droite), « Offhand » (main gauche,
+optionnel). Le jeu affiche les armes quand une arme est équipée.
 """
 
 import math
@@ -18,12 +21,13 @@ from mathutils import Quaternion, Vector
 
 sys.path.insert(0, os.path.dirname(__file__))
 import vlib  # noqa: E402
-from vlib import box, cyl, limb, rounded_box  # noqa: E402
+from vlib import box, cyl, limb, paint, rounded_box  # noqa: E402
 
 FPS = 30
+OUT_DIR = os.path.join(vlib.MODELS_DIR, "characters")
+CLASSES = ["gardien", "pretre", "archer", "mage", "berserker", "assassin"]
 
 BONES = {
-    # nom: (tête, queue, parent)
     "hips": ((0, 0, 0.92), (0, 0, 1.02), None),
     "spine": ((0, 0, 1.02), (0, 0, 1.36), "hips"),
     "head": ((0, 0, 1.40), (0, 0, 1.80), "spine"),
@@ -38,11 +42,11 @@ BONES = {
     "cape": ((0, -0.15, 1.34), (0, -0.22, 0.75), "spine"),
 }
 GROUPS = list(BONES.keys())
+HAND_Z = 0.78
+HAND_X = 0.315
 
 
 class Skinned:
-    """bmesh + poids : chaque pièce ajoutée est liée à un os."""
-
     def __init__(self):
         self.bm = bmesh.new()
         self.dl = self.bm.verts.layers.deform.verify()
@@ -52,83 +56,383 @@ class Skinned:
         gi = GROUPS.index(bone)
         for v in verts:
             v[self.dl][gi] = 1.0
+        return verts
 
 
-def cape_mesh(bm):
-    top_w, bot_w = 0.19, 0.27
-    pts = [(-top_w, -0.15, 1.36), (top_w, -0.15, 1.36), (bot_w, -0.27, 0.68), (-bot_w, -0.27, 0.68)]
-    t = 0.035
-    outer = [bm.verts.new((x, y - t, z)) for x, y, z in pts]
-    inner = [bm.verts.new(p) for p in pts]
-    f_out = bm.faces.new((outer[0], outer[3], outer[2], outer[1]))
-    f_in = bm.faces.new((inner[0], inner[1], inner[2], inner[3]))
-    sides = [bm.faces.new((outer[i], outer[(i + 1) % 4], inner[(i + 1) % 4], inner[i])) for i in range(4)]
-    vlib.paint(bm, [f_out], "cape")
-    vlib.paint(bm, [f_in] + sides, "cape_dark")
-    return outer + inner
+# --- Petites formes ----------------------------------------------------------
+
+def slab(bm, pts, thickness, plane="YZ", center=(0, 0, 0), front="steel", rim="steel_dark"):
+    """Plaque épaisse à partir d'un contour 2D (bouclier, lame de hache…).
+    plane YZ : le contour est en (y, z), l'épaisseur selon X. plane XZ : (x, z), épaisseur Y."""
+    cx, cy, cz = center
+    h = thickness / 2
+
+    def p3(u, v, w):
+        return (cx + w, cy + u, cz + v) if plane == "YZ" else (cx + u, cy + w, cz + v)
+
+    a = [bm.verts.new(p3(u, v, h)) for u, v in pts]
+    b = [bm.verts.new(p3(u, v, -h)) for u, v in pts]
+    fa = bm.faces.new(a)
+    fb = bm.faces.new(list(reversed(b)))
+    n = len(pts)
+    sides = [bm.faces.new((a[i], b[i], b[(i + 1) % n], a[(i + 1) % n])) for i in range(n)]
+    paint(bm, [fa, fb], front)
+    paint(bm, sides, rim)
+    return a + b
 
 
-def build_body(sk):
+def ico(bm, r, loc, color, subdiv=1):
+    verts = bmesh.ops.create_icosphere(bm, subdivisions=subdiv, radius=r)["verts"]
+    bmesh.ops.translate(bm, verts=verts, vec=loc)
+    paint(bm, vlib.faces_of(verts), color)
+    return verts
+
+
+# --- Corps de base -----------------------------------------------------------
+
+def legs(sk, pants, boots, thick=1.0, cuff=None, greaves=None):
     bm = sk.bm
     for side, s in (("L", 1), ("R", -1)):
         x = 0.11 * s
-        # Jambes
-        sk.bind(box(bm, (0.15, 0.27, 0.13), (x, 0.04, 0.065), "boots"), f"shin.{side}")
-        sk.bind(cyl(bm, 0.085, 0.09, 0.14, 6, (x, 0, 0.11), "boots"), f"shin.{side}")
-        sk.bind(limb(bm, (x, 0, 0.22), (x, 0, 0.53), 0.07, 0.08, 6, "pants"), f"shin.{side}")
-        sk.bind(limb(bm, (x, 0, 0.5), (x * 1.04, 0, 0.92), 0.085, 0.105, 6, "pants"), f"thigh.{side}")
-        # Bras
-        ax = 0.26 * s
-        sk.bind(rounded_box(bm, (0.17, 0.17, 0.14), (0.25 * s, 0, 1.33), "tunic_dark"), "spine")
-        sk.bind(limb(bm, (ax, 0, 1.31), (0.29 * s, 0, 1.05), 0.066, 0.06, 6, "tunic"), f"upper_arm.{side}")
-        sk.bind(limb(bm, (0.29 * s, 0, 1.07), (0.31 * s, 0, 0.84), 0.055, 0.05, 6, "skin"), f"forearm.{side}")
-        sk.bind(limb(bm, (0.293 * s, 0, 1.0), (0.31 * s, 0, 0.86), 0.066, 0.062, 6, "leather"), f"forearm.{side}")
-        sk.bind(rounded_box(bm, (0.1, 0.11, 0.12), (0.315 * s, 0.01, 0.78), "skin"), f"forearm.{side}")
-    # Bassin, ceinture, tunique
-    sk.bind(rounded_box(bm, (0.36, 0.25, 0.2), (0, 0, 0.93), "pants"), "hips")
-    sk.bind(cyl(bm, 0.215, 0.195, 0.17, 8, (0, 0, 0.86), "tunic_dark"), "hips")
-    sk.bind(box(bm, (0.41, 0.28, 0.07), (0, 0, 1.0), "belt"), "hips")
-    sk.bind(box(bm, (0.08, 0.03, 0.06), (0, 0.145, 1.0), "gold"), "hips")
-    sk.bind(box(bm, (0.09, 0.06, 0.11), (0.17, 0.1, 0.93), "leather"), "hips")  # sacoche
-    sk.bind(rounded_box(bm, (0.42, 0.28, 0.40), (0, 0, 1.19), "tunic"), "spine")
-    sk.bind(box(bm, (0.06, 0.02, 0.3), (0, 0.142, 1.18), "tunic_dark"), "spine")  # lacet
-    sk.bind(cyl(bm, 0.11, 0.1, 0.06, 8, (0, 0, 1.37), "tunic_dark"), "spine")
-    # Tête
-    sk.bind(cyl(bm, 0.06, 0.06, 0.1, 6, (0, 0, 1.37), "skin"), "head")
-    sk.bind(rounded_box(bm, (0.34, 0.32, 0.34), (0, 0, 1.6), "skin"), "head")
-    sk.bind(rounded_box(bm, (0.37, 0.35, 0.18), (0, -0.015, 1.725), "hair", roundness=0.5), "head")
-    sk.bind(rounded_box(bm, (0.36, 0.13, 0.26), (0, -0.115, 1.6), "hair"), "head")
-    sk.bind(box(bm, (0.31, 0.06, 0.07), (0, 0.15, 1.705), "hair_dark", rot=(0.25, 0, 0)), "head")
-    for s in (1, -1):
-        sk.bind(box(bm, (0.042, 0.02, 0.068), (0.075 * s, 0.163, 1.6), "eye"), "head")
-        sk.bind(box(bm, (0.08, 0.02, 0.022), (0.078 * s, 0.163, 1.68), "hair_dark", rot=(0, 0.12 * s, 0)), "head")
-        sk.bind(box(bm, (0.04, 0.07, 0.09), (0.175 * s, 0.0, 1.585), "skin_shade"), "head")
-    sk.bind(box(bm, (0.05, 0.05, 0.07), (0, 0.172, 1.545), "skin_shade"), "head")
-    # Cape
-    sk.bind(cape_mesh(bm), "cape")
+        sk.bind(box(bm, (0.15 * thick, 0.27, 0.13), (x, 0.04, 0.065), boots), f"shin.{side}")
+        sk.bind(cyl(bm, 0.085 * thick, 0.09 * thick, 0.14, 6, (x, 0, 0.11), boots), f"shin.{side}")
+        if cuff:
+            sk.bind(cyl(bm, 0.1 * thick, 0.105 * thick, 0.07, 6, (x, 0, 0.24), cuff), f"shin.{side}")
+        sk.bind(limb(bm, (x, 0, 0.22), (x, 0, 0.53), 0.07 * thick, 0.08 * thick, 6, pants), f"shin.{side}")
+        if greaves:
+            sk.bind(limb(bm, (x, 0.012, 0.22), (x, 0.012, 0.5), 0.078 * thick, 0.088 * thick, 6, greaves),
+                    f"shin.{side}")
+            sk.bind(rounded_box(bm, (0.13, 0.12, 0.1), (x, 0.05, 0.52), greaves), f"shin.{side}")
+        sk.bind(limb(bm, (x, 0, 0.5), (x * 1.04, 0, 0.92), 0.085 * thick, 0.105 * thick, 6, pants),
+                f"thigh.{side}")
 
 
-def build_armor(sk):
+def arms(sk, sleeve, skin, bracer=None, thick=1.0, shoulder=None, shoulder_size=(0.17, 0.17, 0.14),
+         wide_sleeve=None, glove=None):
     bm = sk.bm
-    sk.bind(rounded_box(bm, (0.47, 0.33, 0.34), (0, 0, 1.21), "steel"), "spine")
-    sk.bind(box(bm, (0.44, 0.31, 0.05), (0, 0, 1.06), "steel_dark"), "spine")
     for side, s in (("L", 1), ("R", -1)):
-        sk.bind(rounded_box(bm, (0.21, 0.22, 0.12), (0.27 * s, 0, 1.39), "steel_dark"), "spine")
-        sk.bind(box(bm, (0.09, 0.03, 0.03), (0.27 * s, 0.11, 1.42), "gold"), "spine")
+        if shoulder:
+            sk.bind(rounded_box(bm, shoulder_size, (0.25 * s, 0, 1.33), shoulder), "spine")
+        sk.bind(limb(bm, (0.26 * s, 0, 1.31), (0.29 * s, 0, 1.05), 0.066 * thick, 0.06 * thick, 6, sleeve),
+                f"upper_arm.{side}")
+        sk.bind(limb(bm, (0.29 * s, 0, 1.07), (0.31 * s, 0, 0.84), 0.055 * thick, 0.05 * thick, 6, skin),
+                f"forearm.{side}")
+        if wide_sleeve:
+            sk.bind(limb(bm, (0.29 * s, 0, 1.09), (0.315 * s, 0, 0.87), 0.075, 0.13, 7, wide_sleeve),
+                    f"forearm.{side}")
+        elif bracer:
+            sk.bind(limb(bm, (0.293 * s, 0, 1.0), (0.31 * s, 0, 0.86), 0.066 * thick, 0.062 * thick, 6, bracer),
+                    f"forearm.{side}")
+        sk.bind(rounded_box(bm, (0.1 * thick, 0.11, 0.12), (HAND_X * s, 0.01, HAND_Z), glove or skin),
+                f"forearm.{side}")
 
 
-def build_weapon(sk):
+def torso(sk, color, pants, belt, buckle="gold", width=1.0, skirt=None, skirt_len=0.17, trim=None):
     bm = sk.bm
-    hx, hz = -0.315, 0.78  # main droite
-    sk.bind(box(bm, (0.035, 0.16, 0.035), (hx, 0.01, hz), "leather"), "forearm.R")
-    sk.bind(box(bm, (0.05, 0.05, 0.05), (hx, -0.09, hz), "gold"), "forearm.R")
-    sk.bind(box(bm, (0.05, 0.04, 0.22), (hx, 0.11, hz), "gold_dark"), "forearm.R")
-    blade = box(bm, (0.02, 0.62, 0.075), (hx, 0.44, hz), "steel")
-    tip = [v for v in blade[0] if v.co.y > 0.5]
-    for v in tip:
-        v.co.z = hz + (v.co.z - hz) * 0.25
-    sk.bind(blade, "forearm.R")
+    sk.bind(rounded_box(bm, (0.36 * width, 0.25, 0.2), (0, 0, 0.93), pants), "hips")
+    if skirt:
+        bottom = 0.92 - skirt_len
+        sk.bind(cyl(bm, 0.22 * width + skirt_len * 0.12, 0.2 * width, skirt_len, 8, (0, 0, bottom), skirt), "hips")
+        if trim:
+            sk.bind(cyl(bm, 0.225 * width + skirt_len * 0.12, 0.222 * width + skirt_len * 0.11, 0.05, 8,
+                        (0, 0, bottom), trim), "hips")
+    sk.bind(box(bm, (0.41 * width, 0.28, 0.07), (0, 0, 1.0), belt), "hips")
+    sk.bind(box(bm, (0.08, 0.03, 0.06), (0, 0.145, 1.0), buckle), "hips")
+    sk.bind(rounded_box(bm, (0.42 * width, 0.28, 0.40), (0, 0, 1.19), color), "spine")
+    sk.bind(cyl(bm, 0.11, 0.1, 0.06, 8, (0, 0, 1.37), color), "spine")
 
+
+def head(sk, skin="skin", hair="hair", style="short", brows=None, eyes=True, ears=True):
+    bm = sk.bm
+    sk.bind(cyl(bm, 0.06, 0.06, 0.1, 6, (0, 0, 1.37), skin), "head")
+    sk.bind(rounded_box(bm, (0.34, 0.32, 0.34), (0, 0, 1.6), skin), "head")
+    if eyes:
+        for s in (1, -1):
+            sk.bind(box(bm, (0.042, 0.02, 0.068), (0.075 * s, 0.163, 1.6), "eye"), "head")
+            sk.bind(box(bm, (0.08, 0.02, 0.022), (0.078 * s, 0.163, 1.68), brows or hair, rot=(0, 0.12 * s, 0)),
+                    "head")
+    if ears:
+        for s in (1, -1):
+            sk.bind(box(bm, (0.04, 0.07, 0.09), (0.175 * s, 0.0, 1.585), skin), "head")
+        sk.bind(box(bm, (0.05, 0.05, 0.07), (0, 0.172, 1.545), skin), "head")
+    if style in ("short", "long"):
+        sk.bind(rounded_box(bm, (0.37, 0.35, 0.18), (0, -0.015, 1.725), hair, roundness=0.5), "head")
+        sk.bind(rounded_box(bm, (0.36, 0.13, 0.26), (0, -0.115, 1.6), hair), "head")
+        sk.bind(box(bm, (0.31, 0.06, 0.07), (0, 0.15, 1.705), hair, rot=(0.25, 0, 0)), "head")
+    if style == "long":
+        sk.bind(rounded_box(bm, (0.36, 0.12, 0.38), (0, -0.13, 1.45), hair), "head")
+        for s in (1, -1):
+            sk.bind(box(bm, (0.06, 0.1, 0.28), (0.17 * s, 0.02, 1.5), hair), "head")
+
+
+def beard(sk, color, long=False):
+    bm = sk.bm
+    sk.bind(rounded_box(bm, (0.3, 0.12, 0.18 if not long else 0.34), (0, 0.13, 1.5 if not long else 1.42),
+                        color), "head")
+    sk.bind(box(bm, (0.2, 0.04, 0.04), (0, 0.18, 1.53), color), "head")  # moustache
+
+
+def cape(sk, outer, inner, length=0.68, width=1.0):
+    bm = sk.bm
+    tw, bw = 0.19 * width, 0.27 * width
+    bot = 1.36 - length
+    pts = [(-tw, -0.15, 1.36), (tw, -0.15, 1.36), (bw, -0.15 - length * 0.18, bot), (-bw, -0.15 - length * 0.18, bot)]
+    t = 0.035
+    o = [bm.verts.new((x, y - t, z)) for x, y, z in pts]
+    i = [bm.verts.new(p) for p in pts]
+    fo = bm.faces.new((o[0], o[3], o[2], o[1]))
+    fi = bm.faces.new((i[0], i[1], i[2], i[3]))
+    sides = [bm.faces.new((o[k], o[(k + 1) % 4], i[(k + 1) % 4], i[k])) for k in range(4)]
+    paint(bm, [fo], outer)
+    paint(bm, [fi] + sides, inner)
+    sk.bind(o + i, "cape")
+
+
+def hood(sk, color, dark, pointy=True):
+    bm = sk.bm
+    sk.bind(rounded_box(bm, (0.43, 0.4, 0.45), (0, -0.085, 1.65), color, roundness=0.45), "head")
+    sk.bind(box(bm, (0.38, 0.04, 0.05), (0, 0.11, 1.84), dark), "head")
+    if pointy:
+        sk.bind(cyl(bm, 0.11, 0.0, 0.25, 5, (0, -0.2, 1.72), color, rot=(-1.9, 0, 0)), "head")
+    sk.bind(cyl(bm, 0.26, 0.2, 0.12, 8, (0, -0.02, 1.33), color), "spine")  # col du capuchon
+
+
+def robe(sk, color, trim, width=1.0):
+    """Longue robe jusqu'aux chevilles (suit le bassin)."""
+    bm = sk.bm
+    sk.bind(cyl(bm, 0.33 * width, 0.21 * width, 0.78, 8, (0, 0, 0.14), color), "hips")
+    sk.bind(cyl(bm, 0.335 * width, 0.33 * width, 0.06, 8, (0, 0, 0.13), trim), "hips")
+    sk.bind(box(bm, (0.12, 0.05, 0.7), (0, 0.23 * width, 0.5), trim, rot=(0.15, 0, 0)), "hips")
+
+
+# --- Armes ---------------------------------------------------------------------
+
+def sword(sk, bone="forearm.R", s=-1, length=0.62, blade="steel", guard="gold_dark"):
+    bm = sk.bm
+    hx = HAND_X * s
+    sk.bind(box(bm, (0.035, 0.16, 0.035), (hx, 0.01, HAND_Z), "leather"), bone)
+    sk.bind(box(bm, (0.05, 0.05, 0.05), (hx, -0.09, HAND_Z), "gold"), bone)
+    sk.bind(box(bm, (0.05, 0.04, 0.22), (hx, 0.11, HAND_Z), guard), bone)
+    v, _ = box(bm, (0.02, length, 0.075), (hx, 0.13 + length / 2, HAND_Z), blade)
+    for vert in v:
+        if vert.co.y > 0.13 + length * 0.8:
+            vert.co.z = HAND_Z + (vert.co.z - HAND_Z) * 0.2
+    sk.bind(v, bone)
+
+
+def dagger(sk, bone, s):
+    bm = sk.bm
+    hx = HAND_X * s
+    sk.bind(box(bm, (0.035, 0.13, 0.035), (hx, 0.01, HAND_Z), "shadow_light"), bone)
+    sk.bind(box(bm, (0.04, 0.035, 0.16), (hx, 0.09, HAND_Z), "steel_dark"), bone)
+    v, _ = box(bm, (0.018, 0.32, 0.06), (hx, 0.26, HAND_Z + 0.01), "steel")
+    for vert in v:
+        if vert.co.y > 0.36:
+            vert.co.z = HAND_Z + 0.04
+    sk.bind(v, bone)
+
+
+def kite_shield(sk):
+    bm = sk.bm
+    pts = [(-0.26, 0.33), (0.26, 0.33), (0.27, -0.05), (0.0, -0.42), (-0.27, -0.05)]
+    c = (HAND_X + 0.11, 0.02, 0.96)
+    sk.bind(slab(bm, pts, 0.05, "YZ", c, "royal", "steel"), "forearm.L")
+    inner = [(u * 0.78, v * 0.78 + 0.01) for u, v in pts]
+    sk.bind(slab(bm, inner, 0.02, "YZ", (c[0] + 0.03, c[1], c[2]), "royal", "royal_dark"), "forearm.L")
+    sk.bind(box(bm, (0.02, 0.08, 0.42), (c[0] + 0.045, c[1], c[2] - 0.02), "gold"), "forearm.L")
+    sk.bind(box(bm, (0.02, 0.3, 0.08), (c[0] + 0.045, c[1], c[2] + 0.08), "gold"), "forearm.L")
+    sk.bind(ico(bm, 0.04, (c[0] + 0.055, c[1], c[2] + 0.08), "gold_dark", 1), "forearm.L")
+
+
+def staff(sk, top="holy"):
+    bm = sk.bm
+    hx = -HAND_X
+    y = 0.03
+    sk.bind(limb(bm, (hx, y, 0.06), (hx, y, 1.86), 0.025, 0.03, 6, "wood_light" if top == "holy" else "bark"),
+            "forearm.R")
+    sk.bind(cyl(bm, 0.038, 0.038, 0.12, 6, (hx, y, HAND_Z - 0.06), "leather"), "forearm.R")
+    if top == "holy":
+        for k in range(10):
+            a = k / 10 * math.tau
+            sk.bind(box(bm, (0.035, 0.06, 0.035), (hx, y + math.cos(a) * 0.14, 2.0 + math.sin(a) * 0.14),
+                        "gold", rot=(-a, 0, 0)), "forearm.R")
+        sk.bind(ico(bm, 0.07, (hx, y, 2.0), "holy", 1), "forearm.R")
+        for a in (0, math.pi / 2):
+            sk.bind(box(bm, (0.02, 0.03, 0.2), (hx, y, 2.0), "holy", rot=(a, 0, 0)), "forearm.R")
+    else:
+        for k in range(3):
+            a = k / 3 * math.tau
+            p = Vector((hx + math.cos(a) * 0.09, y + math.sin(a) * 0.09, 2.02))
+            sk.bind(limb(bm, (hx, y, 1.82), p, 0.028, 0.012, 5, "bark_dark"), "forearm.R")
+        sk.bind(ico(bm, 0.1, (hx, y, 1.98), "crystal", 1), "forearm.R")
+
+
+def bow(sk):
+    bm = sk.bm
+    hx, hz = HAND_X, HAND_Z
+    pts = []
+    for k in range(9):
+        t = -1 + k / 4
+        pts.append(Vector((hx, 0.08 - 0.14 * t * t, hz + 0.62 * t)))
+    for k in range(8):
+        r = 0.032 if 2 <= k <= 5 else 0.022
+        sk.bind(limb(bm, pts[k], pts[k + 1], r, r, 5, "wood_light" if k in (3, 4) else "plank_dark"), "forearm.L")
+    sk.bind(box(bm, (0.045, 0.05, 0.14), (hx, 0.08, hz), "leather"), "forearm.L")
+    sk.bind(limb(bm, pts[0], pts[8], 0.006, 0.006, 4, "cloth_white"), "forearm.L")
+
+
+def quiver(sk):
+    bm = sk.bm
+    a, b = Vector((0.1, -0.19, 0.92)), Vector((-0.12, -0.22, 1.45))
+    sk.bind(limb(bm, a, b, 0.07, 0.075, 7, "leather"), "spine")
+    for k in range(4):
+        off = Vector(((k - 1.5) * 0.025, (k % 2) * 0.02, 0))
+        tip = b + (b - a).normalized() * 0.18 + off
+        sk.bind(limb(bm, b + off, tip, 0.008, 0.008, 4, "wood_light"), "spine")
+        sk.bind(box(bm, (0.01, 0.05, 0.07), tip, "cloth" if k % 2 else "cloth_white"), "spine")
+    sk.bind(limb(bm, (0.19, 0.12, 1.33), (-0.19, -0.14, 0.98), 0.02, 0.02, 4, "belt"), "spine")
+
+
+def axe(sk):
+    bm = sk.bm
+    hx, y = -HAND_X, 0.03
+    sk.bind(limb(bm, (hx, y, 0.3), (hx, y, 1.72), 0.03, 0.032, 6, "bark"), "forearm.R")
+    for z in (HAND_Z - 0.04, 1.05):
+        sk.bind(cyl(bm, 0.04, 0.04, 0.08, 6, (hx, y, z), "leather"), "forearm.R")
+    blade = [(0.04, 0.14), (0.3, 0.24), (0.36, 0.0), (0.3, -0.24), (0.04, -0.12)]
+    sk.bind(slab(bm, blade, 0.04, "YZ", (hx, y, 1.56), "steel", "steel_dark"), "forearm.R")
+    sk.bind(slab(bm, [(-u, v) for u, v in reversed(blade)], 0.04, "YZ", (hx, y, 1.56), "steel", "steel_dark"),
+            "forearm.R")
+    sk.bind(box(bm, (0.07, 0.1, 0.3), (hx, y, 1.56), "metal_dark"), "forearm.R")
+    sk.bind(cyl(bm, 0.035, 0.0, 0.12, 5, (hx, y, 1.72), "steel_dark"), "forearm.R")
+
+
+# --- Les six classes ---------------------------------------------------------
+
+def build_gardien(body, weapon, offhand):
+    legs(body, "steel_dark", "steel", greaves="steel")
+    torso(body, "steel", "steel_dark", "belt", skirt="royal", skirt_len=0.26, trim="gold", width=1.08)
+    bm = body.bm
+    body.bind(box(bm, (0.24, 0.04, 0.5), (0, 0.15, 1.05), "royal"), "spine")  # tabard
+    body.bind(box(bm, (0.1, 0.05, 0.1), (0, 0.17, 1.22), "gold", rot=(0, math.pi / 4, 0)), "spine")
+    arms(body, "royal_dark", "steel_dark", bracer="steel", thick=1.08, shoulder="steel",
+         shoulder_size=(0.24, 0.25, 0.16), glove="steel_dark")
+    for s in (1, -1):
+        body.bind(box(bm, (0.2, 0.22, 0.03), (0.27 * s, 0, 1.42), "gold"), "spine")
+    head(body, "skin", "hair", "none", eyes=False, ears=False)
+    body.bind(rounded_box(bm, (0.41, 0.41, 0.43), (0, 0.0, 1.63), "steel", roundness=0.3), "head")
+    body.bind(box(bm, (0.32, 0.06, 0.055), (0, 0.19, 1.63), "shadow"), "head")  # visière
+    for k in range(3):
+        body.bind(box(bm, (0.025, 0.05, 0.1), (-0.05 + k * 0.05, 0.19, 1.52), "shadow"), "head")
+    body.bind(box(bm, (0.05, 0.05, 0.36), (0, 0.2, 1.6), "steel_dark"), "head")  # arête
+    body.bind(box(bm, (0.07, 0.36, 0.16), (0, -0.03, 1.88), "blood"), "head")  # plumet
+    body.bind(box(bm, (0.08, 0.12, 0.2), (0, -0.2, 1.8), "blood", rot=(0.5, 0, 0)), "head")
+    cape(body, "royal", "royal_dark", length=0.85)
+    sword(weapon)
+    kite_shield(offhand)
+
+
+def build_pretre(body, weapon, offhand):
+    legs(body, "robe_shade", "leather")
+    robe(body, "robe_white", "gold")
+    torso(body, "robe_white", "robe_white", "gold", buckle="holy")
+    bm = body.bm
+    for s in (1, -1):  # étole
+        body.bind(box(bm, (0.07, 0.03, 0.42), (0.09 * s, 0.145, 1.17), "gold"), "spine")
+    body.bind(box(bm, (0.12, 0.04, 0.04), (0, 0.16, 1.25), "holy"), "spine")
+    body.bind(box(bm, (0.04, 0.04, 0.14), (0, 0.16, 1.25), "holy"), "spine")
+    arms(body, "robe_white", "skin", wide_sleeve="robe_shade")
+    body.bind(rounded_box(bm, (0.48, 0.34, 0.14), (0, -0.01, 1.36), "gold"), "spine")  # camail doré
+    head(body, "skin", "hair_blond", "long")
+    cape(body, "robe_shade", "robe_white", length=0.95, width=1.1)
+    body.bind(box(bm, (0.14, 0.1, 0.18), (-0.2, 0.06, 0.88), "blood"), "hips")  # livre de prières
+    body.bind(box(bm, (0.15, 0.08, 0.02), (-0.2, 0.06, 0.98), "gold"), "hips")
+    staff(weapon, "holy")
+
+
+def build_archer(body, weapon, offhand):
+    legs(body, "pants", "leather", cuff="forest_dark")
+    torso(body, "leather", "pants", "belt", skirt="forest", skirt_len=0.22, trim="forest_dark")
+    bm = body.bm
+    body.bind(box(bm, (0.3, 0.04, 0.3), (0, 0.14, 1.17), "forest"), "spine")
+    arms(body, "forest_dark", "skin", bracer="leather", glove="leather")
+    head(body, "skin", "hair_blond", "short")
+    hood(body, "forest", "forest_dark")
+    cape(body, "forest", "forest_dark", length=0.6, width=0.95)
+    quiver(body)
+    body.bind(box(bm, (0.1, 0.06, 0.12), (0.18, 0.1, 0.93), "leather"), "hips")
+    bow(weapon)
+
+
+def build_mage(body, weapon, offhand):
+    legs(body, "purple_dark", "boots")
+    robe(body, "purple", "gold")
+    torso(body, "purple", "purple_dark", "gold", buckle="crystal")
+    bm = body.bm
+    body.bind(box(bm, (0.08, 0.04, 0.4), (0, 0.145, 1.17), "gold"), "spine")
+    arms(body, "purple", "skin", wide_sleeve="purple_dark")
+    head(body, "skin", "hair_white", "long", brows="hair_white")
+    beard(body, "hair_white", long=True)
+    body.bind(cyl(bm, 0.34, 0.33, 0.04, 10, (0, 0, 1.73), "purple_dark"), "head")
+    body.bind(cyl(bm, 0.2, 0.18, 0.06, 8, (0, 0, 1.76), "gold"), "head")
+    v, _ = cyl(bm, 0.19, 0.0, 0.5, 8, (0, 0, 1.77), "purple")
+    for vert in v:  # pointe du chapeau penchée vers l'arrière
+        k = max(0.0, vert.co.z - 1.9) / 0.4
+        vert.co.y -= 0.22 * k * k
+    body.bind(v, "head")
+    cape(body, "purple_dark", "purple", length=0.9, width=1.05)
+    body.bind(box(bm, (0.1, 0.07, 0.12), (0.2, 0.08, 0.9), "leather"), "hips")
+    body.bind(ico(bm, 0.035, (0.2, 0.12, 0.85), "crystal", 1), "hips")
+    staff(weapon, "crystal")
+
+
+def build_berserker(body, weapon, offhand):
+    legs(body, "leather", "fur_dark", thick=1.15, cuff="fur")
+    torso(body, "skin_tan", "leather", "belt", buckle="steel", width=1.2, skirt="fur_dark", skirt_len=0.2)
+    bm = body.bm
+    for s in (1, -1):  # peintures de guerre
+        body.bind(box(bm, (0.04, 0.02, 0.16), (0.1 * s, 0.142, 1.22), "warpaint", rot=(0, 0.3 * s, 0)), "spine")
+    body.bind(limb(bm, (0.24, 0.14, 1.36), (-0.22, 0.14, 1.02), 0.025, 0.025, 4, "belt"), "spine")
+    arms(body, "skin_tan", "skin_tan", bracer="leather", thick=1.3, shoulder="fur", shoulder_size=(0.3, 0.3, 0.2),
+         glove="skin_tan")
+    body.bind(rounded_box(bm, (0.62, 0.4, 0.18), (0, -0.04, 1.39), "fur", roundness=0.5), "spine")
+    head(body, "skin_tan", "beard", "long", brows="beard")
+    beard(body, "beard", long=True)
+    body.bind(box(bm, (0.07, 0.05, 0.16), (0, 0.17, 1.28), "beard"), "head")  # tresse
+    body.bind(box(bm, (0.04, 0.04, 0.04), (0, 0.17, 1.2), "steel"), "head")
+    body.bind(rounded_box(bm, (0.38, 0.37, 0.18), (0, -0.01, 1.74), "steel_dark"), "head")
+    body.bind(box(bm, (0.04, 0.04, 0.14), (0, 0.19, 1.66), "steel_dark"), "head")
+    for s in (1, -1):
+        body.bind(limb(bm, (0.17 * s, 0, 1.76), (0.27 * s, 0.04, 1.88), 0.055, 0.04, 6, "horn"), "head")
+        body.bind(limb(bm, (0.27 * s, 0.04, 1.88), (0.29 * s, 0.1, 2.02), 0.04, 0.008, 5, "horn"), "head")
+    axe(weapon)
+
+
+def build_assassin(body, weapon, offhand):
+    legs(body, "shadow", "shadow_light", thick=0.92)
+    torso(body, "shadow_light", "shadow", "belt", buckle="steel", width=0.92, skirt="shadow", skirt_len=0.3,
+          trim="blood")
+    bm = body.bm
+    for k in range(3):  # sangles et couteaux
+        body.bind(box(bm, (0.36, 0.02, 0.03), (0, 0.13, 1.08 + k * 0.1), "belt", rot=(0, 0.4, 0)), "spine")
+        body.bind(box(bm, (0.02, 0.04, 0.12), (-0.12 + k * 0.06, 0.15, 1.0), "steel"), "hips")
+    arms(body, "shadow", "shadow_light", bracer="belt", thick=0.92, glove="shadow")
+    head(body, "skin", "hair_black", "short", brows="hair_black")
+    body.bind(rounded_box(bm, (0.36, 0.2, 0.16), (0, 0.08, 1.5), "blood"), "head")  # masque
+    body.bind(box(bm, (0.08, 0.05, 0.28), (0.12, -0.16, 1.36), "blood", rot=(0.4, 0, 0.3)), "head")
+    hood(body, "shadow", "shadow_light", pointy=True)
+    cape(body, "shadow", "blood", length=0.78, width=0.9)
+    dagger(weapon, "forearm.R", -1)
+    dagger(offhand, "forearm.L", 1)
+
+
+BUILDERS = {
+    "gardien": build_gardien, "pretre": build_pretre, "archer": build_archer,
+    "mage": build_mage, "berserker": build_berserker, "assassin": build_assassin,
+}
+
+
+# --- Squelette et animations ----------------------------------------------
 
 def make_armature():
     arm_data = bpy.data.armatures.new("Armature")
@@ -137,13 +441,13 @@ def make_armature():
     vlib.select_only([arm])
     bpy.ops.object.mode_set(mode="EDIT")
     eb = {}
-    for name, (head, tail, parent) in BONES.items():
+    for name, (h, t, parent) in BONES.items():
         b = arm_data.edit_bones.new(name)
-        b.head, b.tail = head, tail
+        b.head, b.tail = h, t
         b.roll = 0.0
         if parent:
             b.parent = eb[parent]
-            b.use_connect = Vector(head) == Vector(BONES[parent][1])
+            b.use_connect = Vector(h) == Vector(BONES[parent][1])
         eb[name] = b
     bpy.ops.object.mode_set(mode="OBJECT")
     for pb in arm.pose.bones:
@@ -156,15 +460,11 @@ def skinned_object(name, sk, mat, arm):
     for g in GROUPS:
         obj.vertex_groups.new(name=g)
     obj.parent = arm
-    mod = obj.modifiers.new("Armature", "ARMATURE")
-    mod.object = arm
+    obj.modifiers.new("Armature", "ARMATURE").object = arm
     return obj
 
 
-# --- Animation --------------------------------------------------------------
-
 def world_rot(arm, bone, axis, deg):
-    """Rotation autour d'un axe du monde (au repos), exprimée dans l'espace local de l'os."""
     m = arm.data.bones[bone].matrix_local.to_3x3().inverted()
     return Quaternion((m @ Vector(axis)).normalized(), math.radians(deg))
 
@@ -173,7 +473,6 @@ X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
 
 
 def pose(arm, frame, rots, hips_z=0.0):
-    """rots : {os: [(axe, degrés), ...]} ; les os absents reviennent au repos."""
     for pb in arm.pose.bones:
         q = Quaternion()
         for axis, deg in rots.get(pb.name, []):
@@ -189,22 +488,22 @@ def new_action(arm, name):
     act.use_fake_user = True
     arm.animation_data_create()
     arm.animation_data.action = act
-    return act
 
 
-def anim_idle(arm):
+def anim_idle(arm, staff_hold=False):
     new_action(arm, "idle")
     n = 60
     for f in range(0, n + 1, 5):
         t = f / n * math.tau
         b = math.sin(t)
+        r_arm = [(Y, 7 + 2 * b), (X, 3)] if not staff_hold else [(Y, 4), (X, 12 + 1.5 * b)]
         pose(arm, f, {
             "spine": [(X, -2 - 1.5 * b)],
             "head": [(X, 1.5 * b), (Z, 3 * math.sin(t * 0.5))],
             "upper_arm.L": [(Y, -7 - 2 * b), (X, 3)],
-            "upper_arm.R": [(Y, 7 + 2 * b), (X, 3)],
+            "upper_arm.R": r_arm,
             "forearm.L": [(X, 14 + 3 * b)],
-            "forearm.R": [(X, 14 + 3 * b)],
+            "forearm.R": [(X, 14 + 3 * b)] if not staff_hold else [(X, 22)],
             "cape": [(X, -7 - 3 * b)],
         }, hips_z=-0.008 * (1 + b))
 
@@ -232,16 +531,9 @@ def anim_run(arm):
 
 
 def anim_work(arm):
-    """Coup de haut en bas (récolte / attaque), en boucle."""
     new_action(arm, "work")
-    keys = [  # (frame, bras droit vers l'avant, coude, torsion, buste)
-        (0, 20, 30, 0, -4),
-        (8, 165, 40, -18, 6),
-        (11, 170, 30, -20, 8),
-        (15, 25, 5, 14, -16),
-        (18, 15, 15, 10, -12),
-        (26, 20, 30, 0, -4),
-    ]
+    keys = [(0, 20, 30, 0, -4), (8, 165, 40, -18, 6), (11, 170, 30, -20, 8),
+            (15, 25, 5, 14, -16), (18, 15, 15, 10, -12), (26, 20, 30, 0, -4)]
     for f, arm_deg, elbow, twist, lean in keys:
         pose(arm, f, {
             "spine": [(X, lean), (Z, twist)],
@@ -258,37 +550,63 @@ def anim_work(arm):
         }, hips_z=-0.04)
 
 
-def main():
-    args = vlib.cli_args()
+def anim_select(arm):
+    """Pose héroïque jouée quand on choisit le héros sur l'écran de sélection."""
+    new_action(arm, "select")
+    keys = [(0, 0, 0, 0), (10, 150, 40, -10), (22, 165, 25, -12), (40, 165, 25, -12), (55, 0, 0, 0)]
+    for f, up, elbow, lean in keys:
+        pose(arm, f, {
+            "spine": [(X, lean * 0.4)],
+            "head": [(X, -lean * 0.6)],
+            "upper_arm.R": [(X, up), (Y, 12 if up else 7)],
+            "forearm.R": [(X, elbow + 14)],
+            "upper_arm.L": [(Y, -7 - up * 0.1)],
+            "forearm.L": [(X, 14 + up * 0.15)],
+            "cape": [(X, -7 - up * 0.12)],
+        })
+
+
+def build_class(name, bake=True):
     mat = vlib.setup()
     bpy.context.scene.render.fps = FPS
     arm = make_armature()
-    body, armor, weapon = Skinned(), Skinned(), Skinned()
-    build_body(body)
-    build_armor(armor)
-    build_weapon(weapon)
-    objs = [skinned_object("Body", body, mat, arm), skinned_object("Armor", armor, mat, arm),
-            skinned_object("Weapon", weapon, mat, arm)]
-    anim_idle(arm)
+    body, weapon, offhand = Skinned(), Skinned(), Skinned()
+    BUILDERS[name](body, weapon, offhand)
+    objs = [skinned_object("Body", body, mat, arm), skinned_object("Weapon", weapon, mat, arm)]
+    if len(offhand.bm.verts):
+        objs.append(skinned_object("Offhand", offhand, mat, arm))
+    else:
+        offhand.bm.free()
+    anim_idle(arm, staff_hold=name in ("pretre", "mage", "berserker"))
     anim_run(arm)
     anim_work(arm)
+    anim_select(arm)
+    if bake:
+        vlib.painted_bake(objs, f"hero_{name}", size=1024, height=2.0, rest_armature=arm)
     arm.animation_data.action = bpy.data.actions["idle"]
-    for o in objs:
-        print(f"[Vaelmyr] {o.name}: {len(o.data.polygons)} faces")
-    vlib.export_glb([arm] + objs, "character.glb", animations=True)
+    os.makedirs(OUT_DIR, exist_ok=True)
+    vlib.select_only([arm] + objs)
+    bpy.ops.export_scene.gltf(
+        filepath=os.path.join(OUT_DIR, name + ".glb"), export_format="GLB", use_selection=True,
+        export_yup=True, export_apply=True, export_animations=True, export_animation_mode="ACTIONS",
+        export_force_sampling=True, export_def_bones=True)
+    print(f"[Vaelmyr] {name}.glb : " + ", ".join(f"{o.name} {len(o.data.polygons)} faces" for o in objs))
+    return arm, objs
 
-    if "--preview" in args:
+
+def main():
+    args = vlib.cli_args()
+    which = args[args.index("--class") + 1] if "--class" in args else "all"
+    names = CLASSES if which == "all" else [which]
+    for name in names:
+        arm, objs = build_class(name, bake="--no-bake" not in args)
+    if "--preview" in args and len(names) == 1:
         path = args[args.index("--preview") + 1]
         posename = args[args.index("--pose") + 1] if "--pose" in args else "idle"
         frame = int(args[args.index("--frame") + 1]) if "--frame" in args else 0
         arm.animation_data.action = bpy.data.actions[posename]
         bpy.context.scene.frame_set(frame)
-        if "--rest" in args:
-            for o in objs:
-                o.modifiers["Armature"].show_render = False
-        if "--no-gear" in args:
-            objs[1].hide_render = True
-        vlib.preview_setup(path, (2.2, 3.6, 2.0), (0, 0, 0.95), res=(900, 1000), lens=55, ground=8, sun_z=160)
+        vlib.preview_setup(path, (2.2, 3.6, 2.0), (0, 0, 1.0), res=(900, 1000), lens=50, ground=8, sun_z=160)
         bpy.ops.render.render(write_still=True)
 
 

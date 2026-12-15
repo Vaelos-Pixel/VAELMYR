@@ -43,10 +43,9 @@ var _action_anim_time := 0.0 ## garde l'animation de coup affichée après une a
 @onready var health: Health = $Health
 @onready var inventory: Inventory = $Inventory
 @onready var model: Node3D = $Model
-## Le modèle vient de assets/models/character.glb (généré par tools/blender/build_character.py).
-@onready var weapon_visual: Node3D = model.find_child("Weapon", true, false)
-@onready var armor_visual: Node3D = model.find_child("Armor", true, false)
-@onready var anim: AnimationPlayer = model.find_child("AnimationPlayer", true, false)
+## Le héros (assets/models/characters/<id>.glb) est chargé dans Model au démarrage.
+var weapon_visuals: Array[Node3D] = []
+var anim: AnimationPlayer
 @onready var collision: CollisionShape3D = $CollisionShape3D
 
 
@@ -54,6 +53,7 @@ func _ready() -> void:
 	add_to_group("players")
 	spawn_position = global_position
 	health.died.connect(_on_died)
+	_load_hero(GameData.selected_hero)
 	if anim:
 		for anim_name in ["idle", "run", "work"]:
 			if anim.has_animation(anim_name):
@@ -211,6 +211,21 @@ func _physics_process(delta: float) -> void:
 	_update_animation()
 
 
+func _load_hero(id: String) -> void:
+	var scene := load(GameData.hero_model_path(id)) as PackedScene
+	if scene == null:
+		scene = load(GameData.hero_model_path("gardien"))
+	var hero: Node3D = scene.instantiate()
+	hero.name = "Hero"
+	model.add_child(hero)
+	weapon_visuals.clear()
+	for part in ["Weapon", "Offhand"]:
+		var node := hero.find_child(part, true, false) as Node3D
+		if node:
+			weapon_visuals.append(node)
+	anim = hero.find_child("AnimationPlayer", true, false)
+
+
 func _update_animation() -> void:
 	if anim == null:
 		return
@@ -304,8 +319,8 @@ func _refresh_equipment() -> void:
 	var armor: String = equipment["armor"]
 	var bonus: float = GameData.ITEMS[armor].get("max_health", 0.0) if armor != "" else 0.0
 	health.set_max(BASE_MAX_HEALTH + bonus)
-	weapon_visual.visible = equipment["weapon"] != ""
-	armor_visual.visible = armor != ""
+	for node in weapon_visuals:
+		node.visible = equipment["weapon"] != ""
 	equipment_changed.emit()
 
 

@@ -20,6 +20,36 @@ const RECIPES := [
 
 const SLOT_NAMES := {"weapon": "Arme", "armor": "Armure"}
 
+## Les six héros jouables. Modèles : assets/models/characters/<id>.glb
+## (générés par tools/blender/build_character.py). Stats d'affichage, de 1 à 5.
+const HEROES := [
+	{"id": "gardien", "name": "Gardien", "role": "Tank · protège le groupe",
+		"desc": "Chevalier en armure de plaques. Bouclier levé, il encaisse les coups pour que ses alliés tiennent debout.",
+		"stats": {"Attaque": 2, "Défense": 5, "Soutien": 2, "Mobilité": 1}},
+	{"id": "pretre", "name": "Prêtre", "role": "Soigneur",
+		"desc": "Porteur de la flamme sacrée. Il soigne ses compagnons et repousse les ténèbres avec son bâton béni.",
+		"stats": {"Attaque": 1, "Défense": 2, "Soutien": 5, "Mobilité": 2}},
+	{"id": "archer", "name": "Archer", "role": "Dégâts à distance",
+		"desc": "Chasseur des forêts de Vaelmyr. Rapide et précis, il frappe de loin avant que l'ennemi n'approche.",
+		"stats": {"Attaque": 4, "Défense": 2, "Soutien": 1, "Mobilité": 4}},
+	{"id": "mage", "name": "Mage", "role": "Magie de zone",
+		"desc": "Érudit des arcanes. Son cristal canalise des sorts qui balaient des groupes entiers d'ennemis.",
+		"stats": {"Attaque": 5, "Défense": 1, "Soutien": 2, "Mobilité": 2}},
+	{"id": "berserker", "name": "Berserker", "role": "Corps à corps dévastateur",
+		"desc": "Guerrier du Nord à la hache géante. Plus il est blessé, plus sa rage le rend redoutable.",
+		"stats": {"Attaque": 5, "Défense": 3, "Soutien": 1, "Mobilité": 3}},
+	{"id": "assassin", "name": "Assassin", "role": "Frappe rapide et furtive",
+		"desc": "Lame de l'ombre. Il se glisse derrière ses cibles et frappe avec ses deux dagues.",
+		"stats": {"Attaque": 4, "Défense": 1, "Soutien": 1, "Mobilité": 5}},
+]
+
+## Héros choisi sur l'écran de sélection (gardé pendant toute la partie).
+static var selected_hero := "gardien"
+
+
+static func hero_model_path(id: String) -> String:
+	return "res://assets/models/characters/%s.glb" % id
+
 
 static func item_name(id: String) -> String:
 	if ITEMS.has(id):

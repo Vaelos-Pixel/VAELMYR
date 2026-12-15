@@ -15,9 +15,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MODELS_DIR = os.path.join(ROOT, "assets", "models")
 TEX_DIR = os.path.join(ROOT, "assets", "textures")
 
-# Grille 8x8 de cases de 16 px -> image 128x128. L'ordre compte : ajouter à la fin.
+# Grille 16x16 de cases de 16 px -> image 256x256. L'ordre compte : ajouter à la fin.
 CELL = 16
-GRID = 8
+GRID = 16
 PALETTE = {
     # Nature
     "bark": (0.42, 0.28, 0.17), "bark_dark": (0.30, 0.19, 0.12),
@@ -38,7 +38,7 @@ PALETTE = {
     "slate": (0.36, 0.38, 0.44), "slate_dark": (0.26, 0.28, 0.33),
     "stone_light": (0.78, 0.75, 0.68), "stone": (0.64, 0.61, 0.55), "stone_dark": (0.50, 0.47, 0.43),
     "path": (0.62, 0.52, 0.38), "window": (0.20, 0.25, 0.32), "door": (0.40, 0.26, 0.16),
-    "gold": (0.95, 0.75, 0.25), "gold_dark": (0.72, 0.52, 0.16),
+    "gold": (0.97, 0.80, 0.36), "gold_dark": (0.72, 0.52, 0.16),
     "water": (0.25, 0.52, 0.70), "water_light": (0.45, 0.72, 0.85),
     "apple": (0.80, 0.22, 0.18), "bread": (0.85, 0.62, 0.32), "lamp_glow": (1.0, 0.88, 0.55),
     # Personnage
@@ -48,6 +48,16 @@ PALETTE = {
     "pants": (0.42, 0.33, 0.25), "boots": (0.26, 0.18, 0.13), "belt": (0.36, 0.23, 0.14),
     "cape": (0.58, 0.16, 0.18), "cape_dark": (0.42, 0.11, 0.13),
     "leather": (0.55, 0.37, 0.22), "steel": (0.72, 0.74, 0.78), "steel_dark": (0.48, 0.50, 0.56),
+    # Classes
+    "robe_white": (0.93, 0.90, 0.83), "robe_shade": (0.78, 0.74, 0.66),
+    "purple": (0.44, 0.25, 0.62), "purple_dark": (0.29, 0.15, 0.42),
+    "forest": (0.30, 0.46, 0.24), "forest_dark": (0.19, 0.31, 0.16),
+    "fur": (0.66, 0.55, 0.42), "fur_dark": (0.45, 0.35, 0.26), "horn": (0.90, 0.84, 0.70),
+    "crystal": (0.45, 0.88, 0.98), "shadow": (0.15, 0.15, 0.19), "shadow_light": (0.27, 0.27, 0.33),
+    "blood": (0.58, 0.10, 0.12), "steel_blue": (0.52, 0.60, 0.74), "beard": (0.70, 0.36, 0.16),
+    "skin_tan": (0.80, 0.57, 0.42), "holy": (1.0, 0.93, 0.62), "warpaint": (0.20, 0.30, 0.62),
+    "royal": (0.20, 0.30, 0.62), "royal_dark": (0.13, 0.20, 0.44), "hair_blond": (0.88, 0.74, 0.44),
+    "hair_white": (0.86, 0.86, 0.88), "hair_black": (0.16, 0.13, 0.12), "wood_light": (0.80, 0.62, 0.40),
 }
 NAMES = list(PALETTE.keys())
 assert len(NAMES) <= GRID * GRID
@@ -291,6 +301,108 @@ def preview_setup(path, cam_loc, cam_target, res=(1600, 900), lens=50, ground=60
     scene.render.filepath = path
     scene.view_settings.view_transform = "Standard"
     return cam
+
+
+def painted_bake(objs, name, size=1024, height=1.9, light=(0.35, -0.55, 0.75), ao_dist=0.35,
+                 rest_armature=None, samples=24):
+    """Texture « peinte à la main » : couleur de palette x occlusion ambiante x lumière douce
+    x dégradé vertical x léger bruit, cuite (Cycles) dans une image propre au modèle.
+
+    Les objets reçoivent un nouveau dépliage UV ; l'ancien (palette) est supprimé ensuite.
+    """
+    scene = bpy.context.scene
+    if rest_armature is not None:
+        rest_armature.data.pose_position = "REST"
+    bpy.context.view_layer.update()
+    pal_uv = objs[0].data.uv_layers[0].name  # UV de la palette (créées par bmesh)
+    img = bpy.data.images.new(name, size, size, alpha=False)
+
+    # Matériau de cuisson (partagé)
+    pal = bpy.data.images.get("palette")
+    bake_mat = bpy.data.materials.new(name + "_bake")
+    bake_mat.use_nodes = True
+    nt = bake_mat.node_tree
+    nt.nodes.clear()
+    N, L = nt.nodes.new, nt.links.new
+    uvn = N("ShaderNodeUVMap"); uvn.uv_map = pal_uv
+    tex = N("ShaderNodeTexImage"); tex.image = pal; tex.interpolation = "Closest"
+    L(uvn.outputs["UV"], tex.inputs["Vector"])
+    ao = N("ShaderNodeAmbientOcclusion"); ao.samples = 16; ao.inputs["Distance"].default_value = ao_dist
+    ao_map = N("ShaderNodeMapRange")
+    ao_map.inputs["To Min"].default_value, ao_map.inputs["To Max"].default_value = 0.5, 1.0
+    L(ao.outputs["AO"], ao_map.inputs["Value"])
+    geo = N("ShaderNodeNewGeometry")
+    dot = N("ShaderNodeVectorMath"); dot.operation = "DOT_PRODUCT"
+    dot.inputs[1].default_value = Vector(light).normalized()
+    L(geo.outputs["Normal"], dot.inputs[0])
+    lam = N("ShaderNodeMapRange")
+    lam.inputs["From Min"].default_value, lam.inputs["From Max"].default_value = -1.0, 1.0
+    lam.inputs["To Min"].default_value, lam.inputs["To Max"].default_value = 0.72, 1.12
+    L(dot.outputs["Value"], lam.inputs["Value"])
+    sep = N("ShaderNodeSeparateXYZ")
+    L(geo.outputs["Position"], sep.inputs["Vector"])
+    grad = N("ShaderNodeMapRange")
+    grad.inputs["From Min"].default_value, grad.inputs["From Max"].default_value = 0.0, height
+    grad.inputs["To Min"].default_value, grad.inputs["To Max"].default_value = 0.82, 1.06
+    L(sep.outputs["Z"], grad.inputs["Value"])
+    noise = N("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 18.0
+    noise.inputs["Detail"].default_value = 3.0
+    L(geo.outputs["Position"], noise.inputs["Vector"])
+    nmap = N("ShaderNodeMapRange")
+    nmap.inputs["To Min"].default_value, nmap.inputs["To Max"].default_value = 0.92, 1.08
+    L(noise.outputs["Fac"], nmap.inputs["Value"])
+    color = tex.outputs["Color"]
+    for factor in (ao_map, lam, grad, nmap):
+        mix = N("ShaderNodeMix"); mix.data_type = "RGBA"; mix.blend_type = "MULTIPLY"
+        mix.inputs["Factor"].default_value = 1.0
+        L(color, mix.inputs["A"])
+        L(factor.outputs["Result"], mix.inputs["B"])
+        color = mix.outputs["Result"]
+    emit = N("ShaderNodeEmission")
+    L(color, emit.inputs["Color"])
+    out = N("ShaderNodeOutputMaterial")
+    L(emit.outputs["Emission"], out.inputs["Surface"])
+    target = N("ShaderNodeTexImage"); target.image = img
+    nt.nodes.active = target
+
+    # Nouveau dépliage commun à tous les objets
+    for o in objs:
+        o.data.materials.clear()
+        o.data.materials.append(bake_mat)
+        o.data.uv_layers.new(name="Bake")
+        o.data.uv_layers.active = o.data.uv_layers["Bake"]
+    select_only(objs)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0.004, area_weight=0.0)
+    bpy.ops.uv.pack_islands(margin=0.004, rotate=True)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = samples
+    scene.cycles.device = "CPU"
+    scene.render.bake.margin = 4
+    select_only(objs)
+    bpy.ops.object.bake(type="EMIT")
+    img.pack()  # intégrée au .glb, pas de fichier à part
+
+    # Matériau final : texture cuite, filtrage lisse
+    final = bpy.data.materials.new(name)
+    final.use_nodes = True
+    fnt = final.node_tree
+    bsdf = fnt.nodes["Principled BSDF"]
+    bsdf.inputs["Roughness"].default_value = 1.0
+    ftex = fnt.nodes.new("ShaderNodeTexImage"); ftex.image = img
+    fnt.links.new(ftex.outputs["Color"], bsdf.inputs["Base Color"])
+    for o in objs:
+        o.data.materials.clear()
+        o.data.materials.append(final)
+        o.data.uv_layers.remove(o.data.uv_layers[pal_uv])
+    if rest_armature is not None:
+        rest_armature.data.pose_position = "POSE"
+    scene.render.engine = "BLENDER_EEVEE"
+    return img
 
 
 def cli_args():
