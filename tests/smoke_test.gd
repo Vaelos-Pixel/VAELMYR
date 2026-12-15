@@ -97,11 +97,15 @@ func _run() -> void:
 	# Roulade : invulnérable pendant la roulade
 	await _wait_until(func() -> bool: return player.roll_cooldown <= 0.0, 3.0)
 	var hp := player.health.current
+	var goal := player.global_position + Vector3(0, 0, 12)
+	player.move_to(goal)
 	player.roll(Vector3(1, 0, 0))
 	_check(player.is_rolling(), "roulade lancée")
 	player.take_damage(10.0)
 	_check(player.health.current == hp, "invulnérable pendant la roulade")
 	await _wait_until(func() -> bool: return not player.is_rolling(), 2.0)
+	_check(player._move_target != null, "après la roulade, le héros reprend sa course sans recliquer")
+	player._move_target = null
 
 	# Quête de classe (Gardien) : pierres, 3 loups, puis forger la lame chez Brann
 	var cq := player.class_quest_id()
@@ -115,12 +119,33 @@ func _run() -> void:
 	await _go_to(main.get_node("Station_forge"))
 	_check(player.craft("lame_gardien"), "lame du Gardien forgée")
 	_check(player.quest_state(cq) == "done" and player.equipment["weapon"] == "lame_gardien", "quête terminée, arme équipée")
-	_check(player.skill_set() == GameData.SKILL_SETS["gardien"], "3 compétences du Gardien")
+	_check(player.skill_set() == ClassData.KITS["gardien"]["skills"], "6 compétences du Gardien (notes)")
+	player.level = maxi(player.level, 8)
 	player.use_ability("w")
-	_check(player.buffs.has("guard"), "Rempart actif")
+	_check(player.buffs.has("bastion"), "Bastion d'Acier actif")
+	var hp2 := player.health.current
+	player.take_damage(10.0)
+	_check(player.health.current > hp2 - 10.0, "dégâts réduits (passif + Bastion)")
 	player.use_ability("e", player.global_position + Vector3(4, 0, 0))
-	_check(player.is_dashing(), "Charge héroïque")
+	_check(player.is_dashing(), "Charge du Rempart")
 	await _wait_until(func() -> bool: return not player.is_dashing(), 2.0)
+	player.mana = player.max_mana
+	player.use_ability("t")
+	_check(player.shield > 0.0, "Égide Protectrice : bouclier")
+	# Toutes les classes : chaque kit a 6 compétences et 3 passifs valides
+	var kits_ok := true
+	for hero_id in ClassData.KITS:
+		var kit: Dictionary = ClassData.KITS[hero_id]
+		kits_ok = kits_ok and kit["skills"].size() == 6 and ClassData.SKILLS.has(kit["rmb"]) and ClassData.PASSIVES[hero_id].size() == 3
+		for sid in kit["skills"]:
+			kits_ok = kits_ok and ClassData.SKILLS.has(sid)
+	_check(kits_ok, "6 classes complètes")
+	var boar := _nearest_mob("boar")
+	boar.apply_dot("poison", 2.0, 5.0, 2, player)
+	boar.apply_dot("poison", 2.0, 5.0, 2, player)
+	_check(boar.statuses["poison"]["stacks"] == 2, "poison cumulable (2 charges)")
+	boar.apply_status("mark", 8.0, 0.12, player)
+	_check(is_equal_approx(boar.damage_taken_factor(), 1.12), "Marque du chasseur : +12 % de dégâts reçus")
 	_check(not player.can_craft("arc_chasseur"), "arme d'une autre classe refusée")
 	var save := player.to_save()
 	_check(save.has("bank") and save.has("quests") and save.has("level"), "sauvegarde complète")

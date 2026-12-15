@@ -16,7 +16,7 @@ var effects := {}
 var _life := 3.0
 
 const COLORS := {"frost": Color(0.55, 0.85, 1.0), "holy": Color(1.0, 0.85, 0.45), "shadow": Color(0.62, 0.45, 1.0),
-	"arrow": Color(0.95, 0.95, 0.95)}
+	"arrow": Color(0.95, 0.95, 0.95), "fire": Color(1.0, 0.5, 0.18), "arcane": Color(0.75, 0.5, 1.0)}
 
 
 static func launch(parent: Node, from: Vector3, to_target: Node3D, by: Node, amount: float, projectile_kind: String, hit_effects := {}) -> Projectile:

@@ -17,6 +17,7 @@ const PANEL_X := 244.0
 const ORB_FRAME := Vector2(282, 250)
 const INV_WIDTH := 452.0
 const BAG_SLOT := 49.0
+const SLOT_KEYS := ["q", "w", "e", "r", "t", "f", "rmb"]
 const FOODS := ["berries", "grilled_fish", "fish_stew"]
 
 const GOLD := Color(0.86, 0.70, 0.38)
@@ -174,19 +175,25 @@ func _process(delta: float) -> void:
 	if player == null:
 		return
 	# Compétences : recharge, mana suffisant
-	for key in Player.SKILL_KEYS:
+	for key in SLOT_KEYS:
 		var slot: Dictionary = _skill_slots[key]
 		var skill_id := player.skill_for_key(key)
-		var skill: Dictionary = GameData.SKILLS[skill_id]
+		var skill: Dictionary = ClassData.SKILLS[skill_id]
 		var left := player.skill_cooldown(skill_id)
-		slot["cool"].anchor_top = 1.0 - left / skill["cooldown"]
-		slot["icon"].set_dimmed(player.mana < skill["mana"])
-		slot["label"].text = "%.0f" % ceilf(left) if left > 0.0 else ""
+		var locked := player.level < player.skill_unlock_level(key)
+		slot["cool"].anchor_top = 1.0 if locked else 1.0 - left / player.skill_max_cooldown(skill_id)
+		slot["icon"].set_dimmed(locked or player.mana < skill["mana"])
+		if locked:
+			slot["label"].add_theme_font_size_override("font_size", 12)
+			slot["label"].text = "Nv %d" % player.skill_unlock_level(key)
+		else:
+			slot["label"].add_theme_font_size_override("font_size", 20)
+			slot["label"].text = "%.0f" % ceilf(left) if left > 0.0 else ""
 	var roll_ratio: float = player.roll_cooldown / (Player.ROLL_COOLDOWN + Player.ROLL_TIME)
 	_skill_slots["roll"]["cool"].anchor_top = 1.0 - roll_ratio
 	for flask in _flasks:
 		flask.queue_redraw()
-	_orbs["health"]["frame"].gem_ratio = clampf(player.shield / 40.0, 0.0, 1.0)
+	_orbs["health"]["frame"].gem_ratio = player.shield_ratio() if player.shield > 0.0 else 0.0
 	# Les ateliers et la banque dépendent de la distance : on rafraîchit de temps en temps.
 	_craft_refresh_timer -= delta
 	if _craft_refresh_timer <= 0.0:
@@ -283,8 +290,8 @@ func _show_banner(title: String, subtitle: String, color: Color) -> void:
 
 func _on_equipment_changed() -> void:
 	# Les compétences changent avec l'arme équipée
-	for key in Player.SKILL_KEYS:
-		var skill: Dictionary = GameData.SKILLS[player.skill_for_key(key)]
+	for key in SLOT_KEYS:
+		var skill: Dictionary = ClassData.SKILLS[player.skill_for_key(key)]
 		_skill_slots[key]["icon"].setup(skill["glyph"], skill["color"])
 		_skill_slots[key]["count"].text = "%d" % skill["mana"]
 	_refresh_panels()
@@ -397,7 +404,7 @@ func _refresh_stats() -> void:
 	_stats_label.text = "[center][color=#ff6a5a]♥[/color] [color=#%s]Vie[/color] %d/%d   [color=#6a8cff]◆[/color] [color=#%s]Mana[/color] %d/%d   [color=#e0b060]⚔[/color] [color=#%s]Dégâts[/color] %d\n[color=#%s]Critique[/color] %d %%   [color=#%s]Vitesse[/color] %.1f   [color=#%s]Bouclier[/color] %d[/center]" % [
 		g, roundi(player.health.current), roundi(player.health.max_health),
 		g, roundi(player.mana), roundi(player.max_mana),
-		g, roundi(player.get_damage()), g, roundi(Player.CRIT_CHANCE * 100), g, player.move_speed, g, roundi(player.shield)]
+		g, roundi(player.get_damage()), g, roundi(player.crit_chance() * 100), g, player.move_speed * player.speed_multiplier(), g, roundi(player.shield)]
 	var used := 0
 	for id in player.inventory.items:
 		if player.inventory.count(id) > 0:
@@ -453,10 +460,6 @@ func _item_tooltip(id: String) -> String:
 		for key in effect:
 			lines.append("[color=#%s]Rend %d points de %s[/color]" % [good, effect[key], "vie" if key == "health" else "mana"])
 	if item.has("class"):
-		var skills: PackedStringArray = []
-		for skill_id in GameData.SKILL_SETS[item["class"]]:
-			skills.append(GameData.SKILLS[skill_id]["name"])
-		lines.append("[color=#%s]Compétences : %s[/color]" % [XP_COLOR.to_html(false), ", ".join(skills)])
 		lines.append("[color=#%s]Réservée au %s[/color]" % [dim, GameData.hero_name(item["class"])])
 	if item.has("tool"):
 		lines.append("[color=#%s]Vitesse de récolte x%.2f[/color]" % [good, item["gather_speed"]])
@@ -481,10 +484,19 @@ func _item_tooltip(id: String) -> String:
 
 
 func _skill_tooltip(skill_id: String, key: String) -> String:
-	var skill: Dictionary = GameData.SKILLS[skill_id]
-	return "[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s](%s)[/color]\n%s\n[color=#%s]Mana : %d · Recharge : %d s[/color]" % [
+	var skill: Dictionary = ClassData.SKILLS[skill_id]
+	var text := "[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s](%s)[/color]\n%s\n[color=#%s]Mana : %d · Recharge : %.1f s[/color]" % [
 		skill["color"].lightened(0.2).to_html(false), skill["name"], TEXT_DIM.to_html(false), key, skill["desc"],
-		Color(0.55, 0.7, 1.0).to_html(false), skill["mana"], skill["cooldown"]]
+		Color(0.55, 0.7, 1.0).to_html(false), skill["mana"], player.skill_max_cooldown(skill_id)]
+	var unlock := player.skill_unlock_level(_slot_key(key))
+	if player.level < unlock:
+		text += "\n[color=#e06050]Se débloque au niveau %d[/color]" % unlock
+	return text
+
+
+## Texte de la touche affichée -> identifiant (« Droit » = clic droit).
+func _slot_key(key_text: String) -> String:
+	return "rmb" if key_text == "Droit" else key_text.to_lower()
 
 
 func _show_tooltip(text: String) -> void:
@@ -581,7 +593,10 @@ func _update_target_frame() -> void:
 	_target_name.add_theme_color_override("font_color", GameData.TIER_COLORS.get(mob.tier, TEXT).lightened(0.2))
 	var states: PackedStringArray = []
 	for status in mob.statuses:
-		states.append({"slow": "Ralenti", "stun": "Étourdi", "poison": "Empoisonné"}[status])
+		var state_name: String = {"slow": "Ralenti", "stun": "Étourdi", "poison": "Empoisonné", "root": "Enraciné", "fear": "Effrayé",
+			"bleed": "Saigne", "burn": "Brûle", "armor_break": "Armure brisée", "weaken": "Affaibli", "mark": "Marqué"}.get(status, "")
+		if state_name != "":
+			states.append(state_name)
 	_target_info.text = "Niveau %d · Tier %d · %d / %d PV%s" % [mob.level, mob.tier, roundi(mob.health.current),
 		roundi(mob.health.max_health), "" if states.is_empty() else " · " + ", ".join(states)]
 	_target_fill.anchor_right = mob.health.ratio()
@@ -1176,8 +1191,8 @@ func _build_bottom_bar() -> void:
 	# Panneau droit : attaque et roulade en haut, compétences Q W E en bas
 	var right_box := VBoxContainer.new()
 	right_box.add_theme_constant_override("separation", 4)
-	right_box.position = Vector2(48, 40)
-	right_box.size = Vector2(PANEL_W - 70, 104)
+	right_box.position = Vector2(22, 40)
+	right_box.size = Vector2(PANEL_W - 44, 104)
 	right_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	right_panel.add_child(right_box)
 	var top_row := HBoxContainer.new()
@@ -1192,13 +1207,14 @@ func _build_bottom_bar() -> void:
 	_attack_slot.mouse_entered.connect(func(): _show_tooltip(_attack_tooltip()))
 	_attack_slot.mouse_exited.connect(_hide_tooltip)
 	top_row.add_child(_attack_slot)
+	_skill_slots["rmb"] = _skill_slot(top_row, "Droit", "skill", 42.0)
 	_skill_slots["roll"] = _skill_slot(top_row, "Espace", "roll", 42.0)
 	var skill_row := HBoxContainer.new()
 	skill_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	skill_row.add_theme_constant_override("separation", 6)
+	skill_row.add_theme_constant_override("separation", 4)
 	right_box.add_child(skill_row)
 	for key in Player.SKILL_KEYS:
-		_skill_slots[key] = _skill_slot(skill_row, key.to_upper(), "skill", 56.0)
+		_skill_slots[key] = _skill_slot(skill_row, key.to_upper(), "skill", 40.0)
 
 	# Globes dans les coins, avec leur cadre sculpté par-dessus
 	_orbs["health"] = _orb(false, Color(0.95, 0.18, 0.14), Color(0.32, 0.02, 0.03), "Vie")
@@ -1392,8 +1408,11 @@ func _draw_menu_glyph(art: Control, glyph: String) -> void:
 func _attack_tooltip() -> String:
 	var weapon: String = player.equipment["weapon"]
 	var weapon_name := GameData.item_name(weapon) if weapon != "" else "Mains nues"
-	return "[font_size=19][color=#%s]Attaque de base[/color][/font_size]  [color=#%s](clic gauche)[/color]\n%s · %d dégâts\nClique sur un monstre pour l'attaquer. Les combos et la roulade rendent le combat plus fluide." % [
-		GOLD.to_html(false), TEXT_DIM.to_html(false), weapon_name, roundi(player.get_damage())]
+	var basic := ClassData.basic(GameData.selected_hero)
+	var style := player.attack_style()
+	return "[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s](clic gauche)[/color]\n%s\n[color=#%s]%s · %d dégâts · une attaque toutes les %.2f s · portée %d m[/color]" % [
+		GOLD.to_html(false), basic["name"], TEXT_DIM.to_html(false), basic["desc"], TEXT_DIM.to_html(false),
+		weapon_name, roundi(player.get_damage() * basic["power"]), style["cooldown"] / player.attack_speed(), roundi(style["range"])]
 
 
 func _skill_slot(parent: Control, key_text: String, kind: String, slot_size := SLOT_SIZE) -> Dictionary:
@@ -1443,7 +1462,7 @@ func _skill_slot(parent: Control, key_text: String, kind: String, slot_size := S
 
 func _on_slot_hover(kind: String, key_text: String) -> void:
 	if kind == "skill":
-		_show_tooltip(_skill_tooltip(player.skill_for_key(key_text.to_lower()), key_text))
+		_show_tooltip(_skill_tooltip(player.skill_for_key(_slot_key(key_text)), "Clic droit" if key_text == "Droit" else key_text))
 	elif kind == "roll":
 		_show_tooltip("[font_size=19][color=#%s]Roulade[/color][/font_size]  [color=#%s](Espace)[/color]\nRoule vers la souris. Tu es invulnérable pendant la roulade : parfait pour éviter un coup quand un monstre prend son élan (zone rouge)." % [GOLD.to_html(false), TEXT_DIM.to_html(false)])
 	else:
@@ -1456,7 +1475,7 @@ func _on_slot_input(event: InputEvent, kind: String, key_text: String) -> void:
 	if kind == "roll":
 		player.roll(Vector3.ZERO)
 	elif kind == "skill":
-		player.use_ability(key_text.to_lower())
+		player.use_ability(_slot_key(key_text))
 	else:
 		player.use_item(kind)
 
@@ -1562,6 +1581,30 @@ func _build_inventory() -> void:
 	_stats_label.add_theme_color_override("default_color", TEXT)
 	_stats_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	body.add_child(_stats_label)
+
+	# Les trois passifs de la classe (survol = description)
+	var passive_row := HBoxContainer.new()
+	passive_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	passive_row.add_theme_constant_override("separation", 6)
+	body.add_child(passive_row)
+	for passive in ClassData.PASSIVES.get(GameData.selected_hero, []):
+		var badge := PanelContainer.new()
+		var badge_style := _flat_style(Color(0.09, 0.075, 0.06, 0.95))
+		badge_style.border_color = OrnateFrame.BRONZE_DARK
+		badge_style.set_border_width_all(1)
+		badge_style.set_corner_radius_all(3)
+		badge_style.content_margin_left = 7
+		badge_style.content_margin_right = 7
+		badge_style.content_margin_top = 2
+		badge_style.content_margin_bottom = 2
+		badge.add_theme_stylebox_override("panel", badge_style)
+		badge.add_child(_label("✦ " + passive["name"], 11, GOLD))
+		badge.mouse_filter = Control.MOUSE_FILTER_STOP
+		var text := "[font_size=18][color=#%s]%s[/color][/font_size]  [color=#%s](passif)[/color]\n%s" % [
+			GOLD.to_html(false), passive["name"], TEXT_DIM.to_html(false), passive["desc"]]
+		badge.mouse_entered.connect(func(): _show_tooltip(text))
+		badge.mouse_exited.connect(_hide_tooltip)
+		passive_row.add_child(badge)
 
 	# Sac
 	var bag_head := HBoxContainer.new()

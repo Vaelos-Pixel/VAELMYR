@@ -3,7 +3,8 @@ extends Node
 ## Transforme la souris et le clavier en commandes pour le Player.
 ## Clic gauche : se déplacer, récolter, attaquer, parler ou utiliser un atelier.
 ## Garder le clic enfoncé sur le sol : le personnage suit la souris.
-## Q W E : compétences de l'arme (visées à la souris) · Espace : roulade vers la souris.
+## Clic droit : attaque secondaire de la classe sur le monstre visé.
+## Q W E R T F : compétences de la classe (visées à la souris) · Espace : roulade vers la souris.
 
 const CLICK_MASK := 1 | 4 | 8 ## couches : monde, monstres, interactifs
 
@@ -19,16 +20,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		else:
 			_follow_mouse = false
 		return
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+		player.use_ability("rmb", _mouse_point(), _mob_under_mouse())
+		return
 	for key in Player.SKILL_KEYS:
 		if event.is_action_pressed("ability_" + key):
-			player.use_ability(key, _mouse_point())
+			player.use_ability(key, _mouse_point(), _mob_under_mouse())
 			return
 	if event.is_action_pressed("potion_health"):
 		player.use_item(_best_potion("health"))
 	elif event.is_action_pressed("potion_mana"):
 		player.use_item(_best_potion("mana"))
 	elif event.is_action_pressed("roll"):
-		_follow_mouse = false
 		var point: Variant = _mouse_point()
 		player.roll(point - player.global_position if point is Vector3 else Vector3.ZERO)
 
@@ -70,6 +73,11 @@ func _click(screen_position: Vector2) -> bool:
 func _mouse_point() -> Variant:
 	var hit := _raycast(player.get_viewport().get_mouse_position(), 1)
 	return hit["position"] if not hit.is_empty() else null
+
+
+func _mob_under_mouse() -> Mob:
+	var hit := _raycast(player.get_viewport().get_mouse_position(), 4)
+	return hit["collider"] as Mob if not hit.is_empty() and hit["collider"] is Mob else null
 
 
 static func _is_interactable(collider: Object) -> bool:

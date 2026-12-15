@@ -54,7 +54,7 @@ var _strike_time := 0.0 ## petite animation de coup après l'élan
 var _knockback := Vector3.ZERO
 var _stagger := 0.0 ## court étourdissement après un coup puissant
 var _phase := 0.0
-var _poison_tick := 0.0
+var _dot_ticks := {} ## poison / bleed / burn -> secondes avant le prochain tic
 var _telegraph_mesh: MeshInstance3D
 var _model_base_y := 0.0
 var _height := 1.3
@@ -235,15 +235,16 @@ func take_damage(amount: float, source: Node = null, crit := false) -> void:
 	if is_dead() or state == State.RETURN:
 		return
 	_last_attacker = source
+	var shown := amount * damage_taken_factor()
 	if crit:
-		FloatingText.spawn(self, "-%d !" % roundi(amount), Color(1.0, 0.75, 0.15), 1.5)
+		FloatingText.spawn(self, "-%d !" % roundi(shown), Color(1.0, 0.75, 0.15), 1.5)
 	else:
-		FloatingText.spawn(self, "-%d" % roundi(amount), Color(1.0, 0.92, 0.5))
+		FloatingText.spawn(self, "-%d" % roundi(shown), Color(1.0, 0.92, 0.5))
 	_flash()
 	if source is Player and not is_in_combat():
 		_target = source
 		state = State.CHASE
-	health.damage(amount)
+	health.damage(amount * damage_taken_factor())
 
 
 ## Effet de statut : ralentissement, étourdissement, poison (dégâts par seconde).
@@ -265,6 +266,58 @@ func apply_status(kind: String, duration: float, amount := 0.0, source: Node = n
 
 func has_status(kind: String) -> bool:
 	return statuses.has(kind)
+
+
+## Dégâts sur la durée (poison, saignement, brûlure) : per_second par seconde, cumulable jusqu'à max_stacks fois.
+func apply_dot(kind: String, per_second: float, duration: float, max_stacks: int, source: Node = null) -> void:
+	if is_dead():
+		return
+	var current: Dictionary = statuses.get(kind, {})
+	var stacks: int = mini(int(current.get("stacks", 0)) + 1, max_stacks)
+	statuses[kind] = {"time": duration, "amount": per_second * stacks, "stacks": stacks, "source": source}
+	if not _dot_ticks.has(kind):
+		_dot_ticks[kind] = 1.0
+	if source is Player and not is_in_combat() and state != State.RETURN:
+		_target = source
+		state = State.CHASE
+	_refresh_status_label()
+
+
+func is_boss() -> bool:
+	return bool(data.get("boss", false))
+
+
+## Les dégâts reçus augmentent sous Armure fendue / Garde brisée et Marque du chasseur.
+func damage_taken_factor() -> float:
+	var factor := 1.0
+	if statuses.has("armor_break"):
+		factor += statuses["armor_break"]["amount"]
+	if statuses.has("mark"):
+		factor += statuses["mark"]["amount"]
+	return factor
+
+
+## Provocation : le monstre attaque le joueur, où qu'il en soit.
+func taunt(player: Node, duration: float) -> void:
+	if is_dead() or player == null:
+		return
+	_target = player
+	if state != State.WINDUP:
+		state = State.CHASE
+	statuses["taunt"] = {"time": duration, "amount": 0.0, "source": player}
+
+
+## Attire le monstre vers un point (Convergence du Gardien).
+func pull_to(point: Vector3) -> void:
+	if is_dead() or is_boss():
+		return
+	var offset := point - global_position
+	offset.y = 0.0
+	var distance := offset.length()
+	if distance < 1.6:
+		return
+	_knockback = offset.normalized() * (distance - 1.3) * 7.5
+	_stagger = 0.22
 
 
 ## Repousse le monstre (coups au corps à corps, flèches).
@@ -324,6 +377,13 @@ func _physics_process(delta: float) -> void:
 	if statuses.has("stun"):
 		_animate(delta)
 		return
+	if statuses.has("fear") and is_instance_valid(statuses["fear"]["source"]):
+		var away: Vector3 = global_position - (statuses["fear"]["source"] as Node3D).global_position
+		_move_towards(global_position + away.normalized() * 3.0, move_speed, delta)
+		move_and_slide()
+		global_position.y = 0.0
+		_animate(delta)
+		return
 	match state:
 		State.IDLE:
 			_idle_timer -= delta
@@ -351,7 +411,17 @@ func _physics_process(delta: float) -> void:
 
 
 func _speed_factor() -> float:
-	return 0.45 if statuses.has("slow") else 1.0
+	if statuses.has("root"):
+		return 0.0
+	if statuses.has("slow"):
+		var amount: float = statuses["slow"]["amount"]
+		return 1.0 - (amount if amount > 0.0 else 0.55)
+	return 1.0
+
+
+## Dégâts infligés par le monstre (réduits par le Rugissement bestial).
+func outgoing_damage() -> float:
+	return damage * (1.0 - (statuses["weaken"]["amount"] if statuses.has("weaken") else 0.0))
 
 
 func _update_statuses(delta: float) -> void:
@@ -363,14 +433,20 @@ func _update_statuses(delta: float) -> void:
 		if statuses[kind]["time"] <= 0.0:
 			statuses.erase(kind)
 			changed = true
-	if statuses.has("poison"):
-		_poison_tick -= delta
-		if _poison_tick <= 0.0:
-			_poison_tick = 1.0
-			var poison: Dictionary = statuses["poison"]
-			_last_attacker = poison["source"]
-			FloatingText.spawn(self, "-%d" % roundi(poison["amount"]), Color(0.5, 1.0, 0.35), 0.8)
-			health.damage(poison["amount"])
+	for kind in ["poison", "bleed", "burn"]:
+		if not statuses.has(kind):
+			_dot_ticks.erase(kind)
+			continue
+		_dot_ticks[kind] = _dot_ticks.get(kind, 1.0) - delta
+		if _dot_ticks[kind] <= 0.0:
+			_dot_ticks[kind] = 1.0
+			var dot: Dictionary = statuses[kind]
+			_last_attacker = dot["source"]
+			var color: Color = {"poison": Color(0.5, 1.0, 0.35), "bleed": Color(0.95, 0.25, 0.3), "burn": Color(1.0, 0.55, 0.2)}[kind]
+			FloatingText.spawn(self, "-%d" % roundi(dot["amount"]), color, 0.8)
+			health.damage(dot["amount"])
+			if is_dead():
+				return
 	if changed:
 		_refresh_status_label()
 		for mesh in model.find_children("*", "MeshInstance3D", true, false):
@@ -383,8 +459,20 @@ func _refresh_status_label() -> void:
 		parts.append("✦ Étourdi")
 	if statuses.has("slow"):
 		parts.append("❄ Ralenti")
+	if statuses.has("root"):
+		parts.append("⛓ Enraciné")
 	if statuses.has("poison"):
 		parts.append("☠ Poison")
+	if statuses.has("bleed"):
+		parts.append("✚ Saigne")
+	if statuses.has("burn"):
+		parts.append("🔥 Brûle")
+	if statuses.has("armor_break"):
+		parts.append("⛨ Armure brisée")
+	if statuses.has("mark"):
+		parts.append("◎ Marqué")
+	if statuses.has("fear"):
+		parts.append("! Effrayé")
 	_status_label.text = "  ".join(parts)
 	_status_label.modulate = Color(1.0, 0.9, 0.4) if statuses.has("stun") else Color(0.6, 0.9, 1.0) if statuses.has("slow") else Color(0.55, 1.0, 0.4)
 	if not is_dead():
@@ -393,6 +481,8 @@ func _refresh_status_label() -> void:
 
 
 func _target_lost() -> bool:
+	if statuses.has("taunt") and _target != null and is_instance_valid(_target) and not _target.is_dead():
+		return false
 	return _target == null or not is_instance_valid(_target) or _target.is_dead() or _target.is_invisible() \
 		or _flat_distance(spawn_position) > LEASH_RADIUS \
 		or Vector2(_target.global_position.x, _target.global_position.z).length() < GameData.HUB_RADIUS - 2.0
@@ -462,11 +552,11 @@ func _update_windup(delta: float) -> void:
 	state = State.CHASE
 	if ranged:
 		var hand := global_position + Vector3(0, _height * 0.75, 0)
-		Projectile.launch_at(get_parent(), hand, _windup_point, self, damage, "shadow")
+		Projectile.launch_at(get_parent(), hand, _windup_point, self, outgoing_damage(), "shadow")
 		return
 	# Le coup touche si le joueur est encore devant (une roulade ou un pas de côté l'évite)
 	if _flat_distance(_target.global_position) <= attack_range + 0.7:
-		_target.take_damage(damage, self)
+		_target.take_damage(outgoing_damage(), self)
 
 
 func _look_for_players() -> void:
