@@ -11,6 +11,8 @@ signal message(text: String)
 signal gather_progress(ratio: float) ## -1 = rien en cours
 signal equipment_changed
 signal station_opened(station: Node)
+signal mana_changed(current: float, maximum: float)
+signal craft_progress(ratio: float) ## -1 = rien en cours
 
 const BASE_DAMAGE := 5.0
 const BASE_MAX_HEALTH := 100.0
@@ -18,16 +20,26 @@ const ATTACK_RANGE := 1.9
 const ATTACK_COOLDOWN := 1.0
 const RESPAWN_DELAY := 3.0
 const CRAFT_RANGE_BONUS := 1.0
+const BASE_MAX_MANA := 100.0
+const MANA_REGEN := 4.0 ## par seconde
+const BASE_SPEED := 5.5
+const POTION_COOLDOWN := 4.0
 
-## Comme dans les MMO "sans classe" : ce sont les objets équipés qui donnent les compétences.
+## Compétences : elles coûtent du mana. La frappe lourde demande une arme.
 const ABILITIES := {
-	"q": {"name": "Frappe lourde", "cooldown": 6.0, "requires": "weapon"},
-	"w": {"name": "Second souffle", "cooldown": 15.0, "requires": "armor"},
+	"q": {"name": "Frappe lourde", "cooldown": 6.0, "mana": 20.0, "requires": "weapon",
+		"desc": "Ton prochain coup fait x2,5 dégâts."},
+	"w": {"name": "Second souffle", "cooldown": 15.0, "mana": 35.0, "requires": "",
+		"desc": "Rend 40 points de vie."},
 }
 
-@export var move_speed := 5.5
+@export var move_speed := BASE_SPEED
 
-var equipment := {"weapon": "", "armor": ""}
+var equipment := {"head": "", "weapon": "", "armor": "", "offhand": "", "feet": ""}
+var mana := BASE_MAX_MANA
+var max_mana := BASE_MAX_MANA
+var potion_cooldown := 0.0
+var _crafting: Dictionary = {} ## {"recipe": id, "left": n, "elapsed": s}
 var spawn_position := Vector3.ZERO
 var cooldowns := {"q": 0.0, "w": 0.0}
 
@@ -68,6 +80,7 @@ func move_to(point: Vector3) -> void:
 	if _dead:
 		return
 	_clear_target()
+	cancel_craft()
 	_move_target = Vector3(point.x, global_position.y, point.z)
 
 
@@ -84,12 +97,16 @@ func use_ability(key: String) -> void:
 	if _dead or not ABILITIES.has(key):
 		return
 	var ability: Dictionary = ABILITIES[key]
-	if equipment[ability["requires"]] == "":
+	if ability["requires"] != "" and equipment[ability["requires"]] == "":
 		message.emit("%s : il faut équiper une %s." % [ability["name"], GameData.SLOT_NAMES[ability["requires"]].to_lower()])
 		return
 	if cooldowns[key] > 0.0:
 		message.emit("%s pas encore prête (%.0fs)." % [ability["name"], ceilf(cooldowns[key])])
 		return
+	if mana < ability["mana"]:
+		message.emit("Pas assez de mana pour %s." % ability["name"])
+		return
+	_set_mana(mana - ability["mana"])
 	cooldowns[key] = ability["cooldown"]
 	match key:
 		"q":
@@ -116,6 +133,45 @@ func craft(recipe_id: String) -> bool:
 	inventory.add(recipe["output"], recipe["amount"])
 	message.emit("Fabriqué : %s." % GameData.item_name(recipe["output"]))
 	return true
+
+
+## Fabrication avec une barre de progression (fenêtre de l'artisan).
+func start_craft(recipe_id: String, count: int) -> void:
+	var recipe := GameData.get_recipe(recipe_id)
+	if recipe.is_empty() or count <= 0 or not can_craft(recipe_id):
+		craft(recipe_id)  # affiche la raison du refus
+		return
+	_crafting = {"recipe": recipe_id, "left": count, "elapsed": 0.0}
+
+
+func cancel_craft() -> void:
+	if not _crafting.is_empty():
+		_crafting = {}
+		craft_progress.emit(-1.0)
+
+
+func is_crafting() -> bool:
+	return not _crafting.is_empty()
+
+
+## Boire une potion (ou tout objet avec un effet "use").
+func use_item(item_id: String) -> void:
+	var effect: Dictionary = GameData.ITEMS.get(item_id, {}).get("use", {})
+	if _dead or effect.is_empty():
+		return
+	if not inventory.has_all({item_id: 1}):
+		message.emit("Tu n'as plus de %s." % GameData.item_name(item_id).to_lower())
+		return
+	if potion_cooldown > 0.0:
+		return
+	inventory.remove(item_id)
+	potion_cooldown = POTION_COOLDOWN
+	if effect.has("health"):
+		health.heal(effect["health"])
+		FloatingText.spawn(self, "+%d" % effect["health"], Color(1.0, 0.4, 0.4))
+	if effect.has("mana"):
+		_set_mana(mana + effect["mana"])
+		FloatingText.spawn(self, "+%d mana" % effect["mana"], Color(0.45, 0.6, 1.0))
 
 
 func equip(item_id: String) -> void:
@@ -151,6 +207,24 @@ func is_near_crafting_station() -> bool:
 	return false
 
 
+## État à sauvegarder (inventaire et équipement).
+func to_save() -> Dictionary:
+	return {"inventory": inventory.items.duplicate(), "equipment": equipment.duplicate()}
+
+
+func load_save(data: Dictionary) -> void:
+	var items: Dictionary = data.get("inventory", {})
+	for id in items:
+		if GameData.ITEMS.has(id):
+			inventory.add(id, int(items[id]))
+	var gear: Dictionary = data.get("equipment", {})
+	for slot in gear:
+		if equipment.has(slot) and GameData.ITEMS.has(gear[slot]):
+			equipment[slot] = gear[slot]
+	_refresh_equipment()
+	health.reset()
+
+
 func get_damage() -> float:
 	var weapon: String = equipment["weapon"]
 	return BASE_DAMAGE + (GameData.ITEMS[weapon].get("damage", 0.0) if weapon != "" else 0.0)
@@ -179,10 +253,14 @@ func receive_loot(loot: Dictionary) -> void:
 func _physics_process(delta: float) -> void:
 	_attack_timer = maxf(0.0, _attack_timer - delta)
 	_action_anim_time = maxf(0.0, _action_anim_time - delta)
+	potion_cooldown = maxf(0.0, potion_cooldown - delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	if _dead:
 		return
+	if mana < max_mana:
+		_set_mana(mana + MANA_REGEN * delta)
+	_update_crafting(delta)
 
 	var destination: Variant = null
 	if _target != null:
@@ -226,6 +304,30 @@ func _load_hero(id: String) -> void:
 	anim = hero.find_child("AnimationPlayer", true, false)
 
 
+func _set_mana(value: float) -> void:
+	mana = clampf(value, 0.0, max_mana)
+	mana_changed.emit(mana, max_mana)
+
+
+func _update_crafting(delta: float) -> void:
+	if _crafting.is_empty():
+		return
+	var recipe := GameData.get_recipe(_crafting["recipe"])
+	if not can_craft(_crafting["recipe"]):
+		cancel_craft()
+		return
+	_crafting["elapsed"] += delta
+	_action_anim_time = 0.2
+	craft_progress.emit(_crafting["elapsed"] / recipe["time"])
+	if _crafting["elapsed"] >= recipe["time"]:
+		craft(_crafting["recipe"])
+		FloatingText.spawn(self, "+%d %s" % [recipe["amount"], GameData.item_name(recipe["output"])], Color(1.0, 0.85, 0.3))
+		_crafting["left"] -= 1
+		_crafting["elapsed"] = 0.0
+		if _crafting["left"] <= 0:
+			cancel_craft()
+
+
 func _update_animation() -> void:
 	if anim == null:
 		return
@@ -250,6 +352,9 @@ func _act_on_target(delta: float) -> void:
 			_attack(_target as Mob)
 	elif _target is Workbench:
 		station_opened.emit(_target)
+		_clear_target()
+	elif _target is Npc:
+		(_target as Npc).talk(self)
 		_clear_target()
 
 
@@ -316,9 +421,14 @@ func _flat_distance(point: Vector3) -> float:
 
 
 func _refresh_equipment() -> void:
-	var armor: String = equipment["armor"]
-	var bonus: float = GameData.ITEMS[armor].get("max_health", 0.0) if armor != "" else 0.0
+	var bonus := 0.0
+	var speed := 0.0
+	for slot in equipment:
+		if equipment[slot] != "":
+			bonus += GameData.ITEMS[equipment[slot]].get("max_health", 0.0)
+			speed += GameData.ITEMS[equipment[slot]].get("speed", 0.0)
 	health.set_max(BASE_MAX_HEALTH + bonus)
+	move_speed = BASE_SPEED + speed
 	for node in weapon_visuals:
 		node.visible = equipment["weapon"] != ""
 	equipment_changed.emit()
@@ -341,4 +451,5 @@ func _respawn() -> void:
 	model.visible = true
 	collision.set_deferred("disabled", false)
 	_dead = false
+	_set_mana(max_mana)
 	message.emit("Tu es de retour.")

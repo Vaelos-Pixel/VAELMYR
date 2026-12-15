@@ -58,6 +58,11 @@ PALETTE = {
     "skin_tan": (0.80, 0.57, 0.42), "holy": (1.0, 0.93, 0.62), "warpaint": (0.20, 0.30, 0.62),
     "royal": (0.20, 0.30, 0.62), "royal_dark": (0.13, 0.20, 0.44), "hair_blond": (0.88, 0.74, 0.44),
     "hair_white": (0.86, 0.86, 0.88), "hair_black": (0.16, 0.13, 0.12), "wood_light": (0.80, 0.62, 0.40),
+    # Noël
+    "snow": (0.95, 0.97, 1.0), "snow_shade": (0.80, 0.86, 0.95), "pine": (0.13, 0.38, 0.25),
+    "pine_light": (0.22, 0.50, 0.32), "pine_dark": (0.08, 0.26, 0.17), "bauble_red": (0.85, 0.12, 0.14),
+    "bauble_blue": (0.18, 0.40, 0.85), "bauble_silver": (0.85, 0.87, 0.92), "ribbon": (0.90, 0.18, 0.22),
+    "gift_green": (0.20, 0.58, 0.36), "gift_purple": (0.55, 0.30, 0.70), "light_warm": (1.0, 0.86, 0.45),
 }
 NAMES = list(PALETTE.keys())
 assert len(NAMES) <= GRID * GRID

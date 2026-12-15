@@ -426,6 +426,82 @@ def build_assassin(body, weapon, offhand):
     dagger(offhand, "forearm.L", 1)
 
 
+# --- PNJ de la ville ----------------------------------------------------------
+
+def hammer(sk):
+    bm = sk.bm
+    hx = -HAND_X
+    sk.bind(limb(bm, (hx, -0.02, HAND_Z - 0.08), (hx, 0.06, HAND_Z + 0.4), 0.025, 0.025, 6, "wood_light"), "forearm.R")
+    sk.bind(box(bm, (0.1, 0.22, 0.1), (hx, 0.07, HAND_Z + 0.42), "metal_dark", rot=(0.2, 0, 0)), "forearm.R")
+
+
+def build_artisan(body, weapon, offhand):
+    legs(body, "pants", "boots", thick=1.1)
+    torso(body, "cloth_white", "pants", "belt", buckle="steel", width=1.15)
+    bm = body.bm
+    body.bind(box(bm, (0.36, 0.05, 0.62), (0, 0.15, 1.02), "leather"), "spine")  # tablier
+    body.bind(box(bm, (0.3, 0.05, 0.3), (0, 0.16, 0.8), "leather"), "hips")
+    body.bind(box(bm, (0.12, 0.03, 0.1), (0.08, 0.18, 1.0), "plank_dark"), "spine")
+    arms(body, "cloth_white", "skin_tan", bracer="leather", thick=1.25, glove="leather")
+    head(body, "skin_tan", "hair_dark", "none", brows="hair_dark")
+    beard(body, "hair_dark", long=False)
+    body.bind(rounded_box(bm, (0.36, 0.34, 0.08), (0, -0.02, 1.71), "hair_dark"), "head")  # couronne de cheveux
+    body.bind(box(bm, (0.36, 0.06, 0.06), (0, 0.0, 1.72), "cloth"), "head")  # bandeau
+    hammer(weapon)
+
+
+def build_marchand(body, weapon, offhand):
+    legs(body, "pants", "boots")
+    torso(body, "cloth_yellow", "pants", "belt", skirt="cloth_green", skirt_len=0.3, trim="gold", width=1.15)
+    bm = body.bm
+    body.bind(box(bm, (0.14, 0.08, 0.16), (-0.2, 0.08, 0.9), "leather"), "hips")
+    body.bind(ico(bm, 0.05, (-0.2, 0.14, 0.86), "gold", 1), "hips")
+    arms(body, "cloth_green", "skin", bracer="cloth_yellow")
+    head(body, "skin", "hair", "short")
+    beard(body, "hair")
+    body.bind(cyl(bm, 0.3, 0.3, 0.04, 10, (0, 0, 1.74), "cloth_green"), "head")
+    body.bind(cyl(bm, 0.2, 0.18, 0.16, 8, (0, 0, 1.76), "cloth_green"), "head")
+    body.bind(box(bm, (0.04, 0.3, 0.06), (0.16, -0.05, 1.92), "cloth", rot=(0.6, 0, 0.2)), "head")  # plume
+
+
+def build_banquier(body, weapon, offhand):
+    legs(body, "royal_dark", "boots")
+    robe(body, "royal", "gold")
+    torso(body, "royal", "royal_dark", "gold")
+    bm = body.bm
+    for k in range(7):  # chaîne en or
+        a = -0.9 + k * 0.3
+        body.bind(box(bm, (0.04, 0.03, 0.04), (math.sin(a) * 0.17, 0.15, 1.3 - math.cos(a) * 0.12), "gold"), "spine")
+    body.bind(ico(bm, 0.05, (0, 0.16, 1.15), "gold", 1), "spine")
+    arms(body, "royal", "skin", wide_sleeve="royal_dark")
+    head(body, "skin", "hair_white", "short")
+    for s in (1, -1):  # lunettes
+        body.bind(box(bm, (0.07, 0.02, 0.05), (0.075 * s, 0.175, 1.6), "gold"), "head")
+    body.bind(box(bm, (0.12, 0.08, 0.02), (0.31, 0.05, HAND_Z), "robe_white"), "forearm.L")  # registre
+
+
+def build_garde(body, weapon, offhand):
+    legs(body, "steel_dark", "boots", greaves="steel")
+    torso(body, "steel", "steel_dark", "belt", skirt="cloth", skirt_len=0.26, trim="gold", width=1.05)
+    bm = body.bm
+    body.bind(box(bm, (0.24, 0.04, 0.48), (0, 0.15, 1.06), "cloth"), "spine")
+    body.bind(box(bm, (0.1, 0.05, 0.1), (0, 0.17, 1.22), "gold", rot=(0, math.pi / 4, 0)), "spine")
+    arms(body, "cloth", "skin", bracer="steel", shoulder="steel", shoulder_size=(0.22, 0.22, 0.14), glove="steel_dark")
+    head(body, "skin", "hair", "short")
+    body.bind(rounded_box(bm, (0.38, 0.37, 0.2), (0, 0, 1.74), "steel"), "head")
+    body.bind(cyl(bm, 0.24, 0.24, 0.03, 10, (0, 0, 1.66), "steel_dark"), "head")
+    body.bind(box(bm, (0.04, 0.04, 0.12), (0, 0.19, 1.64), "steel_dark"), "head")
+    hx = -HAND_X  # lance
+    weapon.bind(limb(weapon.bm, (hx, 0.03, 0.05), (hx, 0.03, 2.25), 0.022, 0.022, 6, "plank_dark"), "forearm.R")
+    weapon.bind(cyl(weapon.bm, 0.05, 0.0, 0.28, 4, (hx, 0.03, 2.25), "steel"), "forearm.R")
+    weapon.bind(box(weapon.bm, (0.03, 0.08, 0.16), (hx, 0.07, 2.12), "cloth"), "forearm.R")
+    kite_shield(offhand)
+
+
+NPC_BUILDERS = {
+    "artisan": build_artisan, "marchand": build_marchand, "banquier": build_banquier, "garde": build_garde,
+}
+
 BUILDERS = {
     "gardien": build_gardien, "pretre": build_pretre, "archer": build_archer,
     "mage": build_mage, "berserker": build_berserker, "assassin": build_assassin,
@@ -567,27 +643,33 @@ def anim_select(arm):
 
 
 def build_class(name, bake=True):
+    out_dir = OUT_DIR
+    builder = BUILDERS.get(name)
+    if builder is None:
+        builder = NPC_BUILDERS[name]
+        out_dir = os.path.join(vlib.MODELS_DIR, "npcs")
     mat = vlib.setup()
     bpy.context.scene.render.fps = FPS
     arm = make_armature()
     body, weapon, offhand = Skinned(), Skinned(), Skinned()
-    BUILDERS[name](body, weapon, offhand)
-    objs = [skinned_object("Body", body, mat, arm), skinned_object("Weapon", weapon, mat, arm)]
-    if len(offhand.bm.verts):
-        objs.append(skinned_object("Offhand", offhand, mat, arm))
-    else:
-        offhand.bm.free()
-    anim_idle(arm, staff_hold=name in ("pretre", "mage", "berserker"))
+    builder(body, weapon, offhand)
+    objs = [skinned_object("Body", body, mat, arm)]
+    for part_name, part in (("Weapon", weapon), ("Offhand", offhand)):
+        if len(part.bm.verts):
+            objs.append(skinned_object(part_name, part, mat, arm))
+        else:
+            part.bm.free()
+    anim_idle(arm, staff_hold=name in ("pretre", "mage", "berserker", "garde"))
     anim_run(arm)
     anim_work(arm)
     anim_select(arm)
     if bake:
         vlib.painted_bake(objs, f"hero_{name}", size=1024, height=2.0, rest_armature=arm)
     arm.animation_data.action = bpy.data.actions["idle"]
-    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     vlib.select_only([arm] + objs)
     bpy.ops.export_scene.gltf(
-        filepath=os.path.join(OUT_DIR, name + ".glb"), export_format="GLB", use_selection=True,
+        filepath=os.path.join(out_dir, name + ".glb"), export_format="GLB", use_selection=True,
         export_yup=True, export_apply=True, export_animations=True, export_animation_mode="ACTIONS",
         export_force_sampling=True, export_def_bones=True)
     print(f"[Vaelmyr] {name}.glb : " + ", ".join(f"{o.name} {len(o.data.polygons)} faces" for o in objs))
@@ -597,7 +679,7 @@ def build_class(name, bake=True):
 def main():
     args = vlib.cli_args()
     which = args[args.index("--class") + 1] if "--class" in args else "all"
-    names = CLASSES if which == "all" else [which]
+    names = CLASSES if which == "all" else list(NPC_BUILDERS) if which == "npcs" else [which]
     for name in names:
         arm, objs = build_class(name, bake="--no-bake" not in args)
     if "--preview" in args and len(names) == 1:

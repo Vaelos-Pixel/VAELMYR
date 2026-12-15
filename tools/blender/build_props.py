@@ -89,6 +89,27 @@ def make_tree(mat, seed=7):
     return vlib.new_object("Tree", bm, mat)
 
 
+def make_bush(mat, seed=9):
+    """Buisson de baies rouges (ressource : baies pour les potions)."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    for center, r in (((0, 0, 0.45), 0.6), ((0.45, 0.2, 0.35), 0.42), ((-0.4, 0.25, 0.32), 0.4), ((0.05, -0.35, 0.3), 0.38)):
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=r)["verts"]
+        jitter(verts, r * 0.12, rng)
+        for v in verts:
+            v.co.z = max(v.co.z * 0.85, -center[2] + 0.02)
+            v.co += Vector(center)
+        shade_by_normal(bm, faces_of(verts), "leaf_light", "leaf", "leaf_dark", rng, up=0.5, down=-0.2)
+    for k in range(16):
+        a = rng.uniform(0, math.tau)
+        z = rng.uniform(0.2, 0.85)
+        r = 0.62 * math.sqrt(max(0.05, 1 - ((z - 0.45) / 0.6) ** 2)) + 0.05
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=0.065)["verts"]
+        bmesh.ops.translate(bm, verts=verts, vec=(math.cos(a) * r, math.sin(a) * r, z))
+        paint(bm, faces_of(verts), "apple")
+    return vlib.new_object("Bush", bm, mat)
+
+
 def make_rock(mat, seed=3):
     rng = random.Random(seed)
     bm = bmesh.new()
@@ -142,6 +163,142 @@ def make_workbench(mat, seed=11):
 
 # --- Éléments de la ville (façade vers +Y) ----------------------------------
 
+def ico_c(bm, r, loc, color, subdiv=1):
+    verts = bmesh.ops.create_icosphere(bm, subdivisions=subdiv, radius=r)["verts"]
+    bmesh.ops.translate(bm, verts=verts, vec=loc)
+    paint(bm, faces_of(verts), color)
+    return verts
+
+
+def wreath(bm, loc, r=0.32):
+    """Couronne de Noël (sapin + nœud rouge), dans le plan XZ."""
+    x, y, z = loc
+    for k in range(10):
+        a = k / 10 * math.tau
+        box(bm, (0.16, 0.08, 0.13), (x + math.cos(a) * r, y, z + math.sin(a) * r),
+            "pine" if k % 2 else "pine_light", rot=(0, -a, 0))
+    for k in range(4):
+        a = k / 4 * math.tau + 0.4
+        ico_c(bm, 0.045, (x + math.cos(a) * r, y + 0.05, z + math.sin(a) * r), "bauble_red")
+    box(bm, (0.2, 0.06, 0.1), (x, y + 0.05, z - r), "ribbon")
+    box(bm, (0.06, 0.05, 0.22), (x - 0.06, y + 0.05, z - r - 0.12), "ribbon", rot=(0, 0.3, 0))
+    box(bm, (0.06, 0.05, 0.22), (x + 0.06, y + 0.05, z - r - 0.12), "ribbon", rot=(0, -0.3, 0))
+
+
+def make_xmas_tree(mat, seed=24):
+    """Grand sapin de Noël décoré : boules, guirlande lumineuse, étoile, cadeaux."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    cyl(bm, 0.28, 0.24, 0.9, 7, (0, 0, 0), "bark_dark")
+    tiers = [(0.7, 2.5, 2.1), (1.9, 2.05, 1.9), (3.0, 1.6, 1.7), (4.0, 1.15, 1.5), (4.9, 0.7, 1.3)]
+    for z, r, hgt in tiers:
+        v, f = cyl(bm, r, 0.05, hgt, 12, (0, 0, z), "pine")
+        for vert in v:
+            if vert.co.z < z + 0.05:  # bord inférieur dentelé
+                vert.co.z -= rng.uniform(0.0, 0.25)
+                vert.co.x *= rng.uniform(0.92, 1.08)
+                vert.co.y *= rng.uniform(0.92, 1.08)
+        for face in f:
+            face.normal_update()
+            paint(bm, [face], "pine_dark" if face.normal.z < -0.3 else rng.choice(("pine", "pine", "pine_light")))
+        # Neige sur le dessus de l'étage
+        sv, _ = cyl(bm, r * 0.42, 0.04, hgt * 0.32, 12, (0, 0, z + hgt * 0.62), "snow")
+    # Boules
+    colors = ("bauble_red", "bauble_blue", "gold", "bauble_silver", "bauble_red")
+    for i, (z, r, hgt) in enumerate(tiers):
+        n = int(7 + r * 4)
+        for k in range(n):
+            a = k / n * math.tau + rng.uniform(-0.2, 0.2) + i
+            t = rng.uniform(0.05, 0.5)
+            rr = r * (1 - t) + 0.08
+            ico_c(bm, rng.uniform(0.11, 0.16), (math.cos(a) * rr, math.sin(a) * rr, z + hgt * t - 0.05),
+                  colors[(k + i) % len(colors)])
+    # Guirlande lumineuse en spirale
+    for k in range(120):
+        t = k / 119
+        z = 0.75 + t * 5.4
+        r = 2.4 * (1 - t) + 0.25
+        a = t * math.tau * 4.5
+        ico_c(bm, 0.06, (math.cos(a) * r, math.sin(a) * r, z), "light_warm" if k % 3 else "ribbon", 0)
+    # Étoile
+    pts = []
+    for k in range(10):
+        a = k / 10 * math.tau + math.pi / 2
+        rr = 0.55 if k % 2 == 0 else 0.23
+        pts.append((math.cos(a) * rr, math.sin(a) * rr))
+    top = 6.45
+    a_ = [bm.verts.new((u, 0.08, top + v)) for u, v in pts]
+    b_ = [bm.verts.new((u, -0.08, top + v)) for u, v in pts]
+    ca, cb = bm.verts.new((0, 0.14, top)), bm.verts.new((0, -0.14, top))
+    faces = []
+    for k in range(10):
+        faces.append(bm.faces.new((ca, a_[k], a_[(k + 1) % 10])))
+        faces.append(bm.faces.new((cb, b_[(k + 1) % 10], b_[k])))
+        faces.append(bm.faces.new((a_[k], b_[k], b_[(k + 1) % 10], a_[(k + 1) % 10])))
+    paint(bm, faces, "gold")
+    # Cadeaux et neige au pied
+    cyl(bm, 2.7, 2.5, 0.12, 12, (0, 0, 0), "snow")
+    for k in range(9):
+        a = k / 9 * math.tau + 0.3
+        rr = rng.uniform(1.6, 2.3)
+        sz = rng.uniform(0.35, 0.6)
+        col = ("bauble_red", "gift_green", "bauble_blue", "gift_purple", "gold")[k % 5]
+        ribbon = "gold" if col != "gold" else "ribbon"
+        rot = rng.uniform(0, 1.5)
+        c = (math.cos(a) * rr, math.sin(a) * rr, 0.12 + sz / 2)
+        box(bm, (sz, sz, sz), c, col, rot=(0, 0, rot))
+        box(bm, (sz + 0.02, 0.08, sz + 0.02), c, ribbon, rot=(0, 0, rot))
+        box(bm, (0.08, sz + 0.02, sz + 0.02), c, ribbon, rot=(0, 0, rot))
+        box(bm, (0.18, 0.18, 0.08), (c[0], c[1], c[2] + sz / 2 + 0.04), ribbon, rot=(0, 0, rot + 0.7))
+    return vlib.new_object("ChristmasTree", bm, mat)
+
+
+def make_snowman(mat):
+    bm = bmesh.new()
+    ico_c(bm, 0.5, (0, 0, 0.42), "snow", 2)
+    ico_c(bm, 0.36, (0, 0, 1.08), "snow", 2)
+    ico_c(bm, 0.26, (0, 0, 1.56), "snow", 2)
+    for s in (1, -1):
+        box(bm, (0.06, 0.04, 0.06), (0.09 * s, 0.24, 1.62), "eye")
+        limb_c(bm, (0.32 * s, 0, 1.15), (0.7 * s, 0.05, 1.45), 0.025, "bark_dark")
+    cyl(bm, 0.05, 0.0, 0.22, 5, (0, 0.24, 1.55), "cloth_yellow", rot=(-math.pi / 2, 0, 0))
+    for k in range(3):
+        box(bm, (0.05, 0.04, 0.05), (0, 0.35 - k * 0.01, 1.2 - k * 0.14), "eye")
+    cyl(bm, 0.26, 0.28, 0.1, 10, (0, 0, 1.0), "ribbon")  # écharpe
+    box(bm, (0.12, 0.05, 0.3), (0.15, 0.25, 0.86), "ribbon", rot=(0.1, 0, 0.2))
+    cyl(bm, 0.28, 0.28, 0.04, 10, (0, 0, 1.76), "shadow")  # chapeau
+    cyl(bm, 0.17, 0.17, 0.26, 10, (0, 0, 1.78), "shadow")
+    cyl(bm, 0.175, 0.175, 0.05, 10, (0, 0, 1.82), "bauble_red")
+    return vlib.new_object("Snowman", bm, mat)
+
+
+def make_gate(mat):
+    """Arche d'entrée de la ville, enneigée, avec une couronne."""
+    bm = bmesh.new()
+    for x in (-2.4, 2.4):
+        box(bm, (0.7, 0.7, 0.4), (x, 0, 0.2), "stone_dark")
+        box(bm, (0.5, 0.5, 4.2), (x, 0, 2.3), "timber")
+        box(bm, (0.62, 0.62, 0.2), (x, 0, 4.4), "snow")
+    box(bm, (5.8, 0.6, 0.5), (0, 0, 4.15), "timber")
+    box(bm, (6.0, 0.7, 0.14), (0, 0, 4.45), "snow")
+    box(bm, (2.6, 0.12, 0.7), (0, 0.32, 3.6), "plank")
+    box(bm, (2.4, 0.04, 0.5), (0, 0.39, 3.6), "plank_dark")
+    for k in range(9):
+        a = k / 8
+        box(bm, (0.08, 0.05, 0.08), (-0.9 + a * 1.8, 0.42, 3.6), "gold")
+    wreath(bm, (0, 0.4, 2.85), r=0.38)
+    # Guirlande lumineuse sous la poutre
+    for k in range(17):
+        t = k / 16
+        ico_c(bm, 0.06, (-2.1 + 4.2 * t, 0.32, 3.85 - 0.3 * math.sin(t * math.pi)),
+              ("light_warm", "bauble_red", "bauble_blue", "light_warm")[k % 4], 0)
+    return vlib.new_object("Gate", bm, mat)
+
+
+def limb_c(bm, a, b, r, color):
+    return vlib.limb(bm, a, b, r, r, 5, color)
+
+
 def make_house(mat, name, w, d, h, roof, roof_dark, seed):
     rng = random.Random(seed)
     bm = bmesh.new()
@@ -158,13 +315,15 @@ def make_house(mat, name, w, d, h, roof, roof_dark, seed):
         box(bm, (0.12, 0.05, h * 0.62), (sx * w * 0.25, d / 2 + 0.02, z0 + h * 0.75),
             "timber", rot=(0, sx * 0.75, 0))
     # Porte et fenêtres
-    box(bm, (1.0, 0.1, 1.75), (rng.choice((-0.25, 0.0, 0.25)) * w * 0.5, d / 2 + 0.02, z0 + 0.88), "door")
+    box(bm, (1.0, 0.1, 1.75), (0.0, d / 2 + 0.02, z0 + 0.88), "door")
     for sx in (-1, 1):
         box(bm, (0.62, 0.08, 0.62), (sx * w * 0.3, d / 2 + 0.02, z0 + h * 0.3 + 0.1), "window")
         box(bm, (0.78, 0.12, 0.1), (sx * w * 0.3, d / 2 + 0.05, z0 + h * 0.3 - 0.25), "plank_dark")
         box(bm, (0.08, 0.62, 0.62), (sx * (w / 2 + 0.02), 0, z0 + h * 0.75), "window")
     rh = d * 0.45
-    gable_roof(bm, w, d, rh, 0.35, (0, 0, z0 + h), roof, roof_dark, "plaster_shade")
+    gable_roof(bm, w, d, rh, 0.35, (0, 0, z0 + h), "snow", roof, "plaster_shade")  # toit enneigé
+    door_x = 0.0
+    wreath(bm, (door_x, d / 2 + 0.09, z0 + 2.15))
     box(bm, (0.5, 0.5, rh + 0.9), (w * 0.28, -d * 0.18, z0 + h + (rh + 0.9) / 2), "stone")
     box(bm, (0.62, 0.62, 0.15), (w * 0.28, -d * 0.18, z0 + h + rh + 0.9), "stone_dark")
     if rng.random() < 0.6:  # auvent au-dessus de la porte
@@ -190,9 +349,15 @@ def make_bank(mat):
         cyl(bm, 0.3, 0.26, h - 0.5, 8, (x, fy, z0 + 0.25), "stone_light")
         box(bm, (0.7, 0.7, 0.25), (x, fy, z0 + h - 0.12), "stone")
     box(bm, (w + 0.4, 2.2, 0.5), (0, fy - 0.4, z0 + h + 0.25), "stone")
-    gable_roof(bm, 2.2, w + 0.4, 1.3, 0.05, (0, fy - 0.4, z0 + h + 0.5), "slate", "slate_dark",
+    gable_roof(bm, 2.2, w + 0.4, 1.3, 0.05, (0, fy - 0.4, z0 + h + 0.5), "snow", "slate_dark",
                "stone_light", rot=(0, 0, math.pi / 2))
-    gable_roof(bm, w, d, 2.4, 0.35, (0, -0.3, z0 + h), "slate", "slate_dark", "stone")
+    gable_roof(bm, w, d, 2.4, 0.35, (0, -0.3, z0 + h), "snow", "slate_dark", "stone")
+    # Guirlande lumineuse entre les colonnes
+    for k in range(25):
+        t = k / 24
+        x = -3.6 + 7.2 * t
+        sag = 0.35 * math.sin(t * math.pi * 3) ** 2
+        ico_c(bm, 0.07, (x, fy + 0.45, z0 + h - 0.35 - sag), ("light_warm", "bauble_red", "light_warm", "gift_green")[k % 4])
     # Porte, enseigne (pièce d'or) et bannières
     box(bm, (1.8, 0.15, 2.6), (0, d / 2 - 0.25, z0 + 1.3), "door")
     box(bm, (2.1, 0.18, 0.2), (0, d / 2 - 0.22, z0 + 2.7), "gold_dark")
@@ -397,6 +562,7 @@ def build_hub(mat, tree):
     barrels, bench = proto(make_barrel_group(mat)), proto(make_bench(mat))
     planter, woodpile = proto(make_planter(mat)), proto(make_woodpile(mat))
     plaza = proto(make_plaza(mat))
+    xmas, snowman, gate = proto(make_xmas_tree(mat)), proto(make_snowman(mat)), proto(make_gate(mat))
     tree_proto = tree
 
     objs = [place(plaza, "Plaza", (0, 0), 0, coll), place(fountain, "Fountain", (0, 0), 0, coll)]
@@ -436,6 +602,16 @@ def build_hub(mat, tree):
     objs.append(place(woodpile, "Woodpile", (-8.6, -3.8), math.radians(-70), coll))
     objs.append(place(barrels, "BarrelsCraft", (-8.8, 2.4), math.radians(80), coll))
 
+    # Noël : grand sapin, bonshommes de neige, arches d'entrée
+    objs.append(place(xmas, "ChristmasTree", (-5.5, 6.5), 0.4, coll))
+    objs.append(collider("ChristmasTreeCol", (3.2, 3.2, 4.0), (-5.5, 6.5, 2.0), 0.4, coll))
+    for k, (x, y, rz) in enumerate(((4.6, -4.4, 2.6), (-12.8, -1.5, -1.3), (13.0, 2.8, 1.9))):
+        objs.append(place(snowman, f"Snowman{k}", (x, y), rz, coll))
+    for k, ang in enumerate((0, 180, 270)):
+        a = math.radians(ang)
+        p = Vector((math.cos(a), math.sin(a))) * 20.5
+        objs.append(place(gate, f"Gate{k}", (p.x, p.y), facing_center(p.x, p.y), coll))
+
     # Lampadaires, bancs, jardinières, bannières d'entrée
     for k in range(8):
         a = math.radians(22.5 + k * 45)
@@ -460,14 +636,42 @@ def build_hub(mat, tree):
     return objs
 
 
+def bake_hub():
+    """Cuit tous les éléments de la ville (sauf la place pavée) dans un atlas commun."""
+    protos = [o for o in bpy.data.collections["Protos"].objects if o.name not in ("Plaza", "Tree")]
+    for o in bpy.data.collections["Hub"].objects:
+        o.hide_render = True
+    for o in ("Tree", "Rock", "Workbench", "Bush"):
+        if o in bpy.data.objects:
+            bpy.data.objects[o].hide_render = True
+    for i, o in enumerate(protos):  # écartés pour que l'occlusion ne se mélange pas
+        o.location = (300 + (i % 6) * 25, (i // 6) * 25, 0)
+    vlib.painted_bake(protos, "hub_atlas", size=2048, height=8.0, ao_dist=1.2, samples=16)
+    for o in protos:
+        o.location = (0, 0, 0)
+    for o in bpy.data.collections["Hub"].objects:
+        o.hide_render = False
+    for o in ("Tree", "Rock", "Workbench", "Bush"):
+        if o in bpy.data.objects:
+            bpy.data.objects[o].hide_render = False
+
+
 def main():
     args = vlib.cli_args()
     mat = vlib.setup()
-    tree, rock, bench = make_tree(mat), make_rock(mat), make_workbench(mat)
-    for obj, fn in ((tree, "tree.glb"), (rock, "rock.glb"), (bench, "workbench.glb")):
+    tree, rock, bench, bush = make_tree(mat), make_rock(mat), make_workbench(mat), make_bush(mat)
+    if "--no-bake" not in args:
+        for i, (obj, name) in enumerate(((tree, "tree_paint"), (rock, "rock_paint"), (bench, "workbench_paint"),
+                                         (bush, "bush_paint"))):
+            obj.location.x = -200 - i * 20  # isolés pendant la cuisson
+            vlib.painted_bake([obj], name, size=512, height=3.8 if obj is tree else 1.6, ao_dist=0.5)
+            obj.location.x = 0
+    for obj, fn in ((tree, "tree.glb"), (rock, "rock.glb"), (bench, "workbench.glb"), (bush, "bush.glb")):
         vlib.export_glb([obj], fn)
         print(f"[Vaelmyr] {fn}: {len(obj.data.polygons)} faces")
     hub = build_hub(mat, tree)
+    if "--no-bake" not in args:
+        bake_hub()
     vlib.export_glb(hub, "hub.glb")
     print(f"[Vaelmyr] hub.glb: {len(hub)} objets")
 

@@ -35,9 +35,25 @@ func _run() -> void:
 	var wolf := _nearest("wolf")
 	player.interact(wolf)
 	player.use_ability("q")
+	_check(player.mana < Player.BASE_MAX_MANA, "la compétence coûte du mana")
 	await _wait_until(func() -> bool: return player.inventory.count("hide") >= 2 or player.is_dead(), 60.0)
 	_check(player.inventory.count("hide") >= 2, "loup vaincu et peau récupérée")
 	_check(wolf.is_dead(), "le loup est mort")
+
+	# Baies -> potion chez l'artisan (fabrication avec barre de progression)
+	await _gather_until("berries", 3)
+	var artisan := main.get_node("Npc_Brann")
+	player.interact(artisan)
+	await _wait_until(func() -> bool: return player.is_near_crafting_station(), 20.0)
+	player.start_craft("potion_health", 1)
+	_check(player.is_crafting(), "fabrication lancée chez l'artisan")
+	await _wait_until(func() -> bool: return player.inventory.count("potion_health") >= 1, 10.0)
+	_check(player.inventory.count("potion_health") == 1, "potion fabriquée")
+	player.health.damage(30.0)
+	var before := player.health.current
+	player.use_item("potion_health")
+	_check(player.health.current > before and player.inventory.count("potion_health") == 0, "potion bue")
+	_check(SaveData.validate_name("Ab") != "" and SaveData.validate_name("Héros_01") == "", "validation du nom")
 
 	print("Inventaire final : ", player.inventory.items, "  vie : ", player.health.current)
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
@@ -45,7 +61,7 @@ func _run() -> void:
 
 
 func _gather_until(item: String, amount: int) -> void:
-	var scene_name := "tree" if item == "wood" else "rock"
+	var scene_name: String = {"wood": "tree", "stone": "rock", "berries": "bush"}[item]
 	while player.inventory.count(item) < amount:
 		var node := _nearest(scene_name)
 		if node == null:

@@ -8,8 +8,8 @@
 [ext_resource type="PackedScene" path="res://assets/models/hub.glb" id="6_hub"]
 
 [sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
-sky_top_color = Color(0.38, 0.6, 0.85, 1)
-sky_horizon_color = Color(0.75, 0.82, 0.88, 1)
+sky_top_color = Color(0.45, 0.58, 0.78, 1)
+sky_horizon_color = Color(0.82, 0.86, 0.92, 1)
 ground_bottom_color = Color(0.3, 0.38, 0.3, 1)
 ground_horizon_color = Color(0.75, 0.82, 0.88, 1)
 
@@ -25,11 +25,26 @@ tonemap_mode = 3
 ssao_enabled = true
 fog_enabled = true
 fog_light_color = Color(0.72, 0.8, 0.86, 1)
-fog_density = 0.004
+fog_density = 0.003
+
+[sub_resource type="Gradient" id="snow_ramp"]
+colors = PackedColorArray(0.78, 0.84, 0.93, 1, 0.97, 0.98, 1, 1)
+
+[sub_resource type="FastNoiseLite" id="snow_noise"]
+frequency = 0.05
+
+[sub_resource type="NoiseTexture2D" id="snow_tex"]
+width = 512
+height = 512
+seamless = true
+noise = SubResource("snow_noise")
+color_ramp = SubResource("snow_ramp")
 
 [sub_resource type="StandardMaterial3D" id="mat_grass"]
-albedo_color = Color(0.42, 0.62, 0.32, 1)
-roughness = 1.0
+albedo_color = Color(1, 1, 1, 1)
+albedo_texture = SubResource("snow_tex")
+roughness = 0.85
+uv1_scale = Vector3(6, 6, 6)
 
 [sub_resource type="PlaneMesh" id="mesh_ground"]
 material = SubResource("mat_grass")

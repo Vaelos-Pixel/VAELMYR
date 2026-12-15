@@ -21,6 +21,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		player.use_ability("q")
 	elif event.is_action_pressed("ability_w"):
 		player.use_ability("w")
+	elif event.is_action_pressed("potion_health"):
+		player.use_item("potion_health")
+	elif event.is_action_pressed("potion_mana"):
+		player.use_item("potion_mana")
 
 
 func _physics_process(_delta: float) -> void:
@@ -47,7 +51,7 @@ func _click(screen_position: Vector2) -> bool:
 
 
 func _is_interactable(collider: Object) -> bool:
-	return collider is ResourceNode or collider is Mob or collider is Workbench
+	return collider is ResourceNode or collider is Mob or collider is Workbench or collider is Npc
 
 
 func _raycast(screen_position: Vector2) -> Dictionary:
