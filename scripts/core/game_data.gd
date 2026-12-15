@@ -22,7 +22,7 @@ const RESOURCES := {
 	"fiber": {"names": ["Coton", "Lin", "Chanvre", "Fleur de givre"], "tool": "sickle",
 		"node": "Plante", "desc": "Des fibres végétales. On les tisse en tissu à la tisserie."},
 	"hide": {"names": ["Peau rugueuse", "Peau fine", "Peau moyenne", "Peau épaisse"], "tool": "",
-		"node": "", "desc": "La peau d'une bête. On la tanne en cuir à la tisserie."},
+		"node": "", "desc": "La peau d'une bête, prise en dépeçant l'animal. Gunnar la tanne en cuir à la tannerie."},
 	"fish": {"names": ["Truite des neiges", "Brochet gelé", "Saumon d'argent", "Poisson-lune des glaces"], "tool": "rod",
 		"node": "Trou de pêche", "desc": "Un poisson tout juste sorti de l'eau glacée. Le pêcheur sait le cuisiner."},
 }
@@ -34,7 +34,7 @@ const REFINED := {
 	"cloth": {"from": "fiber", "names": ["Tissu simple", "Tissu soigné", "Tissu fin", "Tissu orné"],
 		"station": "weaver", "desc": "Une étoffe tissée, souple et chaude."},
 	"leather": {"from": "hide", "names": ["Cuir rigide", "Cuir épais", "Cuir travaillé", "Cuir durci"],
-		"station": "weaver", "desc": "Une peau tannée, souple et résistante."},
+		"station": "tanner", "desc": "Une peau tannée, souple et résistante."},
 }
 ## Outils de récolte : nom, ressource récoltée. Le tier se lit dans l'identifiant (hatchet_3).
 const TOOLS := {
@@ -87,32 +87,36 @@ const BASE_ITEMS := {
 ## Ateliers de la ville : chacun a son artisan et ses recettes.
 const STATIONS := {
 	"forge": {"at": "à la forge", "name": "Forge", "npc": "Brann", "where": "au nord-ouest de la place",
-		"desc": "Armes, armures, potions... et les armes de héros."},
+		"desc": "Armes, boucliers... et les armes de héros."},
 	"sawmill": {"at": "à la scierie", "name": "Scierie", "npc": "Sven", "where": "au sud-ouest de la place", "desc": "Scie le bois en planches."},
 	"mason": {"at": "à la taillerie", "name": "Taillerie", "npc": "Mara", "where": "au sud-ouest de la place", "desc": "Taille la pierre en blocs."},
-	"weaver": {"at": "à la tisserie", "name": "Tisserie", "npc": "Ysolde", "where": "au sud-est de la place", "desc": "Tisse les fibres et tanne les peaux."},
+	"weaver": {"at": "à la tisserie", "name": "Tisserie", "npc": "Ysolde", "where": "au sud-est de la place", "desc": "Tisse les fibres en tissu."},
 	"toolmaker": {"at": "à l'atelier d'outils", "name": "Atelier d'outils", "npc": "Olaf", "where": "au nord-ouest de la place",
 		"desc": "Haches, pioches et faucilles pour récolter."},
 	"fisher": {"at": "à la cabane du pêcheur", "name": "Cabane du pêcheur", "npc": "Nils", "where": "à l'est de la place",
 		"desc": "Cannes à pêche et plats de poisson."},
+	"tanner": {"at": "à la tannerie", "name": "Tannerie", "npc": "Gunnar", "where": "au nord-est de la place",
+		"desc": "Tanne les peaux en cuir et coud les armures de cuir."},
+	"alchemist": {"at": "au laboratoire", "name": "Laboratoire", "npc": "Elva", "where": "au nord-est de la place",
+		"desc": "Potions de soin et de mana."},
 }
-const STATION_ORDER := ["forge", "sawmill", "mason", "weaver", "toolmaker", "fisher"]
+const STATION_ORDER := ["forge", "tanner", "alchemist", "sawmill", "mason", "weaver", "toolmaker", "fisher"]
 
 ## Recettes fixes (les recettes d'affinage et d'outils sont générées dans _build_recipes()).
 const BASE_RECIPES := [
 	{"id": "stone_sword", "station": "forge", "category": "Armes", "inputs": {"plank": 2, "block": 2}, "output": "stone_sword", "amount": 1, "time": 2.0},
 	{"id": "wooden_shield", "station": "forge", "category": "Armes", "inputs": {"plank": 3, "leather": 1}, "output": "wooden_shield", "amount": 1, "time": 2.0},
-	{"id": "leather_cap", "station": "forge", "category": "Armures", "inputs": {"leather": 2}, "output": "leather_cap", "amount": 1, "time": 1.5},
-	{"id": "leather_armor", "station": "forge", "category": "Armures", "inputs": {"leather": 3, "cloth": 1}, "output": "leather_armor", "amount": 1, "time": 2.5},
-	{"id": "leather_boots", "station": "forge", "category": "Armures", "inputs": {"leather": 2}, "output": "leather_boots", "amount": 1, "time": 1.5},
+	{"id": "leather_cap", "station": "tanner", "category": "Armures de cuir", "inputs": {"leather": 2}, "output": "leather_cap", "amount": 1, "time": 1.5},
+	{"id": "leather_armor", "station": "tanner", "category": "Armures de cuir", "inputs": {"leather": 3, "cloth": 1}, "output": "leather_armor", "amount": 1, "time": 2.5},
+	{"id": "leather_boots", "station": "tanner", "category": "Armures de cuir", "inputs": {"leather": 2}, "output": "leather_boots", "amount": 1, "time": 1.5},
 	{"id": "lame_gardien", "station": "forge", "category": "Arme de héros", "class": "gardien", "inputs": {"stone": 8, "plank": 2, "wolf_fang": 3}, "output": "lame_gardien", "amount": 1, "time": 3.0},
 	{"id": "baton_sacre", "station": "forge", "category": "Arme de héros", "class": "pretre", "inputs": {"berries": 6, "plank": 3, "wolf_fang": 3}, "output": "baton_sacre", "amount": 1, "time": 3.0},
 	{"id": "arc_chasseur", "station": "forge", "category": "Arme de héros", "class": "archer", "inputs": {"wood": 8, "leather": 1, "wolf_fang": 3}, "output": "arc_chasseur", "amount": 1, "time": 3.0},
 	{"id": "baton_givre", "station": "forge", "category": "Arme de héros", "class": "mage", "inputs": {"stone": 6, "plank": 2, "wolf_fang": 3}, "output": "baton_givre", "amount": 1, "time": 3.0},
 	{"id": "hache_nord", "station": "forge", "category": "Arme de héros", "class": "berserker", "inputs": {"wood": 10, "stone": 4, "wolf_fang": 3}, "output": "hache_nord", "amount": 1, "time": 3.0},
 	{"id": "dagues_ombre", "station": "forge", "category": "Arme de héros", "class": "assassin", "inputs": {"stone": 4, "leather": 2, "wolf_fang": 3}, "output": "dagues_ombre", "amount": 1, "time": 3.0},
-	{"id": "potion_health", "station": "forge", "category": "Potions", "inputs": {"berries": 3}, "output": "potion_health", "amount": 1, "time": 1.0},
-	{"id": "potion_mana", "station": "forge", "category": "Potions", "inputs": {"berries": 2, "fiber": 1}, "output": "potion_mana", "amount": 1, "time": 1.0},
+	{"id": "potion_health", "station": "alchemist", "category": "Potions", "inputs": {"berries": 3}, "output": "potion_health", "amount": 1, "time": 1.0},
+	{"id": "potion_mana", "station": "alchemist", "category": "Potions", "inputs": {"berries": 2, "fiber": 1}, "output": "potion_mana", "amount": 1, "time": 1.0},
 	{"id": "grilled_fish", "station": "fisher", "category": "Cuisine", "inputs": {"fish": 2}, "output": "grilled_fish", "amount": 1, "time": 1.2},
 	{"id": "grilled_fish_2", "station": "fisher", "category": "Cuisine", "inputs": {"fish_2": 1}, "output": "grilled_fish", "amount": 1, "time": 1.2},
 	{"id": "fish_stew", "station": "fisher", "category": "Cuisine", "inputs": {"fish_3": 2, "berries": 2}, "output": "fish_stew", "amount": 1, "time": 2.0},
@@ -194,8 +198,13 @@ const NPCS := {
 		"lines": ["Deux bûches, une planche. Et une planche du tier d'avant pour les bois nobles."]},
 	"Mara": {"model": "tailleuse", "title": "Tailleuse de pierre", "station": "mason",
 		"lines": ["Le marbre du nord ? Il faut une pioche d'adepte pour l'arracher à la montagne."]},
+	"Gunnar": {"model": "tanneur", "title": "Tanneur", "station": "tanner",
+		"lines": ["Une peau mal dépecée, c'est du cuir perdu. Prends ton temps avec le couteau.",
+			"Les ours du nord ont la peau la plus épaisse. Rapporte-m'en une !"]},
+	"Elva": {"model": "alchimiste", "title": "Alchimiste", "station": "alchemist",
+		"lines": ["Trois baies, un peu de patience, et voilà une potion de soin.", "Le coton dans la potion de mana ? Un secret de famille."]},
 	"Ysolde": {"model": "tisserande", "title": "Tisserande", "station": "weaver",
-		"lines": ["Rapporte-moi des fibres et des peaux, je t'en ferai du tissu et du cuir."]},
+		"lines": ["Rapporte-moi du coton, du lin ou du chanvre : je t'en ferai du tissu.", "Les peaux ? Va voir Gunnar, le tanneur. Moi, je ne touche qu'aux fibres."]},
 	"Olaf": {"model": "outilleur", "title": "Outilleur", "station": "toolmaker",
 		"lines": ["Sans outil, tu ne récoltes que du tier 1. Avec une hache de novice, tu coupes le pin !"]},
 	"Nils": {"model": "pecheur", "title": "Pêcheur", "station": "fisher",
@@ -238,7 +247,7 @@ const QUESTS := {
 		"steps": [{"type": "gather", "item": "wood", "count": 10}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "item": "hache_nord", "count": 1}],
 		"rewards": {"xp": 150}},
 	"class_assassin": {"title": "Les lames de l'ombre", "giver": "Brann", "class": "assassin", "auto": true, "weapon": "dagues_ombre",
-		"intro": "Des lames légères demandent un cuir fin et des crocs bien tranchants. Chasse trois loups, fais tanner leurs peaux chez Ysolde, et reviens me voir sans bruit.",
+		"intro": "Des lames légères demandent un cuir fin et des crocs bien tranchants. Chasse trois loups, fais tanner leurs peaux chez Gunnar, et reviens me voir sans bruit.",
 		"steps": [{"type": "kill", "mob": "wolf", "count": 3}, {"type": "gather", "item": "leather", "count": 2}, {"type": "craft", "item": "dagues_ombre", "count": 1}],
 		"rewards": {"xp": 150}},
 	"outils": {"title": "Les outils du récolteur", "giver": "Olaf", "level": 1,
@@ -378,6 +387,12 @@ static func _build_recipes() -> Array:
 				"category": "Outils", "inputs": inputs, "output": "%s_%d" % [kind, t], "amount": 1, "time": 1.2 + 0.3 * t})
 	list.append_array(BASE_RECIPES)
 	return list
+
+
+## Cache les outils de récolte rangés dans le modèle d'un héros.
+static func hide_hero_tools(hero: Node) -> void:
+	for node in hero.find_children("Tool_*", "", true, false):
+		(node as Node3D).visible = false
 
 
 static func hero_model_path(id: String) -> String:

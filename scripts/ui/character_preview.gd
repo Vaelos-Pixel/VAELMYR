@@ -89,6 +89,7 @@ func setup(hero_id: String) -> void:
 	if scene == null:
 		scene = load(GameData.hero_model_path("gardien"))
 	hero = scene.instantiate()
+	GameData.hide_hero_tools(hero)
 	pivot.add_child(hero)
 	_weapon_parts.clear()
 	for part in ["Weapon", "Offhand"]:

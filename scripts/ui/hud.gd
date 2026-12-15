@@ -90,6 +90,8 @@ var _inventory_window: PanelContainer
 var _bag_grid: GridContainer
 var _equip_slots := {}
 var _stats_label: RichTextLabel
+var _destiny_window: PanelContainer
+var _destiny: DestinyBoard
 var _preview: CharacterPreview
 var _inv_subtitle: Label
 var _bag_count: Label
@@ -154,14 +156,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle(_craft_window)
 	elif event.is_action_pressed("toggle_quests"):
 		_toggle(_quest_window)
+	elif event.is_action_pressed("toggle_destiny"):
+		_toggle(_destiny_window)
 	elif event.is_action_pressed("ui_cancel"):
-		for window in [_inventory_window, _craft_window, _bank_window, _quest_window]:
+		for window in [_inventory_window, _craft_window, _bank_window, _quest_window, _destiny_window]:
 			window.visible = false
 		_hide_tooltip()
 
 
 func _toggle(window: Control) -> void:
 	window.visible = not window.visible
+	if window == _destiny_window and window.visible:
+		_destiny.refresh()
 	if window == _craft_window and window.visible:
 		_bank_window.visible = false
 		_quest_window.visible = false
@@ -1171,6 +1177,7 @@ func _build_bottom_bar() -> void:
 	menus.add_child(_menu_button("bag", "Sac (I)", func(): _toggle(_inventory_window)))
 	menus.add_child(_menu_button("hammer", "Ateliers (C)", func(): _toggle(_craft_window)))
 	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
+	menus.add_child(_menu_button("tree", "Table de destinée : métiers et compétences (N)", func(): _toggle(_destiny_window)))
 	grid.add_child(menus)
 	var foods := HBoxContainer.new()
 	foods.add_theme_constant_override("separation", 6)
@@ -1397,6 +1404,12 @@ func _draw_menu_glyph(art: Control, glyph: String) -> void:
 		"hammer":
 			art.draw_line(c + Vector2(-8, 10), c + Vector2(5, -3), Color(0.55, 0.38, 0.2), 3.0)
 			art.draw_colored_polygon(PackedVector2Array([c + Vector2(-1, -9), c + Vector2(6, -14), c + Vector2(13, -6), c + Vector2(6, -1)]), ink)
+		"tree":
+			var pts := [c + Vector2(-9, 8), c + Vector2(0, 0), c + Vector2(9, 8), c + Vector2(0, -10), c + Vector2(-9, -6), c + Vector2(9, -6)]
+			for k in [[1, 0], [1, 2], [1, 3], [3, 4], [3, 5]]:
+				art.draw_line(pts[k[0]], pts[k[1]], ink.darkened(0.3), 2.0)
+			for p in pts:
+				art.draw_circle(p, 3.2, ink)
 		_:
 			art.draw_rect(Rect2(c + Vector2(-8, -9), Vector2(16, 18)), Color(0.85, 0.78, 0.6))
 			art.draw_circle(c + Vector2(-8, -9), 3.0, ink.darkened(0.3))
@@ -1692,6 +1705,7 @@ func _build_bank() -> void:
 
 
 func _build_quest_log() -> void:
+	_build_destiny()
 	_quest_window = _window("Journal de quêtes", Vector2(460, 96), true)
 	var body: VBoxContainer = _quest_window.get_node("Body")
 	var scroll := ScrollContainer.new()
@@ -1704,6 +1718,30 @@ func _build_quest_log() -> void:
 
 
 ## Fenêtre ancrée en haut à gauche ou à droite. size.x : largeur, size.y : marge du haut.
+## Table de destinée : fenêtre centrée avec l'arbre des métiers et des compétences.
+func _build_destiny() -> void:
+	_destiny_window = _window("Table de destinée", Vector2(0, 60), true)
+	_destiny_window.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_destiny_window.offset_left = -510
+	_destiny_window.offset_right = 510
+	_destiny_window.offset_top = 40
+	var body: VBoxContainer = _destiny_window.get_node("Body")
+	var hint := _label("Chaque métier gagne des niveaux quand tu l'exerces. Survole un nœud pour le détail.", 13, TEXT_DIM)
+	body.add_child(hint)
+	_destiny = DestinyBoard.new()
+	_destiny.player = player
+	_destiny.hovered.connect(func(text: String):
+		if text == "":
+			_hide_tooltip()
+		else:
+			_show_tooltip(text))
+	_destiny.mouse_exited.connect(_hide_tooltip)
+	body.add_child(_destiny)
+	player.profession_changed.connect(func(_id: String):
+		if _destiny_window.visible:
+			_destiny.refresh())
+
+
 func _window(title: String, size: Vector2, left: bool) -> PanelContainer:
 	var window := PanelContainer.new()
 	window.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT if left else Control.PRESET_TOP_RIGHT)

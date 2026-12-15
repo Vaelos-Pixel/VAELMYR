@@ -600,10 +600,112 @@ def build_brigand(body, weapon, offhand):
     sword(weapon, length=0.55, blade="steel_dark", guard="metal_dark")
 
 
+# --- Outils de récolte (cachés en jeu, montrés pendant la récolte) ---------------
+
+def build_tanneur(body, weapon, offhand):
+    """Gunnar, le tanneur : grand tablier de cuir épais, gilet de fourrure, crâne rasé, couteau à écharner."""
+    legs(body, "pants", "boots", thick=1.2, cuff="fur")
+    torso(body, "cloth_green", "pants", "belt", buckle="steel", width=1.25)
+    bm = body.bm
+    body.bind(box(bm, (0.46, 0.3, 0.36), (0, 0.0, 1.18), "fur"), "spine")
+    body.bind(box(bm, (0.38, 0.05, 0.66), (0, 0.16, 1.0), "leather"), "spine")
+    body.bind(box(bm, (0.34, 0.05, 0.34), (0, 0.17, 0.78), "leather"), "hips")
+    arms(body, "cloth_green", "skin_tan", bracer="leather", thick=1.35, glove="leather")
+    head(body, "skin_tan", "hair_black", "none", brows="hair_black")
+    beard(body, "hair_black", long=True)
+    hx = -HAND_X
+    weapon.bind(box(weapon.bm, (0.035, 0.13, 0.035), (hx, 0.01, HAND_Z), "plank_dark"), "forearm.R")
+    weapon.bind(box(weapon.bm, (0.015, 0.26, 0.07), (hx, 0.2, HAND_Z + 0.02), "steel"), "forearm.R")
+
+
+def build_alchimiste(body, weapon, offhand):
+    """Elva, l'alchimiste : robe verte à fioles, chapeau pointu, longs cheveux blancs, fiole lumineuse."""
+    legs(body, "pants", "boots")
+    robe(body, "forest", "gold")
+    torso(body, "forest", "forest_dark", "belt", buckle="gold")
+    bm = body.bm
+    for k, col in enumerate(("bauble_red", "bauble_blue", "crystal")):
+        body.bind(cyl(bm, 0.035, 0.03, 0.1, 6, (-0.12 + k * 0.12, 0.17, 0.9), col), "hips")
+    arms(body, "forest", "skin", wide_sleeve="forest_dark")
+    head(body, "skin", "hair_white", "long", brows="hair_white")
+    body.bind(cyl(bm, 0.3, 0.3, 0.04, 10, (0, -0.01, 1.74), "purple_dark"), "head")
+    body.bind(cyl(bm, 0.18, 0.0, 0.42, 8, (0, -0.03, 1.76), "purple_dark", rot=(-0.15, 0, 0)), "head")
+    body.bind(cyl(bm, 0.185, 0.17, 0.06, 8, (0, -0.02, 1.77), "gold"), "head")
+    hx = -HAND_X
+    weapon.bind(cyl(weapon.bm, 0.05, 0.04, 0.12, 8, (hx, 0.06, HAND_Z - 0.02), "gift_green"), "forearm.R")
+    weapon.bind(cyl(weapon.bm, 0.02, 0.02, 0.06, 6, (hx, 0.06, HAND_Z + 0.1), "crystal"), "forearm.R")
+
+
+TOOL_TILT = math.radians(35)  # le manche part vers l'avant et un peu vers le bas
+
+
+def _tool_axis():
+    return Vector((0, math.cos(TOOL_TILT), -math.sin(TOOL_TILT)))
+
+
+def _along(dist, up=0.0):
+    """Point à `dist` le long du manche depuis la main, décalé de `up` perpendiculairement (vers le haut du manche)."""
+    d = _tool_axis()
+    n = Vector((0, math.sin(TOOL_TILT), math.cos(TOOL_TILT)))
+    return Vector((-HAND_X, 0.0, HAND_Z)) + d * dist + n * up
+
+
+def _tool_rot():
+    return (-TOOL_TILT, 0, 0)
+
+
+def tool_hatchet(sk):
+    bm = sk.bm
+    sk.bind(limb(bm, tuple(_along(-0.08)), tuple(_along(0.5)), 0.022, 0.02, 6, "wood_light"), "forearm.R")
+    sk.bind(box(bm, (0.035, 0.1, 0.2), tuple(_along(0.44, 0.06)), "steel", rot=_tool_rot()), "forearm.R")
+    sk.bind(box(bm, (0.02, 0.04, 0.22), tuple(_along(0.44, 0.17)), "steel_dark", rot=_tool_rot()), "forearm.R")
+
+
+def tool_pickaxe(sk):
+    bm = sk.bm
+    sk.bind(limb(bm, tuple(_along(-0.08)), tuple(_along(0.6)), 0.024, 0.022, 6, "plank_dark"), "forearm.R")
+    head_center = _along(0.56)
+    d = _tool_axis()
+    n = Vector((0, math.sin(TOOL_TILT), math.cos(TOOL_TILT)))
+    sk.bind(limb(bm, tuple(head_center), tuple(head_center + n * 0.26 - d * 0.08), 0.035, 0.008, 5, "steel"), "forearm.R")
+    sk.bind(limb(bm, tuple(head_center), tuple(head_center - n * 0.24 - d * 0.08), 0.035, 0.008, 5, "steel"), "forearm.R")
+    sk.bind(box(bm, (0.06, 0.07, 0.07), tuple(head_center), "metal_dark", rot=_tool_rot()), "forearm.R")
+
+
+def tool_sickle(sk):
+    bm = sk.bm
+    sk.bind(limb(bm, tuple(_along(-0.06)), tuple(_along(0.16)), 0.02, 0.022, 6, "wood_light"), "forearm.R")
+    prev = _along(0.16)
+    for k in range(1, 7):
+        a = k / 6 * math.pi * 0.95
+        pt = _along(0.16 + 0.13 * math.sin(a), 0.13 * (1 - math.cos(a)))
+        sk.bind(limb(bm, tuple(prev), tuple(pt), 0.012, 0.009, 4, "steel"), "forearm.R")
+        prev = pt
+
+
+def tool_knife(sk):
+    bm = sk.bm
+    sk.bind(limb(bm, tuple(_along(-0.05)), tuple(_along(0.07)), 0.018, 0.018, 6, "leather"), "forearm.R")
+    v, _ = box(bm, (0.012, 0.2, 0.04), tuple(_along(0.17)), "steel", rot=_tool_rot())
+    sk.bind(v, "forearm.R")
+
+
+def tool_rod(sk):
+    bm = sk.bm
+    tip = _along(1.15, 0.35)
+    sk.bind(limb(bm, tuple(_along(-0.12)), tuple(tip), 0.022, 0.008, 5, "plank_dark"), "forearm.R")
+    sk.bind(limb(bm, tuple(tip), tuple(tip + Vector((0, 0.1, -1.0))), 0.004, 0.004, 3, "cloth_white"), "forearm.R")
+    sk.bind(ico(bm, 0.035, tuple(tip + Vector((0, 0.1, -1.0))), "bauble_red", 1), "forearm.R")
+
+
+TOOLS = {"hatchet": tool_hatchet, "pickaxe": tool_pickaxe, "sickle": tool_sickle, "knife": tool_knife, "rod": tool_rod}
+
+
 NPC_BUILDERS = {
     "artisan": build_artisan, "marchand": build_marchand, "banquier": build_banquier, "garde": build_garde,
     "bucheron": build_bucheron, "tailleuse": build_tailleuse, "outilleur": build_outilleur,
     "tisserande": build_tisserande, "pecheur": build_pecheur, "brigand": build_brigand,
+    "tanneur": build_tanneur, "alchimiste": build_alchimiste,
 }
 
 BUILDERS = {
@@ -728,6 +830,73 @@ def anim_work(arm):
             "shin.R": [(X, -6)],
             "cape": [(X, -10 - lean * 0.6)],
         }, hips_z=-0.04)
+
+
+def _loop_keys(arm, name, keys):
+    new_action(arm, name)
+    for f, rots, hz in keys:
+        pose(arm, f, rots, hips_z=hz)
+
+
+def anim_gather(arm):
+    """Animations de récolte : couper du bois, miner, faucher, dépecer, pêcher."""
+    stance = {"thigh.L": [(X, 18)], "thigh.R": [(X, -12)], "shin.L": [(X, -14)], "shin.R": [(X, -6)]}
+
+    def k(rots, legs=stance):
+        out = dict(legs)
+        out.update(rots)
+        return out
+    # Bûcheron : grand coup en diagonale, à deux mains, dans le tronc
+    _loop_keys(arm, "chop", [
+        (0, k({"spine": [(Z, 35), (X, 4)], "upper_arm.R": [(X, 120), (Y, 40)], "forearm.R": [(X, 30)],
+               "upper_arm.L": [(X, 110), (Y, -10), (Z, 30)], "forearm.L": [(X, 60)], "head": [(Z, -15)], "cape": [(X, -8)]}), -0.03),
+        (9, k({"spine": [(Z, -20), (X, -12)], "upper_arm.R": [(X, 70), (Y, -15)], "forearm.R": [(X, 10)],
+               "upper_arm.L": [(X, 65), (Y, -25), (Z, -10)], "forearm.L": [(X, 25)], "head": [(Z, 10)], "cape": [(X, -22)]}), -0.07),
+        (13, k({"spine": [(Z, -22), (X, -14)], "upper_arm.R": [(X, 66), (Y, -18)], "forearm.R": [(X, 12)],
+                "upper_arm.L": [(X, 62), (Y, -25), (Z, -12)], "forearm.L": [(X, 28)], "cape": [(X, -20)]}), -0.08),
+        (24, k({"spine": [(Z, 35), (X, 4)], "upper_arm.R": [(X, 120), (Y, 40)], "forearm.R": [(X, 30)],
+                "upper_arm.L": [(X, 110), (Y, -10), (Z, 30)], "forearm.L": [(X, 60)], "head": [(Z, -15)], "cape": [(X, -8)]}), -0.03),
+    ])
+    # Mineur : pioche levée au-dessus de la tête puis abattue sur le rocher
+    wide = {"thigh.L": [(X, 24), (Y, -8)], "thigh.R": [(X, -16), (Y, 8)], "shin.L": [(X, -24)], "shin.R": [(X, -10)]}
+    _loop_keys(arm, "mine", [
+        (0, k({"spine": [(X, 10)], "head": [(X, -8)], "upper_arm.R": [(X, 175), (Y, 8)], "forearm.R": [(X, 35)],
+               "upper_arm.L": [(X, 165), (Y, -20)], "forearm.L": [(X, 50)], "cape": [(X, -5)]}, wide), -0.02),
+        (8, k({"spine": [(X, -28)], "head": [(X, 10)], "upper_arm.R": [(X, 60), (Y, 5)], "forearm.R": [(X, 5)],
+               "upper_arm.L": [(X, 55), (Y, -22)], "forearm.L": [(X, 30)], "cape": [(X, -30)]}, wide), -0.12),
+        (12, k({"spine": [(X, -30)], "upper_arm.R": [(X, 58), (Y, 5)], "forearm.R": [(X, 6)],
+                "upper_arm.L": [(X, 54), (Y, -22)], "forearm.L": [(X, 30)], "cape": [(X, -28)]}, wide), -0.13),
+        (24, k({"spine": [(X, 10)], "head": [(X, -8)], "upper_arm.R": [(X, 175), (Y, 8)], "forearm.R": [(X, 35)],
+                "upper_arm.L": [(X, 165), (Y, -20)], "forearm.L": [(X, 50)], "cape": [(X, -5)]}, wide), -0.02),
+    ])
+    # Cueilleur : accroupi, la faucille tranche les tiges, l'autre main les ramasse
+    crouch = {"thigh.L": [(X, 85)], "shin.L": [(X, -115)], "thigh.R": [(X, 35), (Y, 10)], "shin.R": [(X, -110)]}
+    _loop_keys(arm, "harvest", [
+        (0, k({"spine": [(X, -30)], "head": [(X, 15)], "upper_arm.R": [(X, 55), (Y, 35)], "forearm.R": [(X, 25)],
+               "upper_arm.L": [(X, 45), (Y, -10)], "forearm.L": [(X, 35)], "cape": [(X, -45)]}, crouch), -0.36),
+        (8, k({"spine": [(X, -34), (Z, -12)], "head": [(X, 18)], "upper_arm.R": [(X, 50), (Y, -30)], "forearm.R": [(X, 15)],
+               "upper_arm.L": [(X, 35), (Y, -5)], "forearm.L": [(X, 20)], "cape": [(X, -48)]}, crouch), -0.37),
+        (16, k({"spine": [(X, -26)], "upper_arm.R": [(X, 40), (Y, 0)], "forearm.R": [(X, 30)],
+                "upper_arm.L": [(X, 70), (Y, -15)], "forearm.L": [(X, 60)], "cape": [(X, -42)]}, crouch), -0.35),
+        (24, k({"spine": [(X, -30)], "head": [(X, 15)], "upper_arm.R": [(X, 55), (Y, 35)], "forearm.R": [(X, 25)],
+                "upper_arm.L": [(X, 45), (Y, -10)], "forearm.L": [(X, 35)], "cape": [(X, -45)]}, crouch), -0.36),
+    ])
+    # Dépeceur : un genou à terre, le couteau va et vient le long de la bête
+    kneel = {"thigh.L": [(X, 80)], "shin.L": [(X, -85)], "thigh.R": [(X, -8)], "shin.R": [(X, -95)]}
+    keys = []
+    for i, f in enumerate(range(0, 25, 4)):
+        saw = 1 if i % 2 == 0 else -1
+        keys.append((f, k({"spine": [(X, -38)], "head": [(X, 22)],
+                            "upper_arm.R": [(X, 42 + 10 * saw), (Y, 12)], "forearm.R": [(X, 35 - 15 * saw)],
+                            "upper_arm.L": [(X, 38), (Y, -14)], "forearm.L": [(X, 42)], "cape": [(X, -40)]}, kneel), -0.4))
+    _loop_keys(arm, "skin", keys)
+    # Pêcheur : la canne tendue, petites secousses
+    _loop_keys(arm, "fish", [
+        (f, k({"spine": [(X, 4)], "head": [(X, 8)],
+               "upper_arm.R": [(X, 40 + 4 * math.sin(f / 30 * math.tau)), (Y, 6)], "forearm.R": [(X, 30)],
+               "upper_arm.L": [(X, 35), (Y, -25)], "forearm.L": [(X, 70)], "cape": [(X, -8)]}), -0.01)
+        for f in range(0, 31, 5)
+    ])
 
 
 def anim_select(arm):
@@ -857,7 +1026,13 @@ def build_class(name, bake=True):
     body, weapon, offhand = Skinned(), Skinned(), Skinned()
     builder(body, weapon, offhand)
     objs = [skinned_object("Body", body, mat, arm)]
-    for part_name, part in (("Weapon", weapon), ("Offhand", offhand)):
+    parts = [("Weapon", weapon), ("Offhand", offhand)]
+    if name in BUILDERS:
+        for tool_name, tool_builder in TOOLS.items():
+            tool = Skinned()
+            tool_builder(tool)
+            parts.append(("Tool_" + tool_name, tool))
+    for part_name, part in parts:
         if len(part.bm.verts):
             objs.append(skinned_object(part_name, part, mat, arm))
         else:
@@ -865,6 +1040,7 @@ def build_class(name, bake=True):
     anim_idle(arm, staff_hold=name in ("pretre", "mage", "berserker", "garde", "pecheur"))
     anim_run(arm)
     anim_work(arm)
+    anim_gather(arm)
     anim_select(arm)
     anim_roll(arm)
     anim_attacks(arm, ATTACK_STYLE.get(name, "melee"))
@@ -893,6 +1069,12 @@ def main():
         frame = int(args[args.index("--frame") + 1]) if "--frame" in args else 0
         arm.animation_data.action = bpy.data.actions[posename]
         bpy.context.scene.frame_set(frame)
+        shown_tool = args[args.index("--tool") + 1] if "--tool" in args else ""
+        for o in objs:
+            if o.name.startswith("Tool_"):
+                o.hide_render = o.name != "Tool_" + shown_tool
+            elif o.name in ("Weapon", "Offhand"):
+                o.hide_render = shown_tool != ""
         vlib.preview_setup(path, (2.2, 3.6, 2.0), (0, 0, 1.0), res=(900, 1000), lens=50, ground=8, sun_z=160)
         bpy.ops.render.render(write_still=True)
 

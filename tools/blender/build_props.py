@@ -742,9 +742,9 @@ def make_workshop(mat, kind, seed=1):
     bm = bmesh.new()
     w, d = 5.2, 4.0
     roof_col = {"forge": "roof_red", "sawmill": "roof_red", "mason": "slate", "weaver": "roof_blue",
-                "toolmaker": "slate", "fisher": "roof_blue"}[kind]
+                "toolmaker": "slate", "fisher": "roof_blue", "tanner": "roof_red", "alchemist": "slate"}[kind]
     sign_col = {"forge": "cloth", "sawmill": "forest", "mason": "stone_light", "weaver": "purple",
-                "toolmaker": "metal", "fisher": "cloth_blue"}[kind]
+                "toolmaker": "metal", "fisher": "cloth_blue", "tanner": "leather", "alchemist": "gift_green"}[kind]
     box(bm, (w + 0.3, d + 0.3, 0.25), (0, 0, 0.125), "stone_dark")
     for i in range(7):  # plancher en planches
         box(bm, (w / 7 - 0.03, d, 0.05), (-w / 2 + (i + 0.5) * w / 7, 0, 0.27), "plank" if i % 2 else "plank_dark")
@@ -880,6 +880,49 @@ def make_workshop(mat, kind, seed=1):
         for k in range(3):
             box(bm, (0.04, 0.04, 2.2), (2.2 - k * 0.12, -1.6, bz + 1.1), "plank_dark", rot=(0.25, -0.2 + k * 0.1, 0))
         v, _ = cyl(bm, 0.6, 0.6, 2.2, 8, (1.0, -1.35, bz + 0.05), "plank_dark", rot=(0, math.pi / 2, 0))
+    elif kind == "tanner":
+        # Cadres où sèchent les peaux, cuve de tannage, piles de cuir
+        for fx in (-1.6, -0.3):
+            for x in (fx - 0.55, fx + 0.55):
+                box(bm, (0.08, 0.08, 1.9), (x, -1.2, bz + 0.95), "plank_dark")
+            box(bm, (1.25, 0.08, 0.08), (fx, -1.2, bz + 1.85), "plank_dark")
+            box(bm, (1.25, 0.08, 0.08), (fx, -1.2, bz + 0.35), "plank_dark")
+            box(bm, (0.95, 0.04, 1.25), (fx, -1.18, bz + 1.1), "fur" if fx < -1 else "leather")
+            box(bm, (0.6, 0.05, 0.7), (fx, -1.15, bz + 1.15), "fur_dark" if fx < -1 else "bark")
+        cyl(bm, 0.55, 0.5, 0.7, 10, (1.2, -0.9, bz), "plank")
+        cyl(bm, 0.5, 0.5, 0.03, 10, (1.2, -0.9, bz + 0.62), "bark_dark")
+        box(bm, (0.05, 0.05, 1.0), (1.35, -0.85, bz + 0.85), "plank_dark", rot=(0.4, 0.3, 0))
+        for k in range(4):
+            box(bm, (0.8, 0.55, 0.06), (0.1, 0.8, bz + 0.04 + k * 0.07), "leather" if k % 2 else "fur_dark",
+                rot=(0, 0, rng.uniform(-0.15, 0.15)))
+        box(bm, (0.9, 0.5, 0.08), (1.4, 0.7, bz + 0.8), "plank")
+        for x in (1.0, 1.8):
+            box(bm, (0.08, 0.45, 0.8), (x, 0.7, bz + 0.4), "plank_dark")
+        box(bm, (0.03, 0.18, 0.02), (1.4, 0.7, bz + 0.86), "steel")
+    elif kind == "alchemist":
+        # Chaudron fumant sur un feu, étagères de fioles, herbes séchées
+        cyl(bm, 0.6, 0.45, 0.75, 10, (-0.9, -0.6, bz + 0.2), "metal_dark")
+        cyl(bm, 0.5, 0.5, 0.05, 10, (-0.9, -0.6, bz + 0.92), "gift_green")
+        for k in range(4):
+            ico_c(bm, 0.12, (-0.9 + rng.uniform(-0.3, 0.3), -0.6 + rng.uniform(-0.3, 0.3), bz + 1.0), "crystal")
+        for k in range(5):
+            a = k / 5 * math.tau
+            box(bm, (0.5, 0.1, 0.1), (-0.9 + math.cos(a) * 0.45, -0.6 + math.sin(a) * 0.45, bz + 0.08), "bark", rot=(0, 0, a))
+        box(bm, (0.6, 0.6, 0.12), (-0.9, -0.6, bz + 0.1), "lamp_glow")
+        for row in range(3):
+            box(bm, (2.0, 0.35, 0.06), (1.0, -d / 2 + 0.5, bz + 0.7 + row * 0.6), "plank_dark")
+            for k in range(6):
+                col = ("bauble_red", "bauble_blue", "gift_green", "crystal", "gold", "purple")[(k + row) % 6]
+                cyl(bm, 0.07, 0.05, 0.22, 6, (0.2 + k * 0.32, -d / 2 + 0.5, bz + 0.74 + row * 0.6), col)
+        for x in (0.0, 2.0):
+            box(bm, (0.08, 0.35, 1.9), (x, -d / 2 + 0.5, bz + 0.95), "plank_dark")
+        for k in range(5):
+            box(bm, (0.12, 0.08, 0.5), (-1.9 + k * 0.3, -d / 2 + 0.36, bz + 2.6), "forest" if k % 2 else "gift_green")
+        box(bm, (1.0, 0.6, 0.08), (1.2, 0.8, bz + 0.85), "plank")
+        for x in (0.8, 1.6):
+            box(bm, (0.08, 0.55, 0.85), (x, 0.8, bz + 0.42), "plank_dark")
+        cyl(bm, 0.12, 0.1, 0.12, 8, (1.0, 0.8, bz + 0.9), "stone")
+        cyl(bm, 0.06, 0.04, 0.25, 6, (1.4, 0.8, bz + 0.9), "bauble_blue")
     obj = vlib.new_object("Workshop_" + kind, bm, mat)
     obj["footprint"] = (w + 0.6, d + 0.4)
     return obj
@@ -957,7 +1000,7 @@ def build_hub(mat, tree):
     xmas, snowman, gate = proto(make_xmas_tree(mat)), proto(make_snowman(mat)), proto(make_gate(mat))
     drift = proto(make_drift(mat))
     workshops = {kind: proto(make_workshop(mat, kind, i + 1)) for i, kind in
-                 enumerate(("forge", "sawmill", "mason", "weaver", "toolmaker", "fisher"))}
+                 enumerate(("forge", "sawmill", "mason", "weaver", "toolmaker", "fisher", "tanner", "alchemist"))}
     tree_proto = tree
 
     objs = [place(plaza, "Plaza", (0, 0), 0, coll), place(fountain, "Fountain", (0, 0), 0, coll)]
@@ -980,7 +1023,8 @@ def build_hub(mat, tree):
 
     # Ateliers des artisans tout autour de la place, chacun avec son artisan devant
     workshop_spots = [(125, "toolmaker", "Olaf"), (152, "forge", "Brann"), (208, "sawmill", "Sven"),
-                      (240, "mason", "Mara"), (300, "weaver", "Ysolde"), (332, "fisher", "Nils")]
+                      (240, "mason", "Mara"), (300, "weaver", "Ysolde"), (332, "fisher", "Nils"),
+                      (24, "tanner", "Gunnar"), (62, "alchemist", "Elva")]
     for ang, kind, npc in workshop_spots:
         a = math.radians(ang)
         r = 16.2
@@ -1004,7 +1048,7 @@ def build_hub(mat, tree):
     spot("Edwin", 2.6, -17.8, facing_center(2.6, -17.8))
 
     # Maisons au nord-est, derrière le marché
-    house_spots = [(28, 0), (58, 1)]
+    house_spots = []  # les maisons du nord-est ont laissé la place au tanneur et à l'alchimiste
     for i, (ang, kind) in enumerate(house_spots):
         a = math.radians(ang)
         r = 17.0 if kind != 2 else 17.5

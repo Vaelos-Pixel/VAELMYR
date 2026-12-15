@@ -37,6 +37,9 @@ func _run() -> void:
 	await _gather_until("stone", 3)
 	_check(player.inventory.count("wood") >= 6 and player.inventory.count("stone") >= 3, "récolte à la main (T1)")
 	_check(player.xp > 0, "la récolte donne de l'expérience")
+	_check(player.profession_level("lumberjack") >= 2, "Bûcheron niveau %d" % player.profession_level("lumberjack"))
+	var oak := _nearest_resource("wood_3")
+	_check(oak != null and "niveau" in player.gather_problem(oak), "le chêne (T3) demande Bûcheron niveau 5")
 	var pine := _nearest_resource("wood_2")
 	_check(pine != null and player.gather_problem(pine) != "", "le pin (T2) demande une hache de novice")
 
@@ -80,7 +83,16 @@ func _run() -> void:
 	_check(player.mana < player.max_mana, "la compétence coûte du mana")
 	await _wait_until(func() -> bool: return wolf.is_dead() or player.is_dead(), 40.0)
 	_check(wolf.is_dead(), "loup vaincu")
-	_check(player.inventory.count("hide") >= 2, "peau récupérée")
+	await physics_frame
+	var carcass: Carcass = null
+	for c in get_nodes_in_group("carcasses"):
+		carcass = c
+	_check(carcass != null and player.inventory.count("hide") == 0, "le loup tombe et laisse sa dépouille")
+	var hides_before := player.inventory.count("hide")
+	player.interact(carcass)
+	await _wait_until(func() -> bool: return player.inventory.count("hide") > hides_before, 15.0)
+	_check(player.inventory.count("hide") >= 2, "peau récupérée en dépeçant")
+	_check(player.profession_level("skinner") >= 1 and player.profession_xp("skinner") > 0, "métier de dépeceur : expérience gagnée")
 	_check(player.level > level_before or player.xp > xp_before, "expérience gagnée en tuant un loup")
 	for i in 4:
 		player.on_mob_killed(wolf)
@@ -148,7 +160,8 @@ func _run() -> void:
 	_check(is_equal_approx(boar.damage_taken_factor(), 1.12), "Marque du chasseur : +12 % de dégâts reçus")
 	_check(not player.can_craft("arc_chasseur"), "arme d'une autre classe refusée")
 	var save := player.to_save()
-	_check(save.has("bank") and save.has("quests") and save.has("level"), "sauvegarde complète")
+	_check(save.has("bank") and save.has("quests") and save.has("level") and save.has("professions"), "sauvegarde complète (métiers compris)")
+	_check(GameData.get_recipe("potion_health")["station"] == "alchemist" and GameData.get_recipe("leather")["station"] == "tanner", "chaque artisan a son métier")
 	_check(SaveData.validate_name("Ab") != "" and SaveData.validate_name("Héros_01") == "", "validation du nom")
 
 	print("Niveau : ", player.level, "  XP : ", player.xp, "  vie : ", player.health.current)

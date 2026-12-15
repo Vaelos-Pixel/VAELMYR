@@ -21,6 +21,7 @@ var tier := 1
 var damage := 6.0
 var move_speed := 3.6
 var aggro_radius := 6.0
+var body_radius := 0.5 ## rayon du corps (taille du modèle)
 var attack_range := 1.6
 var attack_cooldown := 1.6
 var telegraph := 0.4
@@ -135,6 +136,7 @@ func _build() -> void:
 		box = local if first else box.merge(local)
 		first = false
 	var radius := clampf(maxf(box.size.x, box.size.z) * 0.32, 0.35, 1.1)
+	body_radius = radius
 	_height = maxf(box.size.y, 1.0)
 	interact_range = radius + 1.3
 	collision = get_node_or_null("CollisionShape3D")
@@ -646,8 +648,20 @@ func _on_died() -> void:
 	_telegraph_mesh.visible = false
 	_status_label.text = ""
 	var killer := _last_attacker
-	if killer is Player:
-		(killer as Player).receive_loot(loot)
+	# Les peaux restent sur la bête : on dépèce sa dépouille pour les récupérer.
+	var drops := {}
+	var hide_id := ""
+	for id in loot:
+		if GameData.ITEMS.get(id, {}).get("family", "") == "hide" and hide_id == "":
+			hide_id = id
+		else:
+			drops[id] = loot[id]
+	if hide_id != "":
+		var carcass := Carcass.create(self, hide_id, loot[hide_id])
+		get_parent().add_child(carcass)
+		carcass.global_position = global_position
+	if killer is Player and not drops.is_empty():
+		(killer as Player).receive_loot(drops)
 		(killer as Player).gain_xp(xp, self)
 		(killer as Player).on_mob_killed(self)
 	_death_puff()

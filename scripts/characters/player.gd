@@ -26,6 +26,7 @@ signal xp_changed(xp: int, needed: int, level: int)
 signal level_up(level: int)
 signal zone_changed(zone: Dictionary)
 signal buffs_changed
+signal profession_changed(id: String)
 
 const BASE_DAMAGE := 5.0
 const BASE_MAX_HEALTH := 100.0
@@ -78,6 +79,9 @@ var _move_target: Variant = null
 var _target: Node3D = null
 var _gather_elapsed := 0.0
 var _is_gathering := false
+var _gather_family := "" ## ressource en cours de récolte (anim et outil)
+var professions := {} ## métier -> {level, xp}
+var tool_visuals := {} ## hatchet / pickaxe / sickle / knife / rod -> maillage dans la main
 var _gather_checked: Node = null
 var _attack_timer := 0.0
 var _attack_anim_time := 0.0
@@ -235,6 +239,35 @@ func use_ability(key: String, point: Variant = null, picked: Mob = null) -> bool
 	if picked and _target == null and skill["kind"] in ["strike", "shot", "shadowstrike", "mark", "taunt", "charge"]:
 		_target = picked
 	return true
+
+
+# --- Métiers (Table de destinée) ------------------------------------------------------
+
+func profession_level(id: String) -> int:
+	return int(professions.get(id, {}).get("level", 1))
+
+
+func profession_xp(id: String) -> int:
+	return int(professions.get(id, {}).get("xp", 0))
+
+
+func gain_profession_xp(id: String, amount: int) -> void:
+	if not Professions.LIST.has(id):
+		return
+	var entry: Dictionary = professions.get(id, {"level": 1, "xp": 0})
+	entry["xp"] += amount
+	var name_text: String = Professions.LIST[id]["name"]
+	while entry["level"] < Professions.MAX_LEVEL and entry["xp"] >= Professions.xp_needed(entry["level"]):
+		entry["xp"] -= Professions.xp_needed(entry["level"])
+		entry["level"] += 1
+		FloatingText.spawn(self, "%s niveau %d !" % [name_text, entry["level"]], Professions.LIST[id]["color"], 1.3)
+		message.emit("%s : niveau %d !" % [name_text, entry["level"]])
+		for m in Professions.MASTERIES:
+			if m["level"] == entry["level"]:
+				message.emit("Nouvelle maîtrise : %s %s. %s" % [name_text, m["name"].to_lower(), m["desc"]])
+				_celebrate_small(Professions.LIST[id]["color"])
+	professions[id] = entry
+	profession_changed.emit(id)
 
 
 # --- Passifs et statistiques -----------------------------------------------------------
@@ -533,14 +566,25 @@ func craft(recipe_id: String) -> bool:
 		var st: Dictionary = GameData.STATIONS[recipe["station"]]
 		message.emit("Va %s (%s, %s) pour fabriquer ça." % [st["at"], st["npc"], st["where"]])
 		return false
+	var prof := Professions.for_station(recipe["station"])
+	var tier := GameData.item_tier(recipe["output"])
+	if prof != "" and not recipe.has("class") and profession_level(prof) < Professions.tier_level(tier):
+		message.emit("Il faut être %s niveau %d pour fabriquer un objet de tier %d." % [Professions.LIST[prof]["name"], Professions.tier_level(tier), tier])
+		return false
 	if not inventory.has_all(recipe["inputs"]):
 		message.emit("Il manque des ressources : %s." % GameData.describe_inputs(recipe["inputs"]))
 		return false
 	for id in recipe["inputs"]:
 		inventory.remove(id, recipe["inputs"][id])
-	inventory.add(recipe["output"], recipe["amount"])
+	var made: int = recipe["amount"]
+	if prof != "" and GameData.item_slot(recipe["output"]) == "" and randf() < Professions.double_chance(profession_level(prof)):
+		made *= 2
+		FloatingText.spawn(self, "Fabrication double !", Color(1.0, 0.85, 0.3), 0.9)
+	inventory.add(recipe["output"], made)
 	message.emit("Fabriqué : %s." % GameData.item_name(recipe["output"]))
-	gain_xp(3 + 3 * GameData.item_tier(recipe["output"]))
+	gain_xp(3 + 3 * tier)
+	if prof != "":
+		gain_profession_xp(prof, 5 + 5 * tier)
 	_on_crafted(recipe["output"], recipe["amount"])
 	return true
 
@@ -855,6 +899,9 @@ func can_craft(recipe_id: String) -> bool:
 	var recipe := GameData.get_recipe(recipe_id)
 	if recipe.is_empty() or (recipe.has("class") and recipe["class"] != GameData.selected_hero):
 		return false
+	var prof := Professions.for_station(recipe["station"])
+	if prof != "" and not recipe.has("class") and profession_level(prof) < Professions.tier_level(GameData.item_tier(recipe["output"])):
+		return false
 	return is_near_station(recipe["station"]) and inventory.has_all(recipe["inputs"])
 
 
@@ -884,6 +931,10 @@ func best_tool(kind: String) -> String:
 
 ## Raison pour laquelle on ne peut pas récolter ("" si c'est possible).
 func gather_problem(node: ResourceNode) -> String:
+	var prof := Professions.for_family(node.family)
+	if prof != "" and profession_level(prof) < Professions.tier_level(node.tier):
+		return "Il faut être %s niveau %d pour récolter : %s (T%d)." % [Professions.LIST[prof]["name"],
+			Professions.tier_level(node.tier), node.display_name, node.tier]
 	var tool_kind := node.tool_kind()
 	if not node.needs_tool():
 		return ""
@@ -899,7 +950,7 @@ func gather_problem(node: ResourceNode) -> String:
 ## État à sauvegarder.
 func to_save() -> Dictionary:
 	return {"inventory": inventory.items.duplicate(), "equipment": equipment.duplicate(), "quests": quests.duplicate(true),
-		"bank": bank.items.duplicate(), "level": level, "xp": xp}
+		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true)}
 
 
 func load_save(data: Dictionary) -> void:
@@ -917,6 +968,11 @@ func load_save(data: Dictionary) -> void:
 			equipment[slot] = gear[slot]
 	level = clampi(int(data.get("level", 1)), 1, GameData.MAX_LEVEL)
 	xp = int(data.get("xp", 0))
+	var saved_prof: Dictionary = data.get("professions", {})
+	for id in saved_prof:
+		if Professions.LIST.has(id):
+			professions[id] = {"level": clampi(int(saved_prof[id].get("level", 1)), 1, Professions.MAX_LEVEL),
+				"xp": int(saved_prof[id].get("xp", 0))}
 	var saved: Dictionary = data.get("quests", {})
 	for quest_id in saved:
 		if GameData.QUESTS.has(quest_id):
@@ -1275,7 +1331,17 @@ func _load_hero(id: String) -> void:
 		var node := hero.find_child(part, true, false) as Node3D
 		if node:
 			weapon_visuals.append(node)
+	tool_visuals.clear()
+	for tool_name in ["hatchet", "pickaxe", "sickle", "knife", "rod"]:
+		var node := hero.find_child("Tool_" + tool_name, true, false) as Node3D
+		if node:
+			node.visible = false
+			tool_visuals[tool_name] = node
 	anim = hero.find_child("AnimationPlayer", true, false)
+	if anim:
+		for anim_name in ["chop", "mine", "harvest", "skin", "fish"]:
+			if anim.has_animation(anim_name):
+				anim.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR
 
 
 func _set_mana(value: float) -> void:
@@ -1290,7 +1356,8 @@ func _update_crafting(delta: float) -> void:
 	if not can_craft(_crafting["recipe"]):
 		cancel_craft()
 		return
-	_crafting["elapsed"] += delta
+	var prof := Professions.for_station(recipe["station"])
+	_crafting["elapsed"] += delta * (Professions.speed_bonus(profession_level(prof)) if prof != "" else 1.0)
 	_work_anim_time = 0.2
 	craft_progress.emit(_crafting["elapsed"] / recipe["time"])
 	if _crafting["elapsed"] >= recipe["time"]:
@@ -1317,7 +1384,10 @@ func _update_animation(delta: float) -> void:
 	if ratio > 0.15:
 		wanted = "run"
 		speed = clampf(ratio, 0.6, 1.4)
-	elif _is_gathering or _work_anim_time > 0.0:
+	elif _is_gathering:
+		wanted = _gather_anim() if anim.has_animation(_gather_anim()) else "work"
+		speed = 1.1 if wanted != "fish" else 1.0
+	elif _work_anim_time > 0.0:
 		wanted = "work"
 		speed = 1.3
 	if anim.current_animation != wanted:
@@ -1350,16 +1420,25 @@ func _gather(node: ResourceNode, delta: float) -> void:
 		_gather_checked = node
 	var tool := best_tool(node.tool_kind()) if node.tool_kind() != "" else ""
 	var speed: float = GameData.ITEMS[tool]["gather_speed"] if tool != "" else 1.0
-	var duration := node.gather_time * (1.0 + 0.25 * (node.tier - 1)) / speed
+	var prof := Professions.for_family(node.family)
+	var prof_level := profession_level(prof) if prof != "" else 1
+	var duration := node.gather_time * (1.0 + 0.25 * (node.tier - 1)) / speed / Professions.speed_bonus(prof_level)
+	if not _is_gathering:
+		_set_gather_family(node.family if node.family != "" else "berries")
 	_is_gathering = true
 	_gather_elapsed += delta
 	gather_progress.emit(_gather_elapsed / duration)
 	if _gather_elapsed >= duration:
 		_gather_elapsed = 0.0
 		var amount := node.gather()
+		if randf() < Professions.double_chance(prof_level):
+			amount *= 2
+			FloatingText.spawn(self, "Récolte double !", Color(1.0, 0.85, 0.3), 0.9)
 		inventory.add(node.item_id, amount)
 		FloatingText.spawn(self, "+%d %s" % [amount, GameData.item_name(node.item_id)], Color(0.6, 1.0, 0.6))
 		gain_xp(2 + 2 * node.tier)
+		if prof != "":
+			gain_profession_xp(prof, 6 + 6 * node.tier)
 		if not node.can_gather():
 			message.emit("%s épuisé." % node.display_name)
 
@@ -1481,6 +1560,22 @@ func _stop_gathering() -> void:
 		_is_gathering = false
 		_gather_elapsed = 0.0
 		gather_progress.emit(-1.0)
+		_set_gather_family("")
+
+
+## Sort l'outil de la ressource (et range l'arme) pendant la récolte ; "" range tout.
+func _set_gather_family(family: String) -> void:
+	_gather_family = family
+	var tool_name: String = {"wood": "hatchet", "stone": "pickaxe", "fiber": "sickle", "hide": "knife", "fish": "rod"}.get(family, "")
+	for key in tool_visuals:
+		tool_visuals[key].visible = key == tool_name
+	for node in weapon_visuals:
+		node.visible = family == "" and equipment["weapon"] != ""
+
+
+## Animation de récolte selon la ressource.
+func _gather_anim() -> String:
+	return {"wood": "chop", "stone": "mine", "fiber": "harvest", "berries": "harvest", "hide": "skin", "fish": "fish"}.get(_gather_family, "work")
 
 
 func _face(point: Vector3, delta: float) -> void:
