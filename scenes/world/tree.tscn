@@ -1,42 +1,7 @@
 [gd_scene format=3]
 
+[ext_resource type="PackedScene" path="res://assets/models/tree.glb" id="2_model"]
 [ext_resource type="Script" path="res://scripts/world/resource_node.gd" id="1_script"]
-
-[sub_resource type="StandardMaterial3D" id="mat_trunk"]
-albedo_color = Color(0.45, 0.3, 0.18, 1)
-roughness = 1.0
-
-[sub_resource type="StandardMaterial3D" id="mat_leaves"]
-albedo_color = Color(0.22, 0.52, 0.27, 1)
-roughness = 1.0
-
-[sub_resource type="StandardMaterial3D" id="mat_leaves_light"]
-albedo_color = Color(0.32, 0.62, 0.3, 1)
-roughness = 1.0
-
-[sub_resource type="CylinderMesh" id="mesh_trunk"]
-material = SubResource("mat_trunk")
-top_radius = 0.16
-bottom_radius = 0.24
-height = 1.4
-radial_segments = 6
-rings = 1
-
-[sub_resource type="CylinderMesh" id="mesh_leaves_low"]
-material = SubResource("mat_leaves")
-top_radius = 0.0
-bottom_radius = 1.2
-height = 1.8
-radial_segments = 7
-rings = 1
-
-[sub_resource type="CylinderMesh" id="mesh_leaves_high"]
-material = SubResource("mat_leaves_light")
-top_radius = 0.0
-bottom_radius = 0.85
-height = 1.4
-radial_segments = 7
-rings = 1
 
 [sub_resource type="CylinderShape3D" id="shape"]
 height = 3.0
@@ -56,16 +21,4 @@ interact_range = 1.6
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 0)
 shape = SubResource("shape")
 
-[node name="Visual" type="Node3D" parent="."]
-
-[node name="Trunk" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.7, 0)
-mesh = SubResource("mesh_trunk")
-
-[node name="LeavesLow" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.0, 0)
-mesh = SubResource("mesh_leaves_low")
-
-[node name="LeavesHigh" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.95, 0)
-mesh = SubResource("mesh_leaves_high")
+[node name="Visual" parent="." instance=ExtResource("2_model")]

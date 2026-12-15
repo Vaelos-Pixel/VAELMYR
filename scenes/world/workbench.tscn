@@ -1,27 +1,7 @@
 [gd_scene format=3]
 
+[ext_resource type="PackedScene" path="res://assets/models/workbench.glb" id="2_model"]
 [ext_resource type="Script" path="res://scripts/world/workbench.gd" id="1_script"]
-
-[sub_resource type="StandardMaterial3D" id="mat_wood"]
-albedo_color = Color(0.6, 0.42, 0.25, 1)
-roughness = 1.0
-
-[sub_resource type="StandardMaterial3D" id="mat_metal"]
-albedo_color = Color(0.35, 0.36, 0.4, 1)
-metallic = 0.4
-roughness = 0.6
-
-[sub_resource type="BoxMesh" id="mesh_top"]
-material = SubResource("mat_wood")
-size = Vector3(1.8, 0.15, 0.9)
-
-[sub_resource type="BoxMesh" id="mesh_leg"]
-material = SubResource("mat_wood")
-size = Vector3(0.14, 0.8, 0.14)
-
-[sub_resource type="BoxMesh" id="mesh_anvil"]
-material = SubResource("mat_metal")
-size = Vector3(0.5, 0.25, 0.3)
 
 [sub_resource type="BoxShape3D" id="shape"]
 size = Vector3(1.9, 1.2, 1.0)
@@ -35,31 +15,7 @@ script = ExtResource("1_script")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.6, 0)
 shape = SubResource("shape")
 
-[node name="Visual" type="Node3D" parent="."]
-
-[node name="Top" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.88, 0)
-mesh = SubResource("mesh_top")
-
-[node name="Leg1" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.75, 0.4, -0.3)
-mesh = SubResource("mesh_leg")
-
-[node name="Leg2" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 0.4, -0.3)
-mesh = SubResource("mesh_leg")
-
-[node name="Leg3" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.75, 0.4, 0.3)
-mesh = SubResource("mesh_leg")
-
-[node name="Leg4" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 0.4, 0.3)
-mesh = SubResource("mesh_leg")
-
-[node name="Anvil" type="MeshInstance3D" parent="Visual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.4, 1.08, 0)
-mesh = SubResource("mesh_anvil")
+[node name="Visual" parent="." instance=ExtResource("2_model")]
 
 [node name="Label3D" type="Label3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.9, 0)
