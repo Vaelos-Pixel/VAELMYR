@@ -11,8 +11,11 @@ const MAX_LOG_LINES := 7
 const BAG_COLUMNS := 8
 const BAG_SLOTS := 40
 const SLOT_SIZE := 52.0
-const ORB_SIZE := 150.0
-const BAR_HALF := 300.0
+const PANEL_W := 300.0
+const PANEL_H := 150.0
+const PANEL_X := 244.0
+const ORB_FRAME := Vector2(282, 250)
+const FOODS := ["berries", "grilled_fish", "fish_stew"]
 
 const GOLD := Color(0.86, 0.70, 0.38)
 const GOLD_DARK := Color(0.45, 0.34, 0.18)
@@ -58,6 +61,9 @@ var root: Control
 
 var _orbs := {} ## "health"/"mana" -> {"mat": ShaderMaterial, "label": Label}
 var _skill_slots := {} ## clé -> {"cool", "label", "icon", "count", "slot"}
+var _flasks: Array[Control] = []
+var _food_slots := {}
+var _attack_slot: Panel
 var _xp_fill: ColorRect
 var _xp_label: Label
 var _level_label: Label
@@ -173,8 +179,9 @@ func _process(delta: float) -> void:
 		slot["label"].text = "%.0f" % ceilf(left) if left > 0.0 else ""
 	var roll_ratio: float = player.roll_cooldown / (Player.ROLL_COOLDOWN + Player.ROLL_TIME)
 	_skill_slots["roll"]["cool"].anchor_top = 1.0 - roll_ratio
-	for key in ["1", "2"]:
-		_skill_slots[key]["cool"].anchor_top = 1.0 - player.potion_cooldown / Player.POTION_COOLDOWN
+	for flask in _flasks:
+		flask.queue_redraw()
+	_orbs["health"]["frame"].gem_ratio = clampf(player.shield / 40.0, 0.0, 1.0)
 	# Les ateliers et la banque dépendent de la distance : on rafraîchit de temps en temps.
 	_craft_refresh_timer -= delta
 	if _craft_refresh_timer <= 0.0:
@@ -334,10 +341,17 @@ func _refresh_panels() -> void:
 
 
 func _refresh_skill_counts() -> void:
-	for pair in [["1", "potion_health"], ["2", "potion_mana"]]:
-		var count := player.inventory.count(pair[1])
-		_skill_slots[pair[0]]["count"].text = str(count)
-		_skill_slots[pair[0]]["slot"].get_node("Icon").modulate = Color.WHITE if count > 0 else Color(0.4, 0.4, 0.45)
+	for flask in _flasks:
+		flask.queue_redraw()
+	for id in _food_slots:
+		var count := player.inventory.count(id)
+		_fill_slot(_food_slots[id], id, count)
+		_food_slots[id].get_node("Count").text = str(count)
+		_food_slots[id].get_node("Icon").modulate = Color.WHITE if count > 0 else Color(0.35, 0.35, 0.38)
+	if _attack_slot:
+		var weapon: String = player.equipment["weapon"]
+		_fill_slot(_attack_slot, weapon if weapon != "" else "stone_sword", 0)
+		_attack_slot.get_node("Icon").modulate = Color.WHITE if weapon != "" else Color(0.35, 0.35, 0.38)
 
 
 # --- Inventaire ---------------------------------------------------------------
@@ -937,14 +951,13 @@ func _build() -> void:
 	_build_minimap()
 	_build_target_frame()
 	_build_bottom_bar()
-	_build_menu_buttons()
 
 	# Messages (en bas à gauche)
 	_log = VBoxContainer.new()
 	_log.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	_log.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_log.offset_left = 18
-	_log.offset_bottom = -20
+	_log.offset_bottom = -262
 	_log.offset_top = _log.offset_bottom
 	_log.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_log)
@@ -1113,119 +1126,143 @@ func _build_target_frame() -> void:
 
 
 func _build_bottom_bar() -> void:
-	# Cadre central dessiné (HudFrame)
-	var frame := HudFrame.new()
-	frame.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	frame.offset_left = -BAR_HALF
-	frame.offset_right = BAR_HALF
-	frame.offset_top = -104
-	frame.offset_bottom = 0
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(frame)
-	# Barre d'expérience en haut du cadre
+	# Panneaux en fer forgé (sous les globes, pour que les cadres des globes passent devant)
+	var left_panel := _ornate("panel", false, Vector2(PANEL_X, -PANEL_H), Vector2(PANEL_X + PANEL_W, 0), true)
+	var right_panel := _ornate("panel", true, Vector2(-PANEL_X - PANEL_W, -PANEL_H), Vector2(-PANEL_X, 0), false)
+
+	# Panneau gauche : fioles 1 et 2, puis menus et nourriture sur deux rangées
+	var left_row := HBoxContainer.new()
+	left_row.position = Vector2(20, 46)
+	left_row.add_theme_constant_override("separation", 8)
+	left_panel.add_child(left_row)
+	_flasks.append(_flask(left_row, "potion_health", "1", Color(0.95, 0.16, 0.12)))
+	_flasks.append(_flask(left_row, "potion_mana", "2", Color(0.22, 0.42, 1.0)))
+	var grid := VBoxContainer.new()
+	grid.add_theme_constant_override("separation", 6)
+	var menus := HBoxContainer.new()
+	menus.add_theme_constant_override("separation", 6)
+	menus.add_child(_menu_button("bag", "Sac (I)", func(): _toggle(_inventory_window)))
+	menus.add_child(_menu_button("hammer", "Ateliers (C)", func(): _toggle(_craft_window)))
+	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
+	grid.add_child(menus)
+	var foods := HBoxContainer.new()
+	foods.add_theme_constant_override("separation", 6)
+	for id in FOODS:
+		var cell := _make_slot(Vector2(42, 42))
+		cell.mouse_filter = Control.MOUSE_FILTER_STOP
+		_fill_slot(cell, id, 0)
+		_attach_item_tooltip(cell)
+		var food_id: String = id
+		cell.gui_input.connect(func(event: InputEvent):
+			if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+				player.use_item(food_id))
+		foods.add_child(cell)
+		_food_slots[id] = cell
+	grid.add_child(foods)
+	left_row.add_child(grid)
+
+	# Panneau droit : attaque et roulade en haut, compétences Q W E en bas
+	var right_box := VBoxContainer.new()
+	right_box.add_theme_constant_override("separation", 4)
+	right_box.position = Vector2(48, 40)
+	right_box.size = Vector2(PANEL_W - 70, 104)
+	right_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	right_panel.add_child(right_box)
+	var top_row := HBoxContainer.new()
+	top_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	top_row.add_theme_constant_override("separation", 6)
+	right_box.add_child(top_row)
+	_attack_slot = _make_slot(Vector2(42, 42))
+	_attack_slot.mouse_filter = Control.MOUSE_FILTER_STOP
+	var attack_key := _outlined(_label("Clic", 11, GOLD))
+	attack_key.position = Vector2(3, 0)
+	_attack_slot.add_child(attack_key)
+	_attack_slot.mouse_entered.connect(func(): _show_tooltip(_attack_tooltip()))
+	_attack_slot.mouse_exited.connect(_hide_tooltip)
+	top_row.add_child(_attack_slot)
+	_skill_slots["roll"] = _skill_slot(top_row, "Espace", "roll", 42.0)
+	var skill_row := HBoxContainer.new()
+	skill_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	skill_row.add_theme_constant_override("separation", 6)
+	right_box.add_child(skill_row)
+	for key in Player.SKILL_KEYS:
+		_skill_slots[key] = _skill_slot(skill_row, key.to_upper(), "skill", 56.0)
+
+	# Globes dans les coins, avec leur cadre sculpté par-dessus
+	_orbs["health"] = _orb(false, Color(0.95, 0.18, 0.14), Color(0.32, 0.02, 0.03), "Vie")
+	_orbs["mana"] = _orb(true, Color(0.25, 0.45, 1.0), Color(0.03, 0.05, 0.3), "Mana")
+
+	# Barre d'expérience fine, tout en bas entre les deux panneaux
 	var xp_bar := Panel.new()
-	xp_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	xp_bar.offset_left = 64
-	xp_bar.offset_right = -64
-	xp_bar.offset_top = 14
-	xp_bar.offset_bottom = 24
-	var xp_style := _flat_style(Color(0.03, 0.02, 0.05, 0.95))
-	xp_style.border_color = GOLD_DARK
-	xp_style.set_border_width_all(1)
-	xp_style.set_corner_radius_all(3)
+	xp_bar.anchor_left = 0.0
+	xp_bar.anchor_right = 1.0
+	xp_bar.anchor_top = 1.0
+	xp_bar.anchor_bottom = 1.0
+	xp_bar.offset_left = PANEL_X + PANEL_W - 22
+	xp_bar.offset_right = -(PANEL_X + PANEL_W - 22)
+	xp_bar.offset_top = -13
+	xp_bar.offset_bottom = -3
+	var xp_style := _flat_style(Color(0.03, 0.028, 0.03, 0.95))
+	xp_style.border_color = OrnateFrame.BRONZE_DARK
+	xp_style.set_border_width_all(2)
 	xp_bar.add_theme_stylebox_override("panel", xp_style)
 	xp_bar.mouse_filter = Control.MOUSE_FILTER_STOP
-	xp_bar.mouse_entered.connect(func(): _show_tooltip("[color=#%s]Expérience[/color]\n%s\nTuer des monstres, récolter, fabriquer et rendre des quêtes fait gagner de l'expérience." % [XP_COLOR.to_html(false), _xp_label.text]))
+	xp_bar.mouse_entered.connect(func(): _show_tooltip("[color=#%s]Expérience · niveau %d[/color]\n%s\nTuer des monstres, récolter, fabriquer et rendre des quêtes fait gagner de l'expérience." % [XP_COLOR.to_html(false), player.level, _xp_label.text]))
 	xp_bar.mouse_exited.connect(_hide_tooltip)
+	root.add_child(xp_bar)
 	_xp_fill = ColorRect.new()
-	_xp_fill.color = XP_COLOR
+	_xp_fill.color = Color(0.78, 0.62, 0.36)
 	_xp_fill.anchor_bottom = 1.0
-	_xp_fill.offset_left = 1
-	_xp_fill.offset_top = 1
-	_xp_fill.offset_bottom = -1
+	_xp_fill.offset_left = 2
+	_xp_fill.offset_top = 2
+	_xp_fill.offset_bottom = -2
 	_xp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	xp_bar.add_child(_xp_fill)
-	_xp_label = _outlined(_label("", 10, Color.WHITE))
-	_xp_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_xp_label.offset_top = -3
+	var ticks := Control.new()
+	ticks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ticks.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ticks.draw.connect(func():
+		for i in range(1, 20):
+			var x := ticks.size.x * i / 20.0
+			ticks.draw_line(Vector2(x, 1), Vector2(x, ticks.size.y - 1), Color(0, 0, 0, 0.85), 2.0))
+	xp_bar.add_child(ticks)
+	_xp_label = _outlined(_label("", 11, Color.WHITE))
+	_xp_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_xp_label.offset_left = -100
+	_xp_label.offset_right = 100
+	_xp_label.offset_top = -18
 	_xp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	xp_bar.add_child(_xp_label)
-	frame.add_child(xp_bar)
-	# Cases : Q W E · 1 2 · Espace
-	var slots := HBoxContainer.new()
-	slots.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	slots.offset_top = 32
-	slots.offset_bottom = -14
-	slots.alignment = BoxContainer.ALIGNMENT_CENTER
-	slots.add_theme_constant_override("separation", 8)
-	frame.add_child(slots)
-	for key in Player.SKILL_KEYS:
-		_skill_slots[key] = _skill_slot(slots, key.to_upper(), "skill")
-	slots.add_child(_divider())
-	_skill_slots["1"] = _skill_slot(slots, "1", "potion_health")
-	_skill_slots["2"] = _skill_slot(slots, "2", "potion_mana")
-	slots.add_child(_divider())
-	_skill_slots["roll"] = _skill_slot(slots, "Espace", "roll")
-	# Globes collés aux deux bouts de la barre
-	_orbs["health"] = _orb(-1.0, Color(0.95, 0.18, 0.14), Color(0.32, 0.02, 0.03), "Vie")
-	_orbs["mana"] = _orb(1.0, Color(0.25, 0.45, 1.0), Color(0.03, 0.05, 0.3), "Mana")
 
 
-func _divider() -> Control:
-	var line := ColorRect.new()
-	line.custom_minimum_size = Vector2(2, 40)
-	line.color = Color(GOLD_DARK, 0.8)
-	line.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	return line
+## Cadre en fer forgé ancré en bas à gauche (left = true) ou en bas à droite.
+func _ornate(kind: String, mirrored: bool, from: Vector2, to: Vector2, left: bool) -> OrnateFrame:
+	var frame := OrnateFrame.new()
+	frame.kind = kind
+	frame.mirrored = mirrored
+	frame.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT if left else Control.PRESET_BOTTOM_RIGHT)
+	frame.offset_left = from.x
+	frame.offset_top = from.y
+	frame.offset_right = to.x
+	frame.offset_bottom = to.y
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(frame)
+	return frame
 
 
-func _build_menu_buttons() -> void:
-	var row := HBoxContainer.new()
-	row.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	row.offset_left = -330
-	row.offset_right = -16
-	row.offset_top = -60
-	row.offset_bottom = -16
-	row.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	row.alignment = BoxContainer.ALIGNMENT_END
-	row.add_theme_constant_override("separation", 8)
-	row.add_child(_button("Sac (I)", func(): _toggle(_inventory_window), Vector2(96, 44)))
-	row.add_child(_button("Ateliers (C)", func(): _toggle(_craft_window), Vector2(110, 44)))
-	row.add_child(_button("Quêtes (J)", func(): _toggle(_quest_window), Vector2(96, 44)))
-	root.add_child(row)
-
-
-## Globe de vie (side = -1, à gauche) ou de mana (side = 1, à droite), posé au bout de la barre.
-func _orb(side: float, top: Color, bottom: Color, title: String) -> Dictionary:
+## Globe de vie (à gauche) ou de mana (à droite), dans le coin de l'écran.
+func _orb(right: bool, top: Color, bottom: Color, title: String) -> Dictionary:
+	var r := OrnateFrame.ORB_R
+	var c := OrnateFrame.ORB_C
 	var holder := Control.new()
-	holder.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	var center_x := side * (BAR_HALF + ORB_SIZE * 0.5 - 26.0)
-	holder.offset_left = center_x - ORB_SIZE / 2.0
-	holder.offset_right = center_x + ORB_SIZE / 2.0
-	holder.offset_top = -ORB_SIZE - 10.0
-	holder.offset_bottom = -10.0
+	holder.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT if right else Control.PRESET_BOTTOM_LEFT)
+	var cx := -c.x if right else c.x
+	holder.offset_left = cx - r
+	holder.offset_right = cx + r
+	holder.offset_top = c.y - ORB_FRAME.y - r
+	holder.offset_bottom = c.y - ORB_FRAME.y + r
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(holder)
-	# Cadre doré épais, avec un anneau sombre
-	for ring in [[12.0, GOLD_DARK, 0], [8.0, Color(0.1, 0.08, 0.06), 3]]:
-		var frame := Panel.new()
-		frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		frame.offset_left = -ring[0]
-		frame.offset_top = -ring[0]
-		frame.offset_right = ring[0]
-		frame.offset_bottom = ring[0]
-		var style := StyleBoxFlat.new()
-		style.bg_color = ring[1]
-		style.set_corner_radius_all(int(ORB_SIZE))
-		style.corner_detail = 32
-		style.border_color = GOLD
-		style.set_border_width_all(ring[2])
-		if ring[2] == 0:
-			style.shadow_color = Color(0, 0, 0, 0.6)
-			style.shadow_size = 12
-		frame.add_theme_stylebox_override("panel", style)
-		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		holder.add_child(frame)
 	var orb := ColorRect.new()
 	orb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var mat := ShaderMaterial.new()
@@ -1236,7 +1273,9 @@ func _orb(side: float, top: Color, bottom: Color, title: String) -> Dictionary:
 	orb.material = mat
 	orb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.add_child(orb)
-	var title_l := _outlined(_label(title.to_upper(), 12, GOLD))
+	var frame := _ornate("orb", right, Vector2(-ORB_FRAME.x if right else 0.0, -ORB_FRAME.y),
+		Vector2(0.0 if right else ORB_FRAME.x, 0), not right)
+	var title_l := _outlined(_label(title.to_upper(), 12, Color(0.85, 0.75, 0.55)))
 	title_l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	title_l.offset_left = -60
 	title_l.offset_right = 60
@@ -1252,11 +1291,101 @@ func _orb(side: float, top: Color, bottom: Color, title: String) -> Dictionary:
 	label.offset_bottom = 20
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	holder.add_child(label)
-	return {"mat": mat, "label": label}
+	# Survol : détail de la vie ou du mana
+	var hover := Control.new()
+	hover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hover.mouse_filter = Control.MOUSE_FILTER_STOP
+	hover.mouse_entered.connect(func():
+		if right:
+			_show_tooltip("[font_size=19][color=#6a8cff]Mana[/color][/font_size]\n%s\nSert à lancer les compétences Q, W, E. Se régénère tout seul ; la potion bleue (2) en rend d'un coup." % label.text)
+		else:
+			_show_tooltip("[font_size=19][color=#ff5a48]Vie[/color][/font_size]\n%s\nLa potion rouge (1) et la nourriture la rendent. Les gemmes bleues montrent ton bouclier." % label.text))
+	hover.mouse_exited.connect(_hide_tooltip)
+	holder.add_child(hover)
+	return {"mat": mat, "label": label, "frame": frame}
 
 
-func _skill_slot(parent: Control, key_text: String, kind: String) -> Dictionary:
-	var slot := _make_slot(Vector2(SLOT_SIZE, SLOT_SIZE))
+## Fiole dessinée : verre sombre, liquide qui baisse avec le nombre de potions, bouchon.
+func _flask(parent: Control, item: String, key: String, color: Color) -> Control:
+	var flask := Control.new()
+	flask.custom_minimum_size = Vector2(40, 90)
+	flask.mouse_filter = Control.MOUSE_FILTER_STOP
+	flask.set_meta("item", item)
+	flask.draw.connect(func():
+		var count := player.inventory.count(item) if player else 0
+		var body := Rect2(4, 22, 32, 54)
+		flask.draw_rect(Rect2(14, 10, 12, 14), Color(0.07, 0.07, 0.09))
+		flask.draw_rect(Rect2(12, 2, 16, 10), Color(0.42, 0.28, 0.16))
+		flask.draw_rect(Rect2(12, 2, 16, 10), Color(0, 0, 0, 0.8), false, 1.5)
+		flask.draw_rect(body, Color(0.04, 0.04, 0.06))
+		var fill := clampf(count / 5.0, 0.0, 1.0)
+		if count > 0:
+			fill = maxf(fill, 0.3)
+		var liquid := Rect2(body.position.x + 3, body.end.y - 3 - (body.size.y - 6) * fill, body.size.x - 6, (body.size.y - 6) * fill)
+		flask.draw_rect(liquid, color.darkened(0.25))
+		flask.draw_rect(Rect2(liquid.position, Vector2(liquid.size.x, minf(4.0, liquid.size.y))), color.lightened(0.25))
+		flask.draw_rect(Rect2(body.position.x + 6, body.position.y + 5, 3, body.size.y - 12), Color(1, 1, 1, 0.18))
+		var cooldown := player.potion_cooldown / Player.POTION_COOLDOWN if player else 0.0
+		if cooldown > 0.0:
+			flask.draw_rect(Rect2(body.position, Vector2(body.size.x, body.size.y * cooldown)), Color(0, 0, 0, 0.6))
+		flask.draw_rect(body, OrnateFrame.BRONZE_DARK, false, 2.0)
+		flask.draw_rect(body.grow(-2), Color(0, 0, 0, 0.7), false, 1.0)
+		var font := flask.get_theme_default_font()
+		flask.draw_string_outline(font, Vector2(0, 90), key, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, 4, Color.BLACK)
+		flask.draw_string(font, Vector2(0, 90), key, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, GOLD)
+		flask.draw_string_outline(font, Vector2(0, 72), str(count), HORIZONTAL_ALIGNMENT_CENTER, 40, 14, 4, Color.BLACK)
+		flask.draw_string(font, Vector2(0, 72), str(count), HORIZONTAL_ALIGNMENT_CENTER, 40, 14, Color.WHITE))
+	flask.mouse_entered.connect(func(): _show_tooltip(_item_tooltip(item)))
+	flask.mouse_exited.connect(_hide_tooltip)
+	flask.gui_input.connect(func(event: InputEvent):
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			player.use_item(item))
+	parent.add_child(flask)
+	return flask
+
+
+## Bouton de menu carré avec un petit dessin (sac, marteau, parchemin).
+func _menu_button(glyph: String, tip: String, callback: Callable) -> Button:
+	var button := _button("", callback, Vector2(42, 42))
+	button.mouse_entered.connect(func(): _show_tooltip("[color=#%s]%s[/color]" % [GOLD.to_html(false), tip]))
+	button.mouse_exited.connect(_hide_tooltip)
+	var art := Control.new()
+	art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art.draw.connect(_draw_menu_glyph.bind(art, glyph))
+	button.add_child(art)
+	return button
+
+
+func _draw_menu_glyph(art: Control, glyph: String) -> void:
+	var c := art.size * 0.5
+	var ink := Color(0.86, 0.72, 0.45)
+	match glyph:
+		"bag":
+			art.draw_circle(c + Vector2(0, 4), 10.0, ink.darkened(0.35))
+			art.draw_colored_polygon(PackedVector2Array([c + Vector2(-6, -4), c + Vector2(6, -4), c + Vector2(3, -10), c + Vector2(-3, -10)]), ink.darkened(0.35))
+			art.draw_line(c + Vector2(-6, -4), c + Vector2(6, -4), ink, 2.0)
+			art.draw_circle(c + Vector2(-3, 1), 2.5, Color(1, 1, 1, 0.25))
+		"hammer":
+			art.draw_line(c + Vector2(-8, 10), c + Vector2(5, -3), Color(0.55, 0.38, 0.2), 3.0)
+			art.draw_colored_polygon(PackedVector2Array([c + Vector2(-1, -9), c + Vector2(6, -14), c + Vector2(13, -6), c + Vector2(6, -1)]), ink)
+		_:
+			art.draw_rect(Rect2(c + Vector2(-8, -9), Vector2(16, 18)), Color(0.85, 0.78, 0.6))
+			art.draw_circle(c + Vector2(-8, -9), 3.0, ink.darkened(0.3))
+			art.draw_circle(c + Vector2(8, 9), 3.0, ink.darkened(0.3))
+			for y in [-4.0, 0.0, 4.0]:
+				art.draw_line(c + Vector2(-5, y), c + Vector2(5, y), Color(0.35, 0.28, 0.2), 1.2)
+
+
+func _attack_tooltip() -> String:
+	var weapon: String = player.equipment["weapon"]
+	var weapon_name := GameData.item_name(weapon) if weapon != "" else "Mains nues"
+	return "[font_size=19][color=#%s]Attaque de base[/color][/font_size]  [color=#%s](clic gauche)[/color]\n%s · %d dégâts\nClique sur un monstre pour l'attaquer. Les combos et la roulade rendent le combat plus fluide." % [
+		GOLD.to_html(false), TEXT_DIM.to_html(false), weapon_name, roundi(player.get_damage())]
+
+
+func _skill_slot(parent: Control, key_text: String, kind: String, slot_size := SLOT_SIZE) -> Dictionary:
+	var slot := _make_slot(Vector2(slot_size, slot_size))
 	var icon: Control = slot.get_node("Icon")
 	var skill_icon: SkillIcon = null
 	if kind == "skill" or kind == "roll":
