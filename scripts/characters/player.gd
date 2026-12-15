@@ -38,12 +38,15 @@ var _is_gathering := false
 var _attack_timer := 0.0
 var _heavy_strike_ready := false
 var _dead := false
+var _action_anim_time := 0.0 ## garde l'animation de coup affichée après une attaque
 
 @onready var health: Health = $Health
 @onready var inventory: Inventory = $Inventory
 @onready var model: Node3D = $Model
-@onready var weapon_visual: Node3D = $Model/Weapon
-@onready var armor_visual: Node3D = $Model/Armor
+## Le modèle vient de assets/models/character.glb (généré par tools/blender/build_character.py).
+@onready var weapon_visual: Node3D = model.find_child("Weapon", true, false)
+@onready var armor_visual: Node3D = model.find_child("Armor", true, false)
+@onready var anim: AnimationPlayer = model.find_child("AnimationPlayer", true, false)
 @onready var collision: CollisionShape3D = $CollisionShape3D
 
 
@@ -51,6 +54,11 @@ func _ready() -> void:
 	add_to_group("players")
 	spawn_position = global_position
 	health.died.connect(_on_died)
+	if anim:
+		for anim_name in ["idle", "run", "work"]:
+			if anim.has_animation(anim_name):
+				anim.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR
+		anim.play("idle")
 	_refresh_equipment()
 
 
@@ -170,6 +178,7 @@ func receive_loot(loot: Dictionary) -> void:
 
 func _physics_process(delta: float) -> void:
 	_attack_timer = maxf(0.0, _attack_timer - delta)
+	_action_anim_time = maxf(0.0, _action_anim_time - delta)
 	for key in cooldowns:
 		cooldowns[key] = maxf(0.0, cooldowns[key] - delta)
 	if _dead:
@@ -199,6 +208,23 @@ func _physics_process(delta: float) -> void:
 	else:
 		velocity = Vector3.ZERO
 	move_and_slide()
+	_update_animation()
+
+
+func _update_animation() -> void:
+	if anim == null:
+		return
+	var wanted := "idle"
+	var speed := 1.0
+	if velocity.length() > 0.1:
+		wanted = "run"
+		speed = move_speed / 5.5
+	elif _is_gathering or _action_anim_time > 0.0:
+		wanted = "work"
+		speed = 1.3
+	if anim.current_animation != wanted:
+		anim.play(wanted, 0.15)
+	anim.speed_scale = speed
 
 
 func _act_on_target(delta: float) -> void:
@@ -232,6 +258,9 @@ func _attack(mob: Mob) -> void:
 		_heavy_strike_ready = false
 	_attack_timer = ATTACK_COOLDOWN
 	mob.take_damage(damage, self)
+	_action_anim_time = 0.6
+	if anim and anim.current_animation == "work":
+		anim.seek(0.0)
 	var tween := create_tween()
 	tween.tween_property(model, "position", model.basis.z * -0.35, 0.08)
 	tween.tween_property(model, "position", Vector3.ZERO, 0.15)

@@ -1,12 +1,10 @@
-﻿"""Génère les modèles low-poly de Vaelmyr (arbre, rocher, établi).
-
-Approche « palette » : une seule petite texture partagée (assets/textures/palette.png),
-chaque face est mappée (UV) au centre d'une case de couleur.
+﻿"""Génère les décors low-poly de Vaelmyr : ressources (arbre, rocher), établi et la ville-hub.
 
 Usage (depuis la racine du projet) :
     blender --background --factory-startup --python tools/blender/build_props.py
 Options après "--" :
-    --preview chemin.png   rend une image d'aperçu des trois modèles
+    --preview chemin.png       aperçu des ressources et de l'établi
+    --hub-preview chemin.png   aperçu de la ville vue de haut
 """
 
 import math
@@ -16,204 +14,96 @@ import sys
 
 import bmesh
 import bpy
-from mathutils import Vector, Matrix
+from mathutils import Matrix, Vector
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-MODELS_DIR = os.path.join(ROOT, "assets", "models")
-TEX_DIR = os.path.join(ROOT, "assets", "textures")
-
-# --- Palette -----------------------------------------------------------------
-# Grille 4x4 de cases de 16 px -> image 64x64.
-CELL = 16
-GRID = 4
-PALETTE = {
-    "bark":        (0.42, 0.28, 0.17),
-    "bark_dark":   (0.30, 0.19, 0.12),
-    "leaf_dark":   (0.16, 0.38, 0.21),
-    "leaf":        (0.24, 0.52, 0.26),
-    "leaf_light":  (0.40, 0.66, 0.30),
-    "rock_light":  (0.68, 0.66, 0.62),
-    "rock":        (0.55, 0.54, 0.52),
-    "rock_dark":   (0.41, 0.40, 0.40),
-    "moss":        (0.35, 0.52, 0.24),
-    "plank":       (0.70, 0.50, 0.30),
-    "plank_dark":  (0.52, 0.35, 0.21),
-    "metal_dark":  (0.22, 0.23, 0.27),
-    "metal":       (0.42, 0.44, 0.49),
-    "rope":        (0.80, 0.70, 0.48),
-    "cloth":       (0.62, 0.20, 0.18),
-    "grass":       (0.33, 0.58, 0.28),
-}
-NAMES = list(PALETTE.keys())
-
-
-def srgb_to_linear(c):
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def cell_uv(name):
-    i = NAMES.index(name)
-    col, row = i % GRID, i // GRID
-    # Ligne 0 en haut de l'image ; en UV Blender, v=1 est en haut.
-    u = (col + 0.5) / GRID
-    v = 1.0 - (row + 0.5) / GRID
-    return Vector((u, v))
-
-
-def build_palette_image():
-    size = CELL * GRID
-    img = bpy.data.images.new("palette", size, size, alpha=False)
-    px = [0.0] * (size * size * 4)
-    for i, name in enumerate(NAMES):
-        r, g, b = (srgb_to_linear(c) for c in PALETTE[name])
-        col, row = i % GRID, i // GRID
-        for y in range(CELL):
-            for x in range(CELL):
-                # Les pixels Blender partent du bas de l'image.
-                py = size - 1 - (row * CELL + y)
-                px_i = (py * size + col * CELL + x) * 4
-                px[px_i:px_i + 4] = (r, g, b, 1.0)
-    img.pixels[:] = px
-    os.makedirs(TEX_DIR, exist_ok=True)
-    img.filepath_raw = os.path.join(TEX_DIR, "palette.png")
-    img.file_format = "PNG"
-    img.save()
-    return img
-
-
-def build_material(img):
-    mat = bpy.data.materials.new("Palette")
-    mat.use_nodes = True
-    nt = mat.node_tree
-    bsdf = nt.nodes.get("Principled BSDF")
-    bsdf.inputs["Roughness"].default_value = 1.0
-    bsdf.inputs["Metallic"].default_value = 0.0
-    tex = nt.nodes.new("ShaderNodeTexImage")
-    tex.image = img
-    tex.interpolation = "Closest"
-    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
-    return mat
-
-
-# --- Helpers bmesh ----------------------------------------------------------
-
-def paint(bm, faces, name):
-    """Mappe toutes les UV des faces sur le centre de la case `name`."""
-    uv_layer = bm.loops.layers.uv.verify()
-    uv = cell_uv(name)
-    for f in faces:
-        f.smooth = False
-        for loop in f.loops:
-            loop[uv_layer].uv = uv
-
-
-def new_object(name, bm, mat):
-    me = bpy.data.meshes.new(name)
-    bm.normal_update()
-    bm.to_mesh(me)
-    bm.free()
-    me.materials.append(mat)
-    obj = bpy.data.objects.new(name, me)
-    bpy.context.collection.objects.link(obj)
-    return obj
+sys.path.insert(0, os.path.dirname(__file__))
+import vlib  # noqa: E402
+from vlib import box, cyl, faces_of, gable_roof, paint  # noqa: E402
 
 
 def jitter(verts, amount, rng):
     for v in verts:
-        v.co += Vector((rng.uniform(-amount, amount),
-                        rng.uniform(-amount, amount),
+        v.co += Vector((rng.uniform(-amount, amount), rng.uniform(-amount, amount),
                         rng.uniform(-amount, amount)))
 
 
-def add_box(bm, size, center, color, rot_z=0.0):
-    res = bmesh.ops.create_cube(bm, size=1.0)
-    verts = res["verts"]
-    m = Matrix.Translation(Vector(center)) @ Matrix.Rotation(rot_z, 4, "Z") \
-        @ Matrix.Diagonal((size[0], size[1], size[2], 1.0))
-    bmesh.ops.transform(bm, matrix=m, verts=verts)
-    faces = list({f for v in verts for f in v.link_faces})
-    paint(bm, faces, color)
-    return verts, faces
-
-
 def shade_by_normal(bm, faces, top, mid, bottom, rng, up=0.45, down=-0.25):
-    """Varie la teinte selon l'orientation : plus clair en haut, sombre dessous."""
     for f in faces:
         f.normal_update()
         nz = f.normal.z + rng.uniform(-0.15, 0.15)
-        if nz > up:
-            paint(bm, [f], top)
-        elif nz < down:
-            paint(bm, [f], bottom)
-        else:
-            paint(bm, [f], mid)
+        paint(bm, [f], top if nz > up else bottom if nz < down else mid)
 
 
-# --- Modèles ------------------------------------------------------------------
+def ring(bm, r_in, r_out, h, segs=8, z=0.0, color="stone", top_color=None):
+    """Anneau épais (bord de bassin, jardinière)."""
+    pts = []
+    for i in range(segs):
+        a = i / segs * math.tau + math.pi / segs
+        c, s = math.cos(a), math.sin(a)
+        pts.append([bm.verts.new((c * r, s * r, zz)) for r in (r_in, r_out) for zz in (z, z + h)])
+    faces_top, faces_side = [], []
+    for i in range(segs):
+        a, b = pts[i], pts[(i + 1) % segs]
+        # indices : 0 in-bas, 1 in-haut, 2 out-bas, 3 out-haut
+        faces_top.append(bm.faces.new((a[1], a[3], b[3], b[1])))
+        faces_side.append(bm.faces.new((a[2], b[2], b[3], a[3])))
+        faces_side.append(bm.faces.new((a[0], a[1], b[1], b[0])))
+        faces_side.append(bm.faces.new((a[0], b[0], b[2], a[2])))
+    paint(bm, faces_side, color)
+    paint(bm, faces_top, top_color or color)
+    return [v for p in pts for v in p]
+
+
+# --- Ressources et établi ----------------------------------------------------
 
 def make_tree(mat, seed=7):
     rng = random.Random(seed)
     bm = bmesh.new()
-
-    # Tronc : cylindre à 6 côtés, évasé à la base, légèrement penché.
-    segs, rings, height = 6, 4, 1.7
-    trunk_faces = []
-    prev = None
-    rings_verts = []
-    for r in range(rings + 1):
-        t = r / rings
+    segs, rings_n, height = 6, 4, 1.7
+    rings_v = []
+    for r in range(rings_n + 1):
+        t = r / rings_n
         radius = 0.26 - 0.12 * t + (0.08 if r == 0 else 0.0)
-        offset = Vector((0.06 * math.sin(t * 2.2), 0.04 * t, t * height))
-        ring = []
+        off = Vector((0.06 * math.sin(t * 2.2), 0.04 * t, t * height))
+        rings_v.append([bm.verts.new(off + Vector((math.cos(a) * radius, math.sin(a) * radius, 0)))
+                        for a in (s / segs * math.tau + (0.2 if r % 2 else 0.0) for s in range(segs))])
+    trunk = []
+    for r in range(rings_n):
+        a, b = rings_v[r], rings_v[r + 1]
         for s in range(segs):
-            a = s / segs * math.tau + (0.2 if r % 2 else 0.0)
-            ring.append(bm.verts.new(offset + Vector((math.cos(a) * radius, math.sin(a) * radius, 0))))
-        rings_verts.append(ring)
-    for r in range(rings):
-        a, b = rings_verts[r], rings_verts[r + 1]
-        for s in range(segs):
-            f = bm.faces.new((a[s], a[(s + 1) % segs], b[(s + 1) % segs], b[s]))
-            trunk_faces.append(f)
-    for i, f in enumerate(trunk_faces):
+            trunk.append(bm.faces.new((a[s], a[(s + 1) % segs], b[(s + 1) % segs], b[s])))
+    for i, f in enumerate(trunk):
         paint(bm, [f], "bark_dark" if (i + i // segs) % 3 == 0 else "bark")
-
-    # Feuillage : trois amas d'icosphères bosselées, du plus large au plus petit.
-    clusters = [
+    for center, radius, squash in [
         (Vector((0.05, 0.0, 2.15)), 1.15, 0.8),
         (Vector((0.55, 0.25, 2.45)), 0.7, 0.85),
         (Vector((-0.5, -0.2, 2.55)), 0.72, 0.85),
         (Vector((0.0, 0.05, 3.05)), 0.8, 0.9),
-    ]
-    for center, radius, squash in clusters:
-        res = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=radius)
-        verts = res["verts"]
+    ]:
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=radius)["verts"]
         jitter(verts, radius * 0.08, rng)
         for v in verts:
             v.co.z *= squash
             v.co += center
-        faces = list({f for v in verts for f in v.link_faces})
-        shade_by_normal(bm, faces, "leaf_light", "leaf", "leaf_dark", rng, up=0.55, down=-0.1)
-    return new_object("Tree", bm, mat)
+        shade_by_normal(bm, faces_of(verts), "leaf_light", "leaf", "leaf_dark", rng, up=0.55, down=-0.1)
+    return vlib.new_object("Tree", bm, mat)
 
 
 def make_rock(mat, seed=3):
     rng = random.Random(seed)
     bm = bmesh.new()
-    pieces = [
+    for center, radius, scale in [
         (Vector((0.0, 0.0, 0.5)), 0.8, (1.05, 0.95, 0.9)),
         (Vector((0.7, 0.35, 0.25)), 0.42, (1.0, 0.9, 0.85)),
         (Vector((-0.55, -0.45, 0.12)), 0.25, (1.0, 1.0, 0.7)),
-    ]
-    for center, radius, scale in pieces:
-        res = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=radius)
-        verts = res["verts"]
+    ]:
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=radius)["verts"]
         jitter(verts, radius * 0.2, rng)
         for v in verts:
             v.co = Vector((v.co.x * scale[0], v.co.y * scale[1], v.co.z * scale[2]))
-            v.co.z = max(v.co.z, -center.z)  # base à plat sur le sol
+            v.co.z = max(v.co.z, -center.z)
             v.co += center
-        faces = list({f for v in verts for f in v.link_faces})
-        for f in faces:
+        for f in faces_of(verts):
             f.normal_update()
             nz = f.normal.z
             if nz > 0.82 and rng.random() < 0.55:
@@ -225,115 +115,381 @@ def make_rock(mat, seed=3):
             else:
                 paint(bm, [f], rng.choice(("rock", "rock", "rock_dark")))
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0001)
-    return new_object("Rock", bm, mat)
+    return vlib.new_object("Rock", bm, mat)
 
 
 def make_workbench(mat, seed=11):
     rng = random.Random(seed)
     bm = bmesh.new()
-    # Plateau en trois planches.
     for i, y in enumerate((-0.3, 0.0, 0.3)):
-        add_box(bm, (1.85, 0.29, 0.12), (rng.uniform(-0.03, 0.03), y, 0.88),
-                "plank" if i != 1 else "plank_dark", rot_z=rng.uniform(-0.015, 0.015))
-    # Pieds légèrement évasés + traverses.
+        box(bm, (1.85, 0.29, 0.12), (rng.uniform(-0.03, 0.03), y, 0.88),
+            "plank" if i != 1 else "plank_dark", rot=(0, 0, rng.uniform(-0.015, 0.015)))
     for x in (-0.75, 0.75):
         for y in (-0.33, 0.33):
-            add_box(bm, (0.13, 0.13, 0.82), (x, y, 0.41), "plank_dark")
-        add_box(bm, (0.09, 0.62, 0.09), (x, 0.0, 0.22), "plank")
-    add_box(bm, (1.45, 0.08, 0.08), (0.0, 0.33, 0.22), "plank")
-    # Enclume : base, corps, table et bigorne.
-    add_box(bm, (0.36, 0.26, 0.08), (0.42, 0.0, 0.98), "metal_dark")
-    add_box(bm, (0.22, 0.16, 0.14), (0.42, 0.0, 1.09), "metal_dark")
-    add_box(bm, (0.44, 0.24, 0.09), (0.42, 0.0, 1.2), "metal")
-    res = bmesh.ops.create_cone(bm, cap_ends=True, segments=4, radius1=0.09, radius2=0.0, depth=0.22)
-    bmesh.ops.transform(bm, verts=res["verts"],
-                        matrix=Matrix.Translation((0.75, 0.0, 1.2)) @ Matrix.Rotation(math.pi / 2, 4, "Y")
-                        @ Matrix.Rotation(math.pi / 4, 4, "Z"))
-    paint(bm, list({f for v in res["verts"] for f in v.link_faces}), "metal")
-    # Marteau posé sur l'établi.
-    add_box(bm, (0.05, 0.42, 0.05), (-0.25, 0.08, 0.97), "plank", rot_z=0.5)
-    add_box(bm, (0.16, 0.07, 0.07), (-0.36, 0.25, 0.99), "metal_dark", rot_z=0.5)
-    # Rouleau de corde et tissu rouge.
-    res = bmesh.ops.create_cone(bm, cap_ends=True, segments=6, radius1=0.12, radius2=0.12, depth=0.1)
-    bmesh.ops.translate(bm, verts=res["verts"], vec=(-0.65, -0.22, 0.99))
-    paint(bm, list({f for v in res["verts"] for f in v.link_faces}), "rope")
-    add_box(bm, (0.4, 0.3, 0.02), (0.0, -0.2, 0.95), "cloth", rot_z=-0.2)
-    return new_object("Workbench", bm, mat)
+            box(bm, (0.13, 0.13, 0.82), (x, y, 0.41), "plank_dark")
+        box(bm, (0.09, 0.62, 0.09), (x, 0.0, 0.22), "plank")
+    box(bm, (1.45, 0.08, 0.08), (0.0, 0.33, 0.22), "plank")
+    box(bm, (0.36, 0.26, 0.08), (0.42, 0.0, 0.98), "metal_dark")
+    box(bm, (0.22, 0.16, 0.14), (0.42, 0.0, 1.09), "metal_dark")
+    box(bm, (0.44, 0.24, 0.09), (0.42, 0.0, 1.2), "metal")
+    cyl(bm, 0.09, 0.0, 0.22, 4, (0.64, 0.0, 1.2), "metal", rot=(0, math.pi / 2, math.pi / 4))
+    box(bm, (0.05, 0.42, 0.05), (-0.25, 0.08, 0.97), "plank", rot=(0, 0, 0.5))
+    box(bm, (0.16, 0.07, 0.07), (-0.36, 0.25, 0.99), "metal_dark", rot=(0, 0, 0.5))
+    cyl(bm, 0.12, 0.12, 0.1, 6, (-0.65, -0.22, 0.94), "rope")
+    box(bm, (0.4, 0.3, 0.02), (0.0, -0.2, 0.95), "cloth", rot=(0, 0, -0.2))
+    return vlib.new_object("Workbench", bm, mat)
 
 
-# --- Export & aperçu ----------------------------------------------------------
+# --- Éléments de la ville (façade vers +Y) ----------------------------------
 
-def export_glb(obj, filename):
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    os.makedirs(MODELS_DIR, exist_ok=True)
-    bpy.ops.export_scene.gltf(
-        filepath=os.path.join(MODELS_DIR, filename),
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_apply=True,
-    )
+def make_house(mat, name, w, d, h, roof, roof_dark, seed):
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    z0 = 0.3
+    box(bm, (w + 0.25, d + 0.25, z0), (0, 0, z0 / 2), "stone_dark")
+    box(bm, (w, d, h), (0, 0, z0 + h / 2), "plaster")
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            box(bm, (0.18, 0.18, h), (sx * w / 2, sy * d / 2, z0 + h / 2), "timber")
+    for zz in (z0 + 0.07, z0 + h * 0.5, z0 + h - 0.07):
+        box(bm, (w + 0.06, d + 0.06, 0.14), (0, 0, zz), "timber")
+    # Croisillons sur la façade (étage)
+    for sx in (-1, 1):
+        box(bm, (0.12, 0.05, h * 0.62), (sx * w * 0.25, d / 2 + 0.02, z0 + h * 0.75),
+            "timber", rot=(0, sx * 0.75, 0))
+    # Porte et fenêtres
+    box(bm, (1.0, 0.1, 1.75), (rng.choice((-0.25, 0.0, 0.25)) * w * 0.5, d / 2 + 0.02, z0 + 0.88), "door")
+    for sx in (-1, 1):
+        box(bm, (0.62, 0.08, 0.62), (sx * w * 0.3, d / 2 + 0.02, z0 + h * 0.3 + 0.1), "window")
+        box(bm, (0.78, 0.12, 0.1), (sx * w * 0.3, d / 2 + 0.05, z0 + h * 0.3 - 0.25), "plank_dark")
+        box(bm, (0.08, 0.62, 0.62), (sx * (w / 2 + 0.02), 0, z0 + h * 0.75), "window")
+    rh = d * 0.45
+    gable_roof(bm, w, d, rh, 0.35, (0, 0, z0 + h), roof, roof_dark, "plaster_shade")
+    box(bm, (0.5, 0.5, rh + 0.9), (w * 0.28, -d * 0.18, z0 + h + (rh + 0.9) / 2), "stone")
+    box(bm, (0.62, 0.62, 0.15), (w * 0.28, -d * 0.18, z0 + h + rh + 0.9), "stone_dark")
+    if rng.random() < 0.6:  # auvent au-dessus de la porte
+        box(bm, (1.6, 0.8, 0.08), (0, d / 2 + 0.4, z0 + 2.05), roof_dark, rot=(-0.3, 0, 0))
+    obj = vlib.new_object(name, bm, mat)
+    obj["footprint"] = (w + 0.25, d + 0.25)
+    return obj
 
 
-def render_preview(objs, path):
-    spacing = 3.2
-    for i, obj in enumerate(objs):
-        obj.location.x = (i - 1) * spacing
-    scene = bpy.context.scene
-    # Sol
-    bpy.ops.mesh.primitive_plane_add(size=60, location=(0, 0, 0))
-    ground = bpy.context.active_object
-    gmat = bpy.data.materials.new("Ground")
-    gmat.use_nodes = True
-    gmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (
-        *(srgb_to_linear(c) for c in PALETTE["grass"]), 1.0)
-    gmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 1.0
-    ground.data.materials.append(gmat)
-    # Caméra style vue de dessus inclinée (type Albion).
-    cam_data = bpy.data.cameras.new("Cam")
-    cam_data.lens = 50
-    cam = bpy.data.objects.new("Cam", cam_data)
-    scene.collection.objects.link(cam)
-    cam.location = (0.0, -11.5, 8.0)
-    direction = Vector((0.0, 0.0, 1.4)) - cam.location
-    cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    scene.camera = cam
-    # Lumière
-    sun_data = bpy.data.lights.new("Sun", "SUN")
-    sun_data.energy = 3.5
-    sun_data.angle = math.radians(8)
-    sun = bpy.data.objects.new("Sun", sun_data)
-    scene.collection.objects.link(sun)
-    sun.rotation_euler = (math.radians(50), math.radians(10), math.radians(-35))
-    world = bpy.data.worlds.new("World")
-    world.use_nodes = True
-    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.55, 0.7, 0.9, 1.0)
-    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.8
-    scene.world = world
-    scene.render.engine = "BLENDER_EEVEE"
-    scene.render.resolution_x = 1600
-    scene.render.resolution_y = 900
-    scene.render.filepath = path
-    scene.view_settings.view_transform = "Standard"
-    bpy.ops.render.render(write_still=True)
+def make_bank(mat):
+    bm = bmesh.new()
+    w, d, h = 8.0, 6.0, 4.6
+    for i, (sw, sd) in enumerate(((9.6, 8.6), (9.0, 8.0), (8.4, 7.4))):
+        box(bm, (sw, sd, 0.2), (0, 0.6, 0.1 + i * 0.2), ("stone_dark", "stone", "stone_light")[i])
+    z0 = 0.6
+    box(bm, (w, d, h), (0, -0.3, z0 + h / 2), "stone_light")
+    for zz in (z0 + 0.15, z0 + h - 0.2):
+        box(bm, (w + 0.1, d + 0.1, 0.3), (0, -0.3, zz), "stone")
+    # Portique à colonnes
+    fy = d / 2 - 0.3 + 1.5
+    for x in (-3.0, -1.0, 1.0, 3.0):
+        box(bm, (0.7, 0.7, 0.25), (x, fy, z0 + 0.12), "stone")
+        cyl(bm, 0.3, 0.26, h - 0.5, 8, (x, fy, z0 + 0.25), "stone_light")
+        box(bm, (0.7, 0.7, 0.25), (x, fy, z0 + h - 0.12), "stone")
+    box(bm, (w + 0.4, 2.2, 0.5), (0, fy - 0.4, z0 + h + 0.25), "stone")
+    gable_roof(bm, 2.2, w + 0.4, 1.3, 0.05, (0, fy - 0.4, z0 + h + 0.5), "slate", "slate_dark",
+               "stone_light", rot=(0, 0, math.pi / 2))
+    gable_roof(bm, w, d, 2.4, 0.35, (0, -0.3, z0 + h), "slate", "slate_dark", "stone")
+    # Porte, enseigne (pièce d'or) et bannières
+    box(bm, (1.8, 0.15, 2.6), (0, d / 2 - 0.25, z0 + 1.3), "door")
+    box(bm, (2.1, 0.18, 0.2), (0, d / 2 - 0.22, z0 + 2.7), "gold_dark")
+    cyl(bm, 0.55, 0.55, 0.14, 10, (0, fy + 0.72, z0 + h + 1.0), "gold", rot=(math.pi / 2, 0, 0))
+    cyl(bm, 0.35, 0.35, 0.16, 10, (0, fy + 0.74, z0 + h + 1.0), "gold_dark", rot=(math.pi / 2, 0, 0))
+    for x in (-2.0, 2.0):
+        box(bm, (0.9, 0.05, 1.8), (x, d / 2 - 0.25, z0 + h - 1.4), "cloth_blue")
+        box(bm, (1.05, 0.1, 0.1), (x, d / 2 - 0.22, z0 + h - 0.45), "gold_dark")
+        box(bm, (0.5, 0.06, 0.5), (x, d / 2 - 0.2, z0 + h - 1.5), "gold", rot=(0, math.pi / 4, 0))
+    for x in (-2.6, 2.6):
+        box(bm, (0.7, 0.08, 1.0), (x * 1.35, d / 2 - 0.27, z0 + 1.6), "window")
+    return vlib.new_object("Bank", bm, mat)
+
+
+def make_stall(mat, name, canopy, goods, seed):
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    box(bm, (2.4, 0.9, 0.9), (0, 0.2, 0.45), "plank")
+    box(bm, (2.5, 1.0, 0.08), (0, 0.2, 0.92), "plank_dark")
+    for x in (-1.15, 1.15):
+        for y in (-0.35, 0.75):
+            box(bm, (0.12, 0.12, 2.4 if y < 0 else 2.0), (x, y, 1.2 if y < 0 else 1.0), "plank_dark")
+    for i in range(5):
+        x = -1.08 + i * 0.54
+        box(bm, (0.54, 1.75, 0.06), (x, 0.3, 2.2), canopy if i % 2 == 0 else "cloth_white",
+            rot=(0.32, 0, 0))
+        box(bm, (0.54, 0.05, 0.28), (x, 1.15, 1.83), canopy if i % 2 == 0 else "cloth_white")
+    for i in range(4):
+        x = -0.85 + i * 0.57
+        box(bm, (0.45, 0.4, 0.14), (x, 0.3, 1.03), "plank_dark")
+        for _ in range(5):
+            c = rng.choice(goods)
+            box(bm, (0.12, 0.12, 0.1), (x + rng.uniform(-0.13, 0.13), 0.3 + rng.uniform(-0.1, 0.1),
+                                        1.14 + rng.uniform(0, 0.05)), c, rot=(0, 0, rng.uniform(0, 1)))
+    # Caisses et tonneau derrière l'étal
+    box(bm, (0.6, 0.6, 0.6), (-0.7, -0.8, 0.3), "plank", rot=(0, 0, rng.uniform(-0.3, 0.3)))
+    cyl(bm, 0.3, 0.3, 0.75, 8, (0.6, -0.85, 0), "plank_dark")
+    return vlib.new_object(name, bm, mat)
+
+
+def make_fountain(mat):
+    bm = bmesh.new()
+    ring(bm, 1.75, 2.1, 0.6, 8, 0, "stone", "stone_light")
+    cyl(bm, 1.8, 1.8, 0.45, 8, (0, 0, 0), "water", rot=(0, 0, math.pi / 8))
+    cyl(bm, 0.4, 0.32, 1.5, 8, (0, 0, 0.3), "stone_light")
+    ring(bm, 0.25, 0.85, 0.25, 8, 1.55, "stone", "stone_light")
+    cyl(bm, 0.6, 0.6, 0.18, 8, (0, 0, 1.6), "water_light")
+    cyl(bm, 0.18, 0.1, 0.6, 6, (0, 0, 1.78), "stone_light")
+    cyl(bm, 0.14, 0.0, 0.3, 6, (0, 0, 2.38), "gold")
+    return vlib.new_object("Fountain", bm, mat)
+
+
+def make_lamp(mat):
+    bm = bmesh.new()
+    box(bm, (0.35, 0.35, 0.25), (0, 0, 0.12), "stone_dark")
+    cyl(bm, 0.07, 0.06, 2.6, 6, (0, 0, 0.2), "metal_dark")
+    box(bm, (0.5, 0.06, 0.06), (0.2, 0, 2.7), "metal_dark")
+    box(bm, (0.26, 0.26, 0.34), (0.42, 0, 2.45), "lamp_glow")
+    cyl(bm, 0.22, 0.0, 0.18, 4, (0.42, 0, 2.62), "metal_dark", rot=(0, 0, math.pi / 4))
+    return vlib.new_object("Lamp", bm, mat)
+
+
+def make_banner(mat, name, color):
+    bm = bmesh.new()
+    box(bm, (0.3, 0.3, 0.2), (0, 0, 0.1), "stone_dark")
+    cyl(bm, 0.06, 0.05, 4.2, 6, (0, 0, 0.1), "plank_dark")
+    box(bm, (1.0, 0.06, 0.06), (0, 0.05, 4.0), "plank_dark")
+    v, _ = box(bm, (0.85, 0.04, 1.6), (0, 0.08, 3.15), color)
+    for vert in v:  # pointe en V en bas
+        if vert.co.z < 2.5 and abs(vert.co.x) < 0.01:
+            vert.co.z += 0.3
+    box(bm, (0.32, 0.05, 0.32), (0, 0.11, 3.3), "gold", rot=(0, math.pi / 4, 0))
+    cyl(bm, 0.1, 0.1, 0.12, 6, (0, 0, 4.25), "gold")
+    return vlib.new_object(name, bm, mat)
+
+
+def make_barrel_group(mat):
+    bm = bmesh.new()
+    for x, y in ((0, 0), (0.65, 0.1)):
+        cyl(bm, 0.3, 0.3, 0.8, 8, (x, y, 0), "plank")
+        for z in (0.15, 0.6):
+            cyl(bm, 0.315, 0.315, 0.06, 8, (x, y, z), "metal_dark")
+    box(bm, (0.6, 0.6, 0.6), (0.3, -0.7, 0.3), "plank", rot=(0, 0, 0.3))
+    box(bm, (0.62, 0.1, 0.62), (0.3, -0.7, 0.3), "plank_dark", rot=(0, 0, 0.3))
+    box(bm, (0.45, 0.45, 0.45), (0.3, -0.68, 0.82), "plank_dark", rot=(0, 0, -0.2))
+    return vlib.new_object("Barrels", bm, mat)
+
+
+def make_bench(mat):
+    bm = bmesh.new()
+    box(bm, (1.8, 0.45, 0.1), (0, 0, 0.48), "plank")
+    box(bm, (1.8, 0.08, 0.4), (0, -0.22, 0.75), "plank_dark", rot=(-0.15, 0, 0))
+    for x in (-0.75, 0.75):
+        box(bm, (0.12, 0.4, 0.45), (x, 0, 0.22), "metal_dark")
+    return vlib.new_object("Bench", bm, mat)
+
+
+def make_planter(mat):
+    bm = bmesh.new()
+    ring(bm, 0.75, 0.95, 0.45, 8, 0, "stone", "stone_light")
+    cyl(bm, 0.8, 0.8, 0.38, 8, (0, 0, 0), "grass", rot=(0, 0, math.pi / 8))
+    return vlib.new_object("Planter", bm, mat)
+
+
+def make_woodpile(mat):
+    bm = bmesh.new()
+    for row in range(3):
+        for i in range(4 - row):
+            cyl(bm, 0.13, 0.13, 1.1, 6, (-0.42 + i * 0.27 + row * 0.135, -0.55, 0.13 + row * 0.23),
+                "bark" if (i + row) % 2 else "bark_dark", rot=(-math.pi / 2, 0, 0))
+    cyl(bm, 0.3, 0.3, 0.5, 7, (1.0, 0, 0), "plank_dark")
+    box(bm, (0.05, 0.05, 0.5), (1.0, 0.05, 0.62), "plank", rot=(0.4, 0, 0))
+    box(bm, (0.18, 0.04, 0.12), (1.0, 0.15, 0.85), "metal", rot=(0.4, 0, 0))
+    return vlib.new_object("Woodpile", bm, mat)
+
+
+def make_plaza(mat, seed=5):
+    """Pavés de la place (octogone) et routes en terre."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    rings_r = [2.2, 4.5, 7.0, 9.0, 11.0]
+    segs = [8, 16, 24, 32, 32]
+    for k in range(len(rings_r) - 1):
+        r0, r1, n = rings_r[k], rings_r[k + 1], segs[k + 1]
+        for i in range(n):
+            a0, a1 = i / n * math.tau, (i + 1) / n * math.tau
+            p = [Vector((math.cos(a) * r, math.sin(a) * r, 0.03)) for a, r in
+                 ((a0, r0), (a1, r0), (a1, r1), (a0, r1))]
+            f = bm.faces.new([bm.verts.new(c) for c in p])
+            paint(bm, [f], rng.choice(("stone",) * 5 + ("stone_light", "stone_light", "stone_dark")))
+    # Sous-couche pleine : bouche les joints entre les anneaux de pavés.
+    base = [bm.verts.new((math.cos(i / 32 * math.tau) * 11.05, math.sin(i / 32 * math.tau) * 11.05, 0.015))
+            for i in range(32)]
+    paint(bm, [bm.faces.new(base)], "stone_dark")
+    ring(bm, 11.0, 11.4, 0.08, 32, 0, "stone_dark")
+    for ang in (0, 180, 270):  # routes : est, ouest, sud
+        a = math.radians(ang)
+        d, n = Vector((math.cos(a), math.sin(a), 0)), Vector((-math.sin(a), math.cos(a), 0))
+        for i in range(10):
+            s0, s1 = 11.2 + i * 2.2, 11.2 + (i + 1) * 2.2
+            wob = rng.uniform(-0.2, 0.2)
+            quad = [d * s0 - n * (1.7 + wob), d * s1 - n * 1.7, d * s1 + n * 1.7, d * s0 + n * (1.7 - wob)]
+            f = bm.faces.new([bm.verts.new((q.x, q.y, 0.02)) for q in quad])
+            paint(bm, [f], "path")
+    return vlib.new_object("Plaza", bm, mat)
+
+
+def collider(name, size, loc, rot_z=0.0, coll=None):
+    """Boîte invisible : le suffixe -colonly crée un StaticBody3D à l'import Godot."""
+    bm = bmesh.new()
+    verts = bmesh.ops.create_cube(bm, size=1.0)["verts"]
+    bmesh.ops.scale(bm, vec=size, verts=verts)  # taille dans le maillage : pas d'échelle sur le corps physique
+    me = bpy.data.meshes.new(name + "-colonly")
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new(name + "-colonly", me)
+    obj.location = loc
+    obj.rotation_euler.z = rot_z
+    (coll or bpy.context.scene.collection).objects.link(obj)
+    return obj
+
+
+def facing_center(x, y):
+    """Rotation Z pour que la façade (+Y local) regarde le centre de la place."""
+    d = Vector((-x, -y)).normalized()
+    return math.atan2(-d.x, d.y)
+
+
+def place(proto, name, loc, rot_z, coll, scale=1.0):
+    obj = bpy.data.objects.new(name, proto.data)
+    obj.location = (loc[0], loc[1], 0)
+    obj.rotation_euler.z = rot_z
+    obj.scale = (scale, scale, scale)
+    coll.objects.link(obj)
+    return obj
+
+
+def build_hub(mat, tree):
+    coll = bpy.data.collections.new("Hub")
+    bpy.context.scene.collection.children.link(coll)
+    protos = bpy.data.collections.new("Protos")
+    bpy.context.scene.collection.children.link(protos)
+
+    def proto(obj):
+        bpy.context.scene.collection.objects.unlink(obj)
+        protos.objects.link(obj)
+        return obj
+
+    houses = [
+        proto(make_house(mat, "HouseA", 5.0, 4.0, 3.0, "roof_red", "roof_red_dark", 1)),
+        proto(make_house(mat, "HouseB", 4.2, 3.6, 3.4, "roof_blue", "roof_blue_dark", 2)),
+        proto(make_house(mat, "HouseC", 5.6, 4.2, 2.8, "roof_red", "roof_red_dark", 3)),
+    ]
+    bank = proto(make_bank(mat))
+    stalls = [
+        proto(make_stall(mat, "StallRed", "cloth", ["apple", "apple", "bread", "leaf_light"], 1)),
+        proto(make_stall(mat, "StallBlue", "cloth_blue", ["metal", "steel", "leather", "plank"], 2)),
+        proto(make_stall(mat, "StallYellow", "cloth_yellow", ["bread", "cloth_white", "cloth_green"], 3)),
+    ]
+    fountain, lamp = proto(make_fountain(mat)), proto(make_lamp(mat))
+    banners = [proto(make_banner(mat, "BannerBlue", "cloth_blue")), proto(make_banner(mat, "BannerRed", "cloth"))]
+    barrels, bench = proto(make_barrel_group(mat)), proto(make_bench(mat))
+    planter, woodpile = proto(make_planter(mat)), proto(make_woodpile(mat))
+    plaza = proto(make_plaza(mat))
+    tree_proto = tree
+
+    objs = [place(plaza, "Plaza", (0, 0), 0, coll), place(fountain, "Fountain", (0, 0), 0, coll)]
+    objs.append(collider("FountainCol", (4.0, 4.0, 1.2), (0, 0, 0.6), math.pi / 8, coll))
+
+    # Banque au nord (haut de l'écran dans le jeu)
+    by = 16.0
+    objs.append(place(bank, "Bank", (0, by), math.pi, coll))
+    objs.append(collider("BankCol", (9.0, 8.0, 6.0), (0, by + 0.3, 3.0), 0, coll))
+    for x in (-5.8, 5.8):
+        objs.append(place(banners[0], f"BankBanner{x:+.0f}", (x, by - 4.4), math.pi, coll))
+
+    # Maisons autour de la place, en laissant libres les routes (est, ouest, sud)
+    house_spots = [(28, 0), (55, 1), (125, 2), (152, 0), (208, 1), (240, 2), (300, 0), (332, 1)]
+    for i, (ang, kind) in enumerate(house_spots):
+        a = math.radians(ang)
+        r = 17.0 if kind != 2 else 17.5
+        x, y = math.cos(a) * r, math.sin(a) * r
+        rz = facing_center(x, y)
+        h = houses[kind]
+        objs.append(place(h, f"House{i}", (x, y), rz, coll))
+        fw, fd = h["footprint"]
+        objs.append(collider(f"House{i}Col", (fw, fd, 5.0), (x, y, 2.5), rz, coll))
+        if i % 2 == 0:
+            objs.append(place(barrels, f"Barrels{i}", (x * 0.8 + math.cos(a + 1.6) * 2.2,
+                                                       y * 0.8 + math.sin(a + 1.6) * 2.2), rz, coll))
+
+    # Marché au nord-est de la fontaine
+    for i, (ang, stall) in enumerate(zip((22, 50, 78), stalls)):
+        a = math.radians(ang)
+        x, y = math.cos(a) * 8.3, math.sin(a) * 8.3
+        rz = facing_center(x, y)
+        objs.append(place(stall, f"Stall{i}", (x, y), rz, coll))
+        objs.append(collider(f"Stall{i}Col", (2.6, 1.2, 2.0), (x, y, 1.0), rz, coll))
+
+    # Coin artisanat à l'ouest (l'établi lui-même est placé par Godot)
+    objs.append(place(woodpile, "Woodpile", (-8.6, -3.8), math.radians(-70), coll))
+    objs.append(place(barrels, "BarrelsCraft", (-8.8, 2.4), math.radians(80), coll))
+
+    # Lampadaires, bancs, jardinières, bannières d'entrée
+    for k in range(8):
+        a = math.radians(22.5 + k * 45)
+        objs.append(place(lamp, f"Lamp{k}", (math.cos(a) * 10.4, math.sin(a) * 10.4), a + math.pi, coll))
+    for k, ang in enumerate((135, 225, 315)):
+        a = math.radians(ang)
+        x, y = math.cos(a) * 3.6, math.sin(a) * 3.6
+        objs.append(place(bench, f"Bench{k}", (x, y), facing_center(x, y) + math.pi, coll))
+    for k, ang in enumerate((160, 200, 250, 290, 340)):
+        a = math.radians(ang)
+        x, y = math.cos(a) * 12.6, math.sin(a) * 12.6
+        objs.append(place(planter, f"Planter{k}", (x, y), 0, coll))
+        t = place(tree_proto, f"PlanterTree{k}", (x, y), k * 1.3, coll, scale=0.55)
+        t.location.z = 0.35
+        objs.append(t)
+    for k, ang in enumerate((0, 180, 270)):
+        a = math.radians(ang)
+        d, n = Vector((math.cos(a), math.sin(a))), Vector((-math.sin(a), math.cos(a)))
+        for s in (-1, 1):
+            p = d * 11.8 + n * 2.3 * s
+            objs.append(place(banners[1], f"RoadBanner{k}{s:+d}", (p.x, p.y), facing_center(p.x, p.y), coll))
+    return objs
 
 
 def main():
-    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    preview = argv[argv.index("--preview") + 1] if "--preview" in argv else None
-
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    img = build_palette_image()
-    mat = build_material(img)
-    objs = [make_tree(mat), make_rock(mat), make_workbench(mat)]
-    for obj, fn in zip(objs, ("tree.glb", "rock.glb", "workbench.glb")):
-        export_glb(obj, fn)
+    args = vlib.cli_args()
+    mat = vlib.setup()
+    tree, rock, bench = make_tree(mat), make_rock(mat), make_workbench(mat)
+    for obj, fn in ((tree, "tree.glb"), (rock, "rock.glb"), (bench, "workbench.glb")):
+        vlib.export_glb([obj], fn)
         print(f"[Vaelmyr] {fn}: {len(obj.data.polygons)} faces")
-    if preview:
-        render_preview(objs, preview)
-        print(f"[Vaelmyr] aperçu : {preview}")
+    hub = build_hub(mat, tree)
+    vlib.export_glb(hub, "hub.glb")
+    print(f"[Vaelmyr] hub.glb: {len(hub)} objets")
+
+    if "--hub-preview" in args:
+        for o in (rock, bench):
+            o.hide_render = True
+        tree.location = (40, 40, 0)
+        for o in bpy.data.collections["Protos"].objects:
+            o.hide_render = True
+        for o in hub:
+            if o.name.endswith("-colonly"):
+                o.hide_render = True
+        vlib.preview_setup(args[args.index("--hub-preview") + 1], (0, -30, 30), (0, 2, 0),
+                           res=(1600, 1100), lens=32, ground=120)
+        bpy.ops.render.render(write_still=True)
+    elif "--preview" in args:
+        for i, obj in enumerate((tree, rock, bench)):
+            obj.location.x = (i - 1) * 3.2
+        for o in list(bpy.data.collections["Hub"].objects) + list(bpy.data.collections["Protos"].objects):
+            o.hide_render = True
+        vlib.preview_setup(args[args.index("--preview") + 1], (0, -11.5, 8), (0, 0, 1.4))
+        bpy.ops.render.render(write_still=True)
 
 
 main()

@@ -1,0 +1,298 @@
+﻿"""Outils communs aux scripts Blender de Vaelmyr : palette partagée et géométrie low-poly.
+
+Approche « palette » : une seule petite texture (assets/textures/palette.png) découpée
+en cases de couleur ; chaque face d'un modèle est mappée (UV) au centre d'une case.
+"""
+
+import math
+import os
+
+import bmesh
+import bpy
+from mathutils import Euler, Matrix, Vector
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MODELS_DIR = os.path.join(ROOT, "assets", "models")
+TEX_DIR = os.path.join(ROOT, "assets", "textures")
+
+# Grille 8x8 de cases de 16 px -> image 128x128. L'ordre compte : ajouter à la fin.
+CELL = 16
+GRID = 8
+PALETTE = {
+    # Nature
+    "bark": (0.42, 0.28, 0.17), "bark_dark": (0.30, 0.19, 0.12),
+    "leaf_dark": (0.16, 0.38, 0.21), "leaf": (0.24, 0.52, 0.26), "leaf_light": (0.40, 0.66, 0.30),
+    "rock_light": (0.68, 0.66, 0.62), "rock": (0.55, 0.54, 0.52), "rock_dark": (0.41, 0.40, 0.40),
+    "moss": (0.35, 0.52, 0.24), "grass": (0.33, 0.58, 0.28),
+    # Bois, métal, tissus
+    "plank": (0.70, 0.50, 0.30), "plank_dark": (0.52, 0.35, 0.21),
+    "metal_dark": (0.22, 0.23, 0.27), "metal": (0.42, 0.44, 0.49),
+    "rope": (0.80, 0.70, 0.48), "cloth": (0.62, 0.20, 0.18),
+    "cloth_blue": (0.22, 0.36, 0.62), "cloth_yellow": (0.86, 0.68, 0.26),
+    "cloth_white": (0.90, 0.87, 0.80), "cloth_green": (0.26, 0.50, 0.36),
+    # Bâtiments
+    "plaster": (0.90, 0.84, 0.72), "plaster_shade": (0.78, 0.71, 0.60),
+    "timber": (0.33, 0.22, 0.15),
+    "roof_red": (0.66, 0.27, 0.20), "roof_red_dark": (0.50, 0.19, 0.15),
+    "roof_blue": (0.28, 0.38, 0.55), "roof_blue_dark": (0.20, 0.28, 0.42),
+    "slate": (0.36, 0.38, 0.44), "slate_dark": (0.26, 0.28, 0.33),
+    "stone_light": (0.78, 0.75, 0.68), "stone": (0.64, 0.61, 0.55), "stone_dark": (0.50, 0.47, 0.43),
+    "path": (0.62, 0.52, 0.38), "window": (0.20, 0.25, 0.32), "door": (0.40, 0.26, 0.16),
+    "gold": (0.95, 0.75, 0.25), "gold_dark": (0.72, 0.52, 0.16),
+    "water": (0.25, 0.52, 0.70), "water_light": (0.45, 0.72, 0.85),
+    "apple": (0.80, 0.22, 0.18), "bread": (0.85, 0.62, 0.32), "lamp_glow": (1.0, 0.88, 0.55),
+    # Personnage
+    "skin": (0.95, 0.76, 0.60), "skin_shade": (0.82, 0.60, 0.46),
+    "hair": (0.48, 0.30, 0.17), "hair_dark": (0.34, 0.21, 0.12), "eye": (0.12, 0.10, 0.10),
+    "tunic": (0.20, 0.46, 0.52), "tunic_dark": (0.14, 0.34, 0.40),
+    "pants": (0.42, 0.33, 0.25), "boots": (0.26, 0.18, 0.13), "belt": (0.36, 0.23, 0.14),
+    "cape": (0.58, 0.16, 0.18), "cape_dark": (0.42, 0.11, 0.13),
+    "leather": (0.55, 0.37, 0.22), "steel": (0.72, 0.74, 0.78), "steel_dark": (0.48, 0.50, 0.56),
+}
+NAMES = list(PALETTE.keys())
+assert len(NAMES) <= GRID * GRID
+
+
+def srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def cell_uv(name):
+    i = NAMES.index(name)
+    col, row = i % GRID, i // GRID
+    return Vector(((col + 0.5) / GRID, 1.0 - (row + 0.5) / GRID))
+
+
+def build_palette_image():
+    size = CELL * GRID
+    img = bpy.data.images.new("palette", size, size, alpha=False)
+    px = [0.0] * (size * size * 4)
+    for i, name in enumerate(NAMES):
+        r, g, b = (srgb_to_linear(c) for c in PALETTE[name])
+        col, row = i % GRID, i // GRID
+        for y in range(CELL):
+            py = size - 1 - (row * CELL + y)
+            for x in range(CELL):
+                j = (py * size + col * CELL + x) * 4
+                px[j:j + 4] = (r, g, b, 1.0)
+    img.pixels[:] = px
+    os.makedirs(TEX_DIR, exist_ok=True)
+    img.filepath_raw = os.path.join(TEX_DIR, "palette.png")
+    img.file_format = "PNG"
+    img.save()
+    return img
+
+
+def build_material(img):
+    mat = bpy.data.materials.new("Palette")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = 1.0
+    bsdf.inputs["Metallic"].default_value = 0.0
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.interpolation = "Closest"
+    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    return mat
+
+
+def setup():
+    """Scène vide + palette + matériau partagé."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    return build_material(build_palette_image())
+
+
+# --- Géométrie ---------------------------------------------------------------
+
+def xf(loc=(0, 0, 0), rot=(0, 0, 0), scale=(1, 1, 1)):
+    return Matrix.LocRotScale(Vector(loc), Euler(rot), Vector(scale))
+
+
+def faces_of(verts):
+    return list({f for v in verts for f in v.link_faces})
+
+
+def paint(bm, faces, name):
+    uv_layer = bm.loops.layers.uv.verify()
+    uv = cell_uv(name)
+    for f in faces:
+        f.smooth = False
+        for loop in f.loops:
+            loop[uv_layer].uv = uv
+
+
+def _finish(bm, verts, color, matrix):
+    if matrix is not None:
+        bmesh.ops.transform(bm, matrix=matrix, verts=verts)
+    faces = faces_of(verts)
+    if color:
+        paint(bm, faces, color)
+    return verts, faces
+
+
+def box(bm, size, loc=(0, 0, 0), color=None, rot=(0, 0, 0), matrix=None):
+    verts = bmesh.ops.create_cube(bm, size=1.0)["verts"]
+    m = xf(loc, rot, size)
+    return _finish(bm, verts, color, m if matrix is None else matrix @ m)
+
+
+def cyl(bm, r1, r2, depth, segs=8, loc=(0, 0, 0), color=None, rot=(0, 0, 0), matrix=None):
+    """Cylindre (ou cône) de l'axe Z, base à z=0 avant transformation."""
+    verts = bmesh.ops.create_cone(bm, cap_ends=True, segments=segs, radius1=r1,
+                                  radius2=r2, depth=depth)["verts"]
+    bmesh.ops.translate(bm, verts=verts, vec=(0, 0, depth / 2))
+    m = xf(loc, rot)
+    return _finish(bm, verts, color, m if matrix is None else matrix @ m)
+
+
+def limb(bm, a, b, r1, r2, segs=6, color=None):
+    """Cylindre effilé entre deux points a -> b."""
+    a, b = Vector(a), Vector(b)
+    d = b - a
+    verts = bmesh.ops.create_cone(bm, cap_ends=True, segments=segs, radius1=r1,
+                                  radius2=r2, depth=d.length)["verts"]
+    bmesh.ops.translate(bm, verts=verts, vec=(0, 0, d.length / 2))
+    rot = Vector((0, 0, 1)).rotation_difference(d.normalized()).to_matrix().to_4x4()
+    return _finish(bm, verts, color, Matrix.Translation(a) @ rot)
+
+
+def rounded_box(bm, size, loc=(0, 0, 0), color=None, roundness=0.35, rot=(0, 0, 0)):
+    """Cube subdivisé puis arrondi vers une sphère : look low-poly « chanfreiné »."""
+    grid = {}
+
+    def vert(p):
+        if p not in grid:
+            co = Vector(p)
+            grid[p] = bm.verts.new(co.lerp(co.normalized() * math.sqrt(3) * 0.82, roundness))
+        return grid[p]
+
+    # 6 faces de cube, chacune en 2x2 quads sur une grille -1/0/1.
+    for axis in range(3):
+        for sign in (-1, 1):
+            a, b = [i for i in range(3) if i != axis]
+            for i in (-1, 0):
+                for j in (-1, 0):
+                    quad = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = [0, 0, 0]
+                        p[axis], p[a], p[b] = sign, i + di, j + dj
+                        quad.append(vert(tuple(p)))
+                    if sign < 0:
+                        quad.reverse()
+                    bm.faces.new(quad)
+    verts = list(grid.values())
+    return _finish(bm, verts, color, xf(loc, rot, (size[0] / 2, size[1] / 2, size[2] / 2)))
+
+
+def gable_roof(bm, length, width, height, overhang=0.25, loc=(0, 0, 0), color="roof_red",
+               side_color="roof_red_dark", gable_color="plaster_shade", thickness=0.12, rot=(0, 0, 0)):
+    """Toit à deux pans, faîtage selon X."""
+    L, W = length / 2 + overhang, width / 2 + overhang
+    h = height
+    t = thickness
+    pts = [(-L, -W, 0), (L, -W, 0), (L, 0, h), (-L, 0, h), (L, W, 0), (-L, W, 0)]
+    up = [(x, y, z + t) for x, y, z in pts]
+    v = [bm.verts.new(p) for p in pts] + [bm.verts.new(p) for p in up]
+    lo, hi = v[:6], v[6:]
+    faces = []
+    slope_a = bm.faces.new((hi[0], hi[1], hi[2], hi[3]))
+    slope_b = bm.faces.new((hi[3], hi[2], hi[4], hi[5]))
+    under_a = bm.faces.new((lo[3], lo[2], lo[1], lo[0]))
+    under_b = bm.faces.new((lo[5], lo[4], lo[2], lo[3]))
+    edge_faces = [
+        bm.faces.new((lo[0], lo[1], hi[1], hi[0])),
+        bm.faces.new((lo[4], lo[5], hi[5], hi[4])),
+        bm.faces.new((lo[1], lo[2], lo[4], hi[4], hi[2], hi[1])),
+        bm.faces.new((lo[5], lo[3], lo[0], hi[0], hi[3], hi[5])),
+    ]
+    paint(bm, [slope_a, slope_b], color)
+    paint(bm, [under_a, under_b] + edge_faces, side_color)
+    # Pignons (triangles sous le toit)
+    gl = length / 2
+    # Volume du grenier : prisme fermé dont les extrémités forment les pignons.
+    g = [bm.verts.new(p) for p in ((-gl, -width / 2, 0), (-gl, width / 2, 0), (-gl, 0, h - 0.05),
+                                   (gl, -width / 2, 0), (gl, width / 2, 0), (gl, 0, h - 0.05))]
+    gf = [bm.faces.new((g[0], g[1], g[2])), bm.faces.new((g[3], g[5], g[4])),
+          bm.faces.new((g[0], g[3], g[4], g[1])), bm.faces.new((g[0], g[2], g[5], g[3])),
+          bm.faces.new((g[1], g[4], g[5], g[2]))]
+    paint(bm, gf, gable_color)
+    allv = v + g
+    bmesh.ops.transform(bm, matrix=xf(loc, rot), verts=allv)
+    return allv
+
+
+def new_object(name, bm, mat, collection=None):
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new(name)
+    bm.normal_update()
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(mat)
+    obj = bpy.data.objects.new(name, me)
+    (collection or bpy.context.scene.collection).objects.link(obj)
+    return obj
+
+
+def select_only(objs):
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+
+
+def export_glb(objs, filename, animations=False):
+    select_only(objs)
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    kwargs = dict(
+        filepath=os.path.join(MODELS_DIR, filename),
+        export_format="GLB",
+        use_selection=True,
+        export_yup=True,
+        export_apply=True,
+        export_animations=animations,
+    )
+    if animations:
+        kwargs.update(export_animation_mode="ACTIONS", export_force_sampling=True,
+                      export_def_bones=True, export_optimize_animation_size=False)
+    bpy.ops.export_scene.gltf(**kwargs)
+
+
+def preview_setup(path, cam_loc, cam_target, res=(1600, 900), lens=50, ground=60, sun_z=-35):
+    scene = bpy.context.scene
+    bpy.ops.mesh.primitive_plane_add(size=ground, location=(0, 0, -0.005))
+    g = bpy.context.active_object
+    gm = bpy.data.materials.new("Ground")
+    gm.use_nodes = True
+    bsdf = gm.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (*(srgb_to_linear(c) for c in PALETTE["grass"]), 1.0)
+    bsdf.inputs["Roughness"].default_value = 1.0
+    g.data.materials.append(gm)
+    cam_data = bpy.data.cameras.new("Cam")
+    cam_data.lens = lens
+    cam = bpy.data.objects.new("Cam", cam_data)
+    scene.collection.objects.link(cam)
+    cam.location = cam_loc
+    cam.rotation_euler = (Vector(cam_target) - Vector(cam_loc)).to_track_quat("-Z", "Y").to_euler()
+    scene.camera = cam
+    sun_data = bpy.data.lights.new("Sun", "SUN")
+    sun_data.energy = 3.5
+    sun_data.angle = math.radians(8)
+    sun = bpy.data.objects.new("Sun", sun_data)
+    scene.collection.objects.link(sun)
+    sun.rotation_euler = (math.radians(50), math.radians(10), math.radians(sun_z))
+    world = bpy.data.worlds.new("World")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.55, 0.7, 0.9, 1.0)
+    world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.8
+    scene.world = world
+    scene.render.engine = "BLENDER_EEVEE"
+    scene.render.resolution_x, scene.render.resolution_y = res
+    scene.render.filepath = path
+    scene.view_settings.view_transform = "Standard"
+    return cam
+
+
+def cli_args():
+    import sys
+    return sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

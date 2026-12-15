@@ -6,6 +6,8 @@ const TREE_SCENE := preload("res://scenes/world/tree.tscn")
 const ROCK_SCENE := preload("res://scenes/world/rock.tscn")
 const WOLF_SCENE := preload("res://scenes/characters/wolf.tscn")
 
+const HUB_RADIUS := 23.0
+
 @export var map_size := 76.0
 @export var tree_count := 45
 @export var rock_count := 22
@@ -23,9 +25,10 @@ func _ready() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = world_seed
 	_placed.append($Workbench.global_position)
-	_scatter(TREE_SCENE, tree_count, 7.0, 2.6, rng)
-	_scatter(ROCK_SCENE, rock_count, 7.0, 2.6, rng)
-	_scatter(WOLF_SCENE, wolf_count, 16.0, 6.0, rng)
+	# La ville (assets/models/hub.glb) occupe le centre jusqu'à ~22 m : on récolte et on chasse autour.
+	_scatter(TREE_SCENE, tree_count, HUB_RADIUS, 2.6, rng)
+	_scatter(ROCK_SCENE, rock_count, HUB_RADIUS, 2.6, rng)
+	_scatter(WOLF_SCENE, wolf_count, HUB_RADIUS + 5.0, 6.0, rng)
 	hud.setup(player)
 
 
