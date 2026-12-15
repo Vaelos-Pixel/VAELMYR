@@ -17,43 +17,85 @@ func _initialize() -> void:
 func _run() -> void:
 	await physics_frame
 	player = main.get_node("Player")
+	_check(GameData.ITEMS.has("hatchet_4") and GameData.ITEMS.has("plank_3") and GameData.ITEMS.has("fish_4"), "objets par tiers générés")
+	_check(GameData.zone_at(Vector3(80, 0, 0))["id"] == "pierregel" and GameData.zone_at(Vector3(0, 0, -80))["id"] == "crocs"
+		and GameData.zone_at(Vector3(0, 0, 0))["id"] == "town", "zones")
+	_check(get_nodes_in_group("mobs").size() > 40, "monstres placés dans les zones")
+	var kinds := {}
+	for mob in get_nodes_in_group("mobs"):
+		kinds[mob.mob_id] = true
+	_check(kinds.size() >= 7, "7 sortes de monstres (%d)" % kinds.size())
 
+	# PNJ à leur place et tournés vers la place
+	var hilda: Node3D = main.get_node("Npc_Hilda")
+	var forward := -hilda.global_basis.z
+	_check(forward.dot(-hilda.global_position.normalized()) > 0.8, "Hilda regarde vers la place")
+	_check(main.get_node("Npc_Olaf").global_position.length() > 8.0, "Olaf est devant son atelier")
+
+	# Récolte T1 à la main
 	await _gather_until("wood", 6)
 	await _gather_until("stone", 3)
-	_check(player.inventory.count("wood") >= 6 and player.inventory.count("stone") >= 3, "récolte")
+	_check(player.inventory.count("wood") >= 6 and player.inventory.count("stone") >= 3, "récolte à la main (T1)")
+	_check(player.xp > 0, "la récolte donne de l'expérience")
+	var pine := _nearest_resource("wood_2")
+	_check(pine != null and player.gather_problem(pine) != "", "le pin (T2) demande une hache de novice")
 
-	_check(not player.craft("plank"), "artisanat refusé loin de l'établi")
-	player.interact(main.get_node("Workbench"))
-	await _wait_until(func() -> bool: return player.is_near_crafting_station(), 20.0)
-	for i in 3:
-		player.craft("plank")
-	_check(player.craft("stone_sword"), "fabrication de l'épée")
+	# Ateliers séparés
+	_check(not player.craft("plank"), "artisanat refusé loin de la scierie")
+	await _go_to(main.get_node("Station_sawmill"))
+	_check(player.craft("plank") and player.craft("plank"), "planches sciées à la scierie")
+	_check(not player.craft("block"), "les blocs ne se taillent pas à la scierie")
+	player.inventory.add("wood", 4)
+	player.inventory.add("stone", 2)
+	await _go_to(main.get_node("Station_toolmaker"))
+	_check(player.craft("hatchet_1"), "hache du débutant fabriquée chez Olaf")
+	player.inventory.add("plank", 3)
+	player.inventory.add("block", 2)
+	_check(player.craft("hatchet_2"), "hache du novice (T2) fabriquée")
+	_check(player.gather_problem(pine) == "", "la hache du novice permet de couper le pin")
+
+	# Banque
+	await _go_to(main.get_node("Npc_Aldric"))
+	var wood := player.inventory.count("wood")
+	player.inventory.add("berries", 4)
+	_check(player.deposit("berries"), "objets déposés au coffre")
+	_check(player.bank.count("berries") == 4 and player.inventory.count("berries") == 0, "le coffre garde les objets")
+	_check(player.withdraw("berries", 1) and player.inventory.count("berries") == 1, "objet repris du coffre")
+	_check(player.inventory.count("wood") == wood, "le reste du sac n'a pas bougé")
+
+	# Quête des loups chez Hilda
+	_check(player.quest_to_offer("Hilda") == "loups" and player.npc_marker("Hilda") == "!", "Hilda propose une quête (!)")
+	player.accept_quest("loups")
+	_check(player.quest_status("loups").get("type", "") == "kill", "quête des loups acceptée")
+
+	# Combat : un vrai loup, avec une compétence
+	player.inventory.add("stone_sword", 1)
 	player.equip("stone_sword")
-	_check(player.equipment["weapon"] == "stone_sword", "épée équipée")
-	_check(player.get_damage() > Player.BASE_DAMAGE, "dégâts augmentés")
-
-	var wolf := _nearest("wolf")
+	var level_before := player.level
+	var xp_before := player.xp
+	var wolf := _nearest_mob("wolf")
 	player.interact(wolf)
+	await _wait_until(func() -> bool: return player.get_target() == null or player._flat_distance(wolf.global_position) < 3.0, 20.0)
 	player.use_ability("q")
-	_check(player.mana < Player.BASE_MAX_MANA, "la compétence coûte du mana")
-	await _wait_until(func() -> bool: return player.inventory.count("hide") >= 2 or player.is_dead(), 60.0)
-	_check(player.inventory.count("hide") >= 2, "loup vaincu et peau récupérée")
-	_check(wolf.is_dead(), "le loup est mort")
+	_check(player.mana < player.max_mana, "la compétence coûte du mana")
+	await _wait_until(func() -> bool: return wolf.is_dead() or player.is_dead(), 40.0)
+	_check(wolf.is_dead(), "loup vaincu")
+	_check(player.inventory.count("hide") >= 2, "peau récupérée")
+	_check(player.level > level_before or player.xp > xp_before, "expérience gagnée en tuant un loup")
+	for i in 4:
+		player.on_mob_killed(wolf)
+	_check(player.quest_state("loups") == "ready" and player.npc_marker("Hilda") == "?", "quête prête à rendre (?)")
+	var potions := player.inventory.count("potion_health")
+	_check(player.turn_in_quest("loups") and player.inventory.count("potion_health") == potions + 3, "quête rendue, récompense reçue")
 
-	# Baies -> potion chez l'artisan (fabrication avec barre de progression)
-	await _gather_until("berries", 3)
-	var artisan := main.get_node("Npc_Brann")
-	player.interact(artisan)
-	await _wait_until(func() -> bool: return player.is_near_crafting_station(), 20.0)
-	player.start_craft("potion_health", 1)
-	_check(player.is_crafting(), "fabrication lancée chez l'artisan")
-	await _wait_until(func() -> bool: return player.inventory.count("potion_health") >= 1, 10.0)
-	_check(player.inventory.count("potion_health") == 1, "potion fabriquée")
-	player.health.damage(30.0)
-	var before := player.health.current
-	player.use_item("potion_health")
-	_check(player.health.current > before and player.inventory.count("potion_health") == 0, "potion bue")
+	# Statuts des monstres et compétences de zone
+	var target := _nearest_mob("boar")
+	target.apply_status("slow", 2.0)
+	target.apply_status("stun", 1.0)
+	_check(target.has_status("slow") and target.has_status("stun"), "ralentissement et étourdissement")
+
 	# Roulade : invulnérable pendant la roulade
+	await _wait_until(func() -> bool: return player.roll_cooldown <= 0.0, 3.0)
 	var hp := player.health.current
 	player.roll(Vector3(1, 0, 0))
 	_check(player.is_rolling(), "roulade lancée")
@@ -62,46 +104,66 @@ func _run() -> void:
 	await _wait_until(func() -> bool: return not player.is_rolling(), 2.0)
 
 	# Quête de classe (Gardien) : pierres, 3 loups, puis forger la lame chez Brann
-	_check(player.quest.get("id", "") == "gardien" and player.quest_status().get("type", "") == "gather", "quête de classe donnée")
+	var cq := player.class_quest_id()
+	_check(player.quest_status(cq).get("type", "") in ["gather", "kill"], "quête de classe en cours")
 	player.inventory.add("stone", 8)
-	_check(player.quest_status().get("type", "") == "kill", "étape « vaincre des loups »")
 	for i in 3:
-		player.on_mob_killed(_nearest("wolf"))
-	_check(player.quest_status().get("type", "") == "craft", "étape « forger l'arme »")
+		player.on_mob_killed(wolf)
+	_check(player.quest_status(cq).get("type", "") == "craft" and player.npc_marker("Brann") == "!", "étape « forger l'arme » (! chez Brann)")
 	player.inventory.add("plank", 2)
 	player.inventory.add("wolf_fang", 3)
-	player.interact(artisan)
-	await _wait_until(func() -> bool: return player.is_near_crafting_station(), 20.0)
+	await _go_to(main.get_node("Station_forge"))
 	_check(player.craft("lame_gardien"), "lame du Gardien forgée")
-	_check(player.quest["done"] and player.equipment["weapon"] == "lame_gardien", "quête terminée, arme équipée")
+	_check(player.quest_state(cq) == "done" and player.equipment["weapon"] == "lame_gardien", "quête terminée, arme équipée")
+	_check(player.skill_set() == GameData.SKILL_SETS["gardien"], "3 compétences du Gardien")
+	player.use_ability("w")
+	_check(player.buffs.has("guard"), "Rempart actif")
+	player.use_ability("e", player.global_position + Vector3(4, 0, 0))
+	_check(player.is_dashing(), "Charge héroïque")
+	await _wait_until(func() -> bool: return not player.is_dashing(), 2.0)
 	_check(not player.can_craft("arc_chasseur"), "arme d'une autre classe refusée")
+	var save := player.to_save()
+	_check(save.has("bank") and save.has("quests") and save.has("level"), "sauvegarde complète")
 	_check(SaveData.validate_name("Ab") != "" and SaveData.validate_name("Héros_01") == "", "validation du nom")
 
-	print("Inventaire final : ", player.inventory.items, "  vie : ", player.health.current)
+	print("Niveau : ", player.level, "  XP : ", player.xp, "  vie : ", player.health.current)
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
 
 
+func _go_to(node: Node3D) -> void:
+	player.interact(node)
+	await _wait_until(func() -> bool: return player._flat_distance(node.global_position) < 3.2, 25.0)
+	await physics_frame
+
+
 func _gather_until(item: String, amount: int) -> void:
-	var scene_name: String = {"wood": "tree", "stone": "rock", "berries": "bush"}[item]
 	while player.inventory.count(item) < amount:
-		var node := _nearest(scene_name)
+		var node := _nearest_resource(item)
 		if node == null:
-			_check(false, "trouver une ressource " + scene_name)
+			_check(false, "trouver une ressource " + item)
 			return
 		player.interact(node)
 		await _wait_until(func() -> bool: return player.inventory.count(item) >= amount or not node.can_gather(), 60.0)
 
 
-func _nearest(scene_name: String) -> Node3D:
-	var best: Node3D = null
-	for child in main.get_node("Spawned").get_children():
-		if not child.scene_file_path.ends_with(scene_name + ".tscn"):
+func _nearest_resource(item_id: String) -> ResourceNode:
+	var best: ResourceNode = null
+	for node in get_nodes_in_group("resources"):
+		if node.item_id != item_id or not node.can_gather():
 			continue
-		if (child is ResourceNode and not child.can_gather()) or (child is Mob and child.is_dead()):
+		if best == null or node.global_position.distance_to(player.global_position) < best.global_position.distance_to(player.global_position):
+			best = node
+	return best
+
+
+func _nearest_mob(mob_id: String) -> Mob:
+	var best: Mob = null
+	for mob in get_nodes_in_group("mobs"):
+		if mob.mob_id != mob_id or mob.is_dead():
 			continue
-		if best == null or child.global_position.distance_to(player.global_position) < best.global_position.distance_to(player.global_position):
-			best = child
+		if best == null or mob.global_position.distance_to(player.global_position) < best.global_position.distance_to(player.global_position):
+			best = mob
 	return best
 
 

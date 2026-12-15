@@ -1,9 +1,9 @@
 class_name PlayerController
 extends Node
 ## Transforme la souris et le clavier en commandes pour le Player.
-## Clic gauche : se déplacer, récolter, attaquer ou utiliser l'établi.
+## Clic gauche : se déplacer, récolter, attaquer, parler ou utiliser un atelier.
 ## Garder le clic enfoncé sur le sol : le personnage suit la souris.
-## Espace : roulade vers la souris.
+## Q W E : compétences de l'arme (visées à la souris) · Espace : roulade vers la souris.
 
 const CLICK_MASK := 1 | 4 | 8 ## couches : monde, monstres, interactifs
 
@@ -18,21 +18,30 @@ func _unhandled_input(event: InputEvent) -> void:
 			_follow_mouse = _click(event.position)
 		else:
 			_follow_mouse = false
-	elif event.is_action_pressed("ability_q"):
-		player.use_ability("q")
-	elif event.is_action_pressed("ability_w"):
-		player.use_ability("w")
-	elif event.is_action_pressed("potion_health"):
-		player.use_item("potion_health")
+		return
+	for key in Player.SKILL_KEYS:
+		if event.is_action_pressed("ability_" + key):
+			player.use_ability(key, _mouse_point())
+			return
+	if event.is_action_pressed("potion_health"):
+		player.use_item(_best_potion("health"))
 	elif event.is_action_pressed("potion_mana"):
-		player.use_item("potion_mana")
+		player.use_item(_best_potion("mana"))
 	elif event.is_action_pressed("roll"):
 		_follow_mouse = false
-		var hit := _raycast(player.get_viewport().get_mouse_position())
-		var direction := Vector3.ZERO
-		if not hit.is_empty():
-			direction = hit["position"] - player.global_position
-		player.roll(direction)
+		var point: Variant = _mouse_point()
+		player.roll(point - player.global_position if point is Vector3 else Vector3.ZERO)
+
+
+## Potion ou plat à consommer pour la touche 1 (vie) ou 2 (mana).
+func _best_potion(kind: String) -> String:
+	var id := "potion_" + kind
+	if player.inventory.count(id) > 0:
+		return id
+	for food in ["grilled_fish", "fish_stew"]:
+		if player.inventory.count(food) > 0 and GameData.ITEMS[food]["use"].has(kind):
+			return food
+	return id
 
 
 func _physics_process(_delta: float) -> void:
@@ -58,15 +67,20 @@ func _click(screen_position: Vector2) -> bool:
 	return true
 
 
-func _is_interactable(collider: Object) -> bool:
+func _mouse_point() -> Variant:
+	var hit := _raycast(player.get_viewport().get_mouse_position(), 1)
+	return hit["position"] if not hit.is_empty() else null
+
+
+static func _is_interactable(collider: Object) -> bool:
 	return collider is ResourceNode or collider is Mob or collider is Workbench or collider is Npc
 
 
-func _raycast(screen_position: Vector2) -> Dictionary:
+func _raycast(screen_position: Vector2, mask := CLICK_MASK) -> Dictionary:
 	var camera := player.get_viewport().get_camera_3d()
 	if camera == null:
 		return {}
 	var origin := camera.project_ray_origin(screen_position)
-	var query := PhysicsRayQueryParameters3D.create(origin, origin + camera.project_ray_normal(screen_position) * 500.0, CLICK_MASK)
+	var query := PhysicsRayQueryParameters3D.create(origin, origin + camera.project_ray_normal(screen_position) * 500.0, mask)
 	query.exclude = [player.get_rid()]
 	return player.get_world_3d().direct_space_state.intersect_ray(query)

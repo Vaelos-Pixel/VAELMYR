@@ -498,8 +498,112 @@ def build_garde(body, weapon, offhand):
     kite_shield(offhand)
 
 
+def hand_axe(sk):
+    bm = sk.bm
+    hx = -HAND_X
+    sk.bind(limb(bm, (hx, 0.0, HAND_Z - 0.1), (hx, 0.06, HAND_Z + 0.5), 0.022, 0.024, 6, "wood_light"), "forearm.R")
+    sk.bind(box(bm, (0.03, 0.2, 0.16), (hx, 0.12, HAND_Z + 0.44), "steel"), "forearm.R")
+
+
+def build_bucheron(body, weapon, offhand):
+    """Sven, le scieur : chemise à carreaux rouge, bonnet, grosse barbe, hachette."""
+    legs(body, "pants", "boots", thick=1.15, cuff="fur")
+    torso(body, "cloth", "pants", "belt", buckle="steel", width=1.2)
+    bm = body.bm
+    for k in range(3):
+        body.bind(box(bm, (0.43 * 1.2, 0.285, 0.03), (0, 0, 1.06 + k * 0.12), "cape_dark"), "spine")
+    arms(body, "cloth", "skin_tan", bracer="fur", thick=1.3, glove="leather")
+    head(body, "skin_tan", "beard", "none", brows="beard")
+    beard(body, "beard", long=True)
+    body.bind(rounded_box(bm, (0.37, 0.36, 0.2), (0, -0.01, 1.76), "cloth_green", roundness=0.5), "head")
+    body.bind(cyl(bm, 0.19, 0.19, 0.06, 8, (0, -0.01, 1.66), "cloth_white"), "head")
+    body.bind(ico(bm, 0.06, (0, -0.02, 1.9), "cloth_white", 1), "head")
+    hand_axe(weapon)
+
+
+def build_tailleuse(body, weapon, offhand):
+    """Mara, tailleuse de pierre : tablier gris, foulard, cheveux noués, maillet."""
+    legs(body, "pants", "boots", thick=1.05)
+    torso(body, "cloth_blue", "pants", "belt", buckle="steel", width=1.05)
+    bm = body.bm
+    body.bind(box(bm, (0.34, 0.05, 0.6), (0, 0.15, 1.02), "stone_dark"), "spine")
+    body.bind(box(bm, (0.3, 0.05, 0.3), (0, 0.16, 0.8), "stone_dark"), "hips")
+    arms(body, "cloth_blue", "skin", bracer="leather", thick=1.1, glove="leather")
+    head(body, "skin", "hair_black", "short", brows="hair_black")
+    body.bind(rounded_box(bm, (0.38, 0.36, 0.12), (0, -0.01, 1.76), "cloth_yellow", roundness=0.5), "head")
+    body.bind(ico(bm, 0.09, (0, -0.2, 1.62), "hair_black", 1), "head")
+    hammer(weapon)
+
+
+def build_outilleur(body, weapon, offhand):
+    """Olaf, l'outilleur : petit, trapu, lunettes de forge, gilet de cuir, clé à molette."""
+    legs(body, "pants", "boots", thick=1.2)
+    torso(body, "cloth_yellow", "pants", "belt", buckle="steel", width=1.25)
+    bm = body.bm
+    body.bind(box(bm, (0.46, 0.29, 0.38), (0, 0.0, 1.17), "leather"), "spine")
+    for x in (-0.12, 0.12):
+        body.bind(box(bm, (0.06, 0.04, 0.12), (x, 0.16, 1.02), "metal"), "hips")
+    arms(body, "cloth_yellow", "skin", bracer="leather", thick=1.3, glove="leather")
+    head(body, "skin", "hair_white", "none", brows="hair_white")
+    beard(body, "hair_white", long=False)
+    for sx in (1, -1):
+        body.bind(cyl(bm, 0.05, 0.05, 0.04, 8, (0.075 * sx, 0.17, 1.66), "crystal", rot=(math.pi / 2, 0, 0)), "head")
+    body.bind(box(bm, (0.36, 0.03, 0.04), (0, 0.16, 1.66), "leather"), "head")
+    body.bind(rounded_box(bm, (0.36, 0.34, 0.1), (0, -0.01, 1.74), "hair_white"), "head")
+    hx = -HAND_X
+    weapon.bind(box(weapon.bm, (0.03, 0.05, 0.4), (hx, 0.04, HAND_Z + 0.12), "steel"), "forearm.R")
+    weapon.bind(box(weapon.bm, (0.03, 0.14, 0.06), (hx, 0.06, HAND_Z + 0.33), "steel"), "forearm.R")
+
+
+def build_tisserande(body, weapon, offhand):
+    """Ysolde, tisserande et tanneuse : longue robe violette, châle, longs cheveux blonds."""
+    legs(body, "pants", "boots")
+    robe(body, "purple", "gold")
+    torso(body, "purple", "purple_dark", "belt", buckle="gold")
+    bm = body.bm
+    body.bind(cyl(bm, 0.3, 0.24, 0.24, 8, (0, 0, 1.18), "cloth_white"), "spine")
+    arms(body, "purple", "skin", wide_sleeve="purple_dark")
+    head(body, "skin", "hair_blond", "long", brows="hair_blond")
+    body.bind(cyl(bm, 0.2, 0.19, 0.05, 8, (0, -0.01, 1.77), "cloth_white"), "head")
+    body.bind(box(bm, (0.14, 0.1, 0.02), (0.31, 0.05, HAND_Z), "cloth_blue"), "forearm.L")
+
+
+def build_pecheur(body, weapon, offhand):
+    """Nils, le pêcheur : ciré jaune, bottes hautes, chapeau de pluie, canne à pêche."""
+    legs(body, "pants", "boots", thick=1.1, cuff="boots")
+    torso(body, "cloth_yellow", "pants", "belt", buckle="steel", width=1.15, skirt="cloth_yellow", skirt_len=0.22)
+    bm = body.bm
+    for k in range(3):
+        body.bind(box(bm, (0.04, 0.03, 0.04), (0, 0.15, 1.08 + k * 0.1), "metal_dark"), "spine")
+    arms(body, "cloth_yellow", "skin_tan", bracer="cloth_yellow", thick=1.15)
+    head(body, "skin_tan", "hair_dark", "short", brows="hair_dark")
+    beard(body, "hair_dark", long=False)
+    body.bind(cyl(bm, 0.3, 0.33, 0.05, 10, (0, -0.03, 1.73), "cloth_yellow"), "head")
+    body.bind(cyl(bm, 0.2, 0.17, 0.14, 8, (0, -0.01, 1.75), "cloth_yellow"), "head")
+    hx = -HAND_X
+    weapon.bind(limb(weapon.bm, (hx, -0.05, HAND_Z - 0.15), (hx, 0.75, HAND_Z + 1.25), 0.02, 0.01, 5, "plank_dark"), "forearm.R")
+    weapon.bind(limb(weapon.bm, (hx, 0.75, HAND_Z + 1.25), (hx, 0.85, HAND_Z + 0.4), 0.004, 0.004, 3, "cloth_white"), "forearm.R")
+    weapon.bind(ico(weapon.bm, 0.03, (hx, 0.85, HAND_Z + 0.38), "bauble_red", 1), "forearm.R")
+
+
+def build_brigand(body, weapon, offhand):
+    """Brigand des collines (monstre) : capuche rouge sombre, masque, cuir usé, sabre."""
+    legs(body, "pants", "boots", greaves="leather")
+    torso(body, "leather", "pants", "belt", buckle="steel", skirt="blood", skirt_len=0.24, width=1.05)
+    bm = body.bm
+    body.bind(box(bm, (0.1, 0.03, 0.55), (0.1, 0.15, 1.15), "belt", rot=(0, 0.6, 0)), "spine")
+    arms(body, "blood", "skin_tan", bracer="leather", thick=1.1, glove="hair_black")
+    head(body, "skin_tan", "hair_black", "none", brows="hair_black")
+    body.bind(box(bm, (0.3, 0.05, 0.12), (0, 0.16, 1.54), "shadow"), "head")
+    hood(body, "blood", "shadow", pointy=False)
+    cape(body, "blood", "shadow", length=0.6)
+    sword(weapon, length=0.55, blade="steel_dark", guard="metal_dark")
+
+
 NPC_BUILDERS = {
     "artisan": build_artisan, "marchand": build_marchand, "banquier": build_banquier, "garde": build_garde,
+    "bucheron": build_bucheron, "tailleuse": build_tailleuse, "outilleur": build_outilleur,
+    "tisserande": build_tisserande, "pecheur": build_pecheur, "brigand": build_brigand,
 }
 
 BUILDERS = {
@@ -738,7 +842,7 @@ def anim_attacks(arm, style):
 
 
 ATTACK_STYLE = {"gardien": "melee", "berserker": "melee", "assassin": "dual", "archer": "bow",
-                "mage": "cast", "pretre": "cast", "garde": "melee"}
+                "mage": "cast", "pretre": "cast", "garde": "melee", "brigand": "melee"}
 
 
 def build_class(name, bake=True):
@@ -758,7 +862,7 @@ def build_class(name, bake=True):
             objs.append(skinned_object(part_name, part, mat, arm))
         else:
             part.bm.free()
-    anim_idle(arm, staff_hold=name in ("pretre", "mage", "berserker", "garde"))
+    anim_idle(arm, staff_hold=name in ("pretre", "mage", "berserker", "garde", "pecheur"))
     anim_run(arm)
     anim_work(arm)
     anim_select(arm)

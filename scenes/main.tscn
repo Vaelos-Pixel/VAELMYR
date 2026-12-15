@@ -2,7 +2,6 @@
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="PackedScene" path="res://scenes/characters/player.tscn" id="2_player"]
-[ext_resource type="PackedScene" path="res://scenes/world/workbench.tscn" id="3_workbench"]
 [ext_resource type="Script" path="res://scripts/camera/camera_rig.gd" id="4_camera"]
 [ext_resource type="Script" path="res://scripts/ui/hud.gd" id="5_hud"]
 [ext_resource type="PackedScene" path="res://assets/models/hub.glb" id="6_hub"]
@@ -48,10 +47,10 @@ uv1_scale = Vector3(6, 6, 6)
 
 [sub_resource type="PlaneMesh" id="mesh_ground"]
 material = SubResource("mat_grass")
-size = Vector2(200, 200)
+size = Vector2(420, 420)
 
 [sub_resource type="BoxShape3D" id="shape_ground"]
-size = Vector3(200, 1, 200)
+size = Vector3(420, 1, 420)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -78,9 +77,6 @@ shape = SubResource("shape_ground")
 
 [node name="Hub" parent="." instance=ExtResource("6_hub")]
 
-[node name="Workbench" parent="." instance=ExtResource("3_workbench")]
-transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, -7.2, 0, 0.8)
-
 [node name="Player" parent="." instance=ExtResource("2_player")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5)
 
@@ -92,7 +88,7 @@ target_path = NodePath("../Player")
 
 [node name="Camera3D" type="Camera3D" parent="CameraRig"]
 fov = 40.0
-far = 200.0
+far = 260.0
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("5_hud")

@@ -1,17 +1,56 @@
 class_name GameData
 extends RefCounted
-## Toutes les données du jeu (objets, recettes) au même endroit.
+## Toutes les données du jeu (objets, recettes, ateliers, monstres, zones, quêtes, compétences).
 ## Plus tard, le serveur et le client liront exactement ces mêmes données.
+##
+## Ressources façon Albion : chaque ressource existe en tiers 1 à 4 (bois de bouleau, de pin,
+## de chêne, de cèdre...). Le tier 1 se récolte à la main ; au-delà, il faut un outil
+## (hache, pioche, faucille) de tier au moins égal. La pêche demande toujours une canne.
+## Les ressources brutes s'affinent dans les ateliers (planches, blocs, tissu, cuir).
 
-## Objets. Icônes : assets/icons/items/<id>.png (tools/blender/render_icons.py).
-## slot : emplacement d'équipement. use : effet quand on l'utilise (potions).
-const ITEMS := {
-	"wood": {"name": "Bois", "tier": 1, "type": "Ressource", "desc": "Des bûches fraîchement coupées."},
-	"stone": {"name": "Pierre", "tier": 1, "type": "Ressource", "desc": "Une pierre solide, utile pour les armes."},
-	"hide": {"name": "Peau", "tier": 1, "type": "Ressource", "desc": "La peau d'un loup. À tanner chez l'artisan."},
+const MAX_TIER := 4
+const TIER_COLORS := {1: Color(0.80, 0.80, 0.80), 2: Color(0.45, 0.85, 0.45), 3: Color(0.45, 0.65, 1.0),
+	4: Color(0.78, 0.5, 1.0)}
+const SLOT_NAMES := {"head": "Tête", "weapon": "Arme", "armor": "Torse", "offhand": "Main gauche", "feet": "Pieds"}
+
+## Familles de ressources brutes : noms par tier, outil requis, atelier d'affinage.
+const RESOURCES := {
+	"wood": {"names": ["Bois de bouleau", "Bois de pin", "Bois de chêne", "Bois de cèdre"], "tool": "hatchet",
+		"node": "Arbre", "desc": "Des bûches fraîchement coupées. On les scie en planches à la scierie."},
+	"stone": {"names": ["Pierre calcaire", "Grès", "Granit", "Marbre"], "tool": "pickaxe",
+		"node": "Rocher", "desc": "Une pierre solide. On la taille en blocs à la taillerie."},
+	"fiber": {"names": ["Coton", "Lin", "Chanvre", "Fleur de givre"], "tool": "sickle",
+		"node": "Plante", "desc": "Des fibres végétales. On les tisse en tissu à la tisserie."},
+	"hide": {"names": ["Peau rugueuse", "Peau fine", "Peau moyenne", "Peau épaisse"], "tool": "",
+		"node": "", "desc": "La peau d'une bête. On la tanne en cuir à la tisserie."},
+	"fish": {"names": ["Truite des neiges", "Brochet gelé", "Saumon d'argent", "Poisson-lune des glaces"], "tool": "rod",
+		"node": "Trou de pêche", "desc": "Un poisson tout juste sorti de l'eau glacée. Le pêcheur sait le cuisiner."},
+}
+const REFINED := {
+	"plank": {"from": "wood", "names": ["Planches de bouleau", "Planches de pin", "Planches de chêne", "Planches de cèdre"],
+		"station": "sawmill", "desc": "Du bois scié et raboté, prêt pour les armes et les outils."},
+	"block": {"from": "stone", "names": ["Blocs de calcaire", "Blocs de grès", "Blocs de granit", "Blocs de marbre"],
+		"station": "mason", "desc": "De la pierre taillée en blocs bien droits."},
+	"cloth": {"from": "fiber", "names": ["Tissu simple", "Tissu soigné", "Tissu fin", "Tissu orné"],
+		"station": "weaver", "desc": "Une étoffe tissée, souple et chaude."},
+	"leather": {"from": "hide", "names": ["Cuir rigide", "Cuir épais", "Cuir travaillé", "Cuir durci"],
+		"station": "weaver", "desc": "Une peau tannée, souple et résistante."},
+}
+## Outils de récolte : nom, ressource récoltée. Le tier se lit dans l'identifiant (hatchet_3).
+const TOOLS := {
+	"hatchet": {"name": "Hache", "gathers": "wood", "verb": "bûcheronner"},
+	"pickaxe": {"name": "Pioche", "gathers": "stone", "verb": "miner"},
+	"sickle": {"name": "Faucille", "gathers": "fiber", "verb": "faucher"},
+	"rod": {"name": "Canne à pêche", "gathers": "fish", "verb": "pêcher"},
+}
+const TIER_TITLES := ["du débutant", "du novice", "du compagnon", "de l'adepte"]
+
+## Objets fixes (équipement, potions, trophées). Les ressources et outils sont ajoutés par _build_items().
+const BASE_ITEMS := {
 	"berries": {"name": "Baies rouges", "tier": 1, "type": "Ressource", "desc": "Des baies sucrées qui servent aux potions."},
-	"plank": {"name": "Planche", "tier": 1, "type": "Matériau", "desc": "Du bois scié et raboté."},
-	"leather": {"name": "Cuir", "tier": 1, "type": "Matériau", "desc": "Une peau tannée, souple et résistante."},
+	"wolf_fang": {"name": "Croc de loup", "tier": 2, "type": "Trophée", "desc": "Arraché à un loup des neiges. Brann en a besoin pour les armes de héros."},
+	"bear_claw": {"name": "Griffe d'ours", "tier": 3, "type": "Trophée", "desc": "Une griffe noire, longue comme un couteau."},
+	"frost_core": {"name": "Cœur de givre", "tier": 4, "type": "Trophée", "desc": "Le cristal qui animait un golem. Il ne fond jamais."},
 	"stone_sword": {"name": "Épée de pierre", "tier": 2, "type": "Arme", "slot": "weapon", "damage": 12.0,
 		"desc": "Une lame de pierre taillée, lourde mais efficace."},
 	"wooden_shield": {"name": "Bouclier de bois", "tier": 2, "type": "Bouclier", "slot": "offhand", "max_health": 25.0,
@@ -22,8 +61,7 @@ const ITEMS := {
 		"desc": "Un plastron de cuir doublé de fourrure."},
 	"leather_boots": {"name": "Bottes de cuir", "tier": 2, "type": "Pieds", "slot": "feet", "max_health": 10.0,
 		"speed": 0.5, "desc": "Légères : on court un peu plus vite."},
-	"wolf_fang": {"name": "Croc de loup", "tier": 2, "type": "Trophée", "desc": "Arraché à un loup des neiges. Brann en a besoin pour les armes de héros."},
-	# Armes de classe : fabriquées en terminant la quête de son héros.
+	# Armes de classe : fabriquées en terminant la quête de son héros. Elles débloquent ses 3 compétences.
 	"lame_gardien": {"name": "Lame du Gardien", "tier": 3, "type": "Arme de classe", "slot": "weapon", "class": "gardien",
 		"damage": 16.0, "max_health": 20.0, "desc": "Acier trempé dans la neige. Forgée pour protéger les autres."},
 	"baton_sacre": {"name": "Bâton sacré", "tier": 3, "type": "Arme de classe", "slot": "weapon", "class": "pretre",
@@ -40,68 +78,294 @@ const ITEMS := {
 		"desc": "Rend 45 points de vie."},
 	"potion_mana": {"name": "Potion de mana", "tier": 1, "type": "Potion", "use": {"mana": 45.0},
 		"desc": "Rend 45 points de mana."},
+	"grilled_fish": {"name": "Poisson grillé", "tier": 1, "type": "Nourriture", "use": {"health": 60.0},
+		"desc": "Croustillant dehors, fondant dedans. Rend 60 points de vie."},
+	"fish_stew": {"name": "Soupe du pêcheur", "tier": 3, "type": "Nourriture", "use": {"health": 120.0, "mana": 60.0},
+		"desc": "La recette secrète de Nils. Rend 120 points de vie et 60 de mana."},
 }
 
-## Recettes de l'artisan. time : secondes par fabrication.
-const RECIPES := [
-	{"id": "plank", "category": "Matériaux", "inputs": {"wood": 2}, "output": "plank", "amount": 1, "time": 0.8},
-	{"id": "leather", "category": "Matériaux", "inputs": {"hide": 1}, "output": "leather", "amount": 1, "time": 1.0},
-	{"id": "stone_sword", "category": "Armes", "inputs": {"plank": 2, "stone": 3}, "output": "stone_sword", "amount": 1, "time": 2.0},
-	{"id": "wooden_shield", "category": "Armes", "inputs": {"plank": 3, "leather": 1}, "output": "wooden_shield", "amount": 1, "time": 2.0},
-	{"id": "leather_cap", "category": "Armures", "inputs": {"leather": 2}, "output": "leather_cap", "amount": 1, "time": 1.5},
-	{"id": "leather_armor", "category": "Armures", "inputs": {"leather": 3, "plank": 1}, "output": "leather_armor", "amount": 1, "time": 2.5},
-	{"id": "leather_boots", "category": "Armures", "inputs": {"leather": 2}, "output": "leather_boots", "amount": 1, "time": 1.5},
-	# Armes de classe : visibles seulement pour le héros concerné.
-	{"id": "lame_gardien", "category": "Arme de héros", "class": "gardien", "inputs": {"stone": 8, "plank": 2, "wolf_fang": 3}, "output": "lame_gardien", "amount": 1, "time": 3.0},
-	{"id": "baton_sacre", "category": "Arme de héros", "class": "pretre", "inputs": {"berries": 6, "plank": 3, "wolf_fang": 3}, "output": "baton_sacre", "amount": 1, "time": 3.0},
-	{"id": "arc_chasseur", "category": "Arme de héros", "class": "archer", "inputs": {"wood": 8, "leather": 1, "wolf_fang": 3}, "output": "arc_chasseur", "amount": 1, "time": 3.0},
-	{"id": "baton_givre", "category": "Arme de héros", "class": "mage", "inputs": {"stone": 6, "plank": 2, "wolf_fang": 3}, "output": "baton_givre", "amount": 1, "time": 3.0},
-	{"id": "hache_nord", "category": "Arme de héros", "class": "berserker", "inputs": {"wood": 10, "stone": 4, "wolf_fang": 3}, "output": "hache_nord", "amount": 1, "time": 3.0},
-	{"id": "dagues_ombre", "category": "Arme de héros", "class": "assassin", "inputs": {"stone": 4, "leather": 2, "wolf_fang": 3}, "output": "dagues_ombre", "amount": 1, "time": 3.0},
-	{"id": "potion_health", "category": "Potions", "inputs": {"berries": 3}, "output": "potion_health", "amount": 1, "time": 1.0},
-	{"id": "potion_mana", "category": "Potions", "inputs": {"berries": 2, "stone": 1}, "output": "potion_mana", "amount": 1, "time": 1.0},
+## Ateliers de la ville : chacun a son artisan et ses recettes.
+const STATIONS := {
+	"forge": {"at": "à la forge", "name": "Forge", "npc": "Brann", "where": "au nord-ouest de la place",
+		"desc": "Armes, armures, potions... et les armes de héros."},
+	"sawmill": {"at": "à la scierie", "name": "Scierie", "npc": "Sven", "where": "au sud-ouest de la place", "desc": "Scie le bois en planches."},
+	"mason": {"at": "à la taillerie", "name": "Taillerie", "npc": "Mara", "where": "au sud-ouest de la place", "desc": "Taille la pierre en blocs."},
+	"weaver": {"at": "à la tisserie", "name": "Tisserie", "npc": "Ysolde", "where": "au sud-est de la place", "desc": "Tisse les fibres et tanne les peaux."},
+	"toolmaker": {"at": "à l'atelier d'outils", "name": "Atelier d'outils", "npc": "Olaf", "where": "au nord-ouest de la place",
+		"desc": "Haches, pioches et faucilles pour récolter."},
+	"fisher": {"at": "à la cabane du pêcheur", "name": "Cabane du pêcheur", "npc": "Nils", "where": "à l'est de la place",
+		"desc": "Cannes à pêche et plats de poisson."},
+}
+const STATION_ORDER := ["forge", "sawmill", "mason", "weaver", "toolmaker", "fisher"]
+
+## Recettes fixes (les recettes d'affinage et d'outils sont générées dans _build_recipes()).
+const BASE_RECIPES := [
+	{"id": "stone_sword", "station": "forge", "category": "Armes", "inputs": {"plank": 2, "block": 2}, "output": "stone_sword", "amount": 1, "time": 2.0},
+	{"id": "wooden_shield", "station": "forge", "category": "Armes", "inputs": {"plank": 3, "leather": 1}, "output": "wooden_shield", "amount": 1, "time": 2.0},
+	{"id": "leather_cap", "station": "forge", "category": "Armures", "inputs": {"leather": 2}, "output": "leather_cap", "amount": 1, "time": 1.5},
+	{"id": "leather_armor", "station": "forge", "category": "Armures", "inputs": {"leather": 3, "cloth": 1}, "output": "leather_armor", "amount": 1, "time": 2.5},
+	{"id": "leather_boots", "station": "forge", "category": "Armures", "inputs": {"leather": 2}, "output": "leather_boots", "amount": 1, "time": 1.5},
+	{"id": "lame_gardien", "station": "forge", "category": "Arme de héros", "class": "gardien", "inputs": {"stone": 8, "plank": 2, "wolf_fang": 3}, "output": "lame_gardien", "amount": 1, "time": 3.0},
+	{"id": "baton_sacre", "station": "forge", "category": "Arme de héros", "class": "pretre", "inputs": {"berries": 6, "plank": 3, "wolf_fang": 3}, "output": "baton_sacre", "amount": 1, "time": 3.0},
+	{"id": "arc_chasseur", "station": "forge", "category": "Arme de héros", "class": "archer", "inputs": {"wood": 8, "leather": 1, "wolf_fang": 3}, "output": "arc_chasseur", "amount": 1, "time": 3.0},
+	{"id": "baton_givre", "station": "forge", "category": "Arme de héros", "class": "mage", "inputs": {"stone": 6, "plank": 2, "wolf_fang": 3}, "output": "baton_givre", "amount": 1, "time": 3.0},
+	{"id": "hache_nord", "station": "forge", "category": "Arme de héros", "class": "berserker", "inputs": {"wood": 10, "stone": 4, "wolf_fang": 3}, "output": "hache_nord", "amount": 1, "time": 3.0},
+	{"id": "dagues_ombre", "station": "forge", "category": "Arme de héros", "class": "assassin", "inputs": {"stone": 4, "leather": 2, "wolf_fang": 3}, "output": "dagues_ombre", "amount": 1, "time": 3.0},
+	{"id": "potion_health", "station": "forge", "category": "Potions", "inputs": {"berries": 3}, "output": "potion_health", "amount": 1, "time": 1.0},
+	{"id": "potion_mana", "station": "forge", "category": "Potions", "inputs": {"berries": 2, "fiber": 1}, "output": "potion_mana", "amount": 1, "time": 1.0},
+	{"id": "grilled_fish", "station": "fisher", "category": "Cuisine", "inputs": {"fish": 2}, "output": "grilled_fish", "amount": 1, "time": 1.2},
+	{"id": "grilled_fish_2", "station": "fisher", "category": "Cuisine", "inputs": {"fish_2": 1}, "output": "grilled_fish", "amount": 1, "time": 1.2},
+	{"id": "fish_stew", "station": "fisher", "category": "Cuisine", "inputs": {"fish_3": 2, "berries": 2}, "output": "fish_stew", "amount": 1, "time": 2.0},
 ]
 
 ## Style d'attaque de base de chaque classe (quand son arme de classe est équipée).
 ## range : portée ; cooldown : temps entre deux coups ; projectile : "" (corps à corps), "arrow", "frost", "holy".
 const ATTACK_STYLES := {
-	"melee": {"range": 2.0, "cooldown": 0.85, "projectile": "", "hit_delay": 0.28},
-	"gardien": {"range": 2.0, "cooldown": 0.85, "projectile": "", "hit_delay": 0.28},
-	"berserker": {"range": 2.2, "cooldown": 1.05, "projectile": "", "hit_delay": 0.3, "knockback": 6.0},
-	"assassin": {"range": 1.8, "cooldown": 0.55, "projectile": "", "hit_delay": 0.22},
-	"archer": {"range": 10.0, "cooldown": 0.9, "projectile": "arrow", "hit_delay": 0.42},
-	"mage": {"range": 9.0, "cooldown": 1.0, "projectile": "frost", "hit_delay": 0.32},
-	"pretre": {"range": 8.0, "cooldown": 1.0, "projectile": "holy", "hit_delay": 0.32},
+	"melee": {"range": 2.0, "cooldown": 0.8, "projectile": "", "hit_delay": 0.26},
+	"gardien": {"range": 2.0, "cooldown": 0.8, "projectile": "", "hit_delay": 0.26},
+	"berserker": {"range": 2.2, "cooldown": 1.0, "projectile": "", "hit_delay": 0.28, "knockback": 6.0},
+	"assassin": {"range": 1.8, "cooldown": 0.5, "projectile": "", "hit_delay": 0.2},
+	"archer": {"range": 10.0, "cooldown": 0.85, "projectile": "arrow", "hit_delay": 0.4},
+	"mage": {"range": 9.0, "cooldown": 0.95, "projectile": "frost", "hit_delay": 0.3},
+	"pretre": {"range": 8.0, "cooldown": 0.95, "projectile": "holy", "hit_delay": 0.3},
 }
 
-## Quête de classe donnée à la création du personnage : forger son arme chez Brann.
-## Étapes : "gather" (avoir N objets), "kill" (vaincre N monstres), "craft" (fabriquer la recette).
-const CLASS_QUESTS := {
-	"gardien": {"title": "Le serment du Gardien", "weapon": "lame_gardien",
+## Compétences : 3 par arme (Q, W, E), comme dans Albion.
+## kind : empower (prochain coup renforcé), aoe (zone autour de soi), blast (zone à la souris),
+## volley (projectiles sur plusieurs cibles), dash (bond), buff (effet temporaire), heal (soin).
+const SKILLS := {
+	# Toutes armes (épée de pierre, mains nues)
+	"heavy_strike": {"name": "Frappe lourde", "kind": "empower", "power": 2.5, "mana": 18.0, "cooldown": 6.0,
+		"glyph": "sword", "color": Color(1.0, 0.62, 0.25), "desc": "Ton prochain coup fait x2,5 dégâts."},
+	"cleave": {"name": "Coup circulaire", "kind": "aoe", "power": 1.3, "radius": 3.0, "mana": 22.0, "cooldown": 8.0,
+		"glyph": "whirl", "color": Color(0.95, 0.85, 0.5), "desc": "Frappe tous les ennemis autour de toi (x1,3)."},
+	"second_wind": {"name": "Second souffle", "kind": "heal", "amount": 40.0, "mana": 30.0, "cooldown": 15.0,
+		"glyph": "heart", "color": Color(0.45, 1.0, 0.5), "desc": "Rend 40 points de vie (+4 par niveau)."},
+	# Gardien
+	"shield_bash": {"name": "Coup de bouclier", "kind": "empower", "power": 1.6, "stun": 1.6, "mana": 18.0, "cooldown": 7.0,
+		"glyph": "shield", "color": Color(0.55, 0.75, 1.0), "desc": "Ton prochain coup fait x1,6 dégâts et étourdit 1,6 s."},
+	"bulwark": {"name": "Rempart", "kind": "buff", "buff": "guard", "duration": 5.0, "amount": 0.6, "mana": 25.0, "cooldown": 14.0,
+		"glyph": "wall", "color": Color(0.95, 0.85, 0.4), "desc": "Pendant 5 s, tu subis 60 % de dégâts en moins."},
+	"heroic_charge": {"name": "Charge héroïque", "kind": "dash", "distance": 7.0, "power": 1.2, "stun": 1.0, "mana": 22.0, "cooldown": 10.0,
+		"glyph": "dash", "color": Color(1.0, 0.95, 0.7), "desc": "Fonce vers la souris, renverse et étourdit les ennemis traversés."},
+	# Berserker
+	"whirlwind": {"name": "Tourbillon", "kind": "aoe", "power": 1.8, "radius": 3.6, "mana": 25.0, "cooldown": 8.0,
+		"glyph": "whirl", "color": Color(1.0, 0.45, 0.3), "desc": "Tournoie avec ta hache : x1,8 dégâts autour de toi."},
+	"rage": {"name": "Rage du Nord", "kind": "buff", "buff": "rage", "duration": 6.0, "amount": 0.4, "mana": 20.0, "cooldown": 16.0,
+		"glyph": "fire", "color": Color(1.0, 0.3, 0.2), "desc": "6 s : +40 % de dégâts et frappes plus rapides."},
+	"leap": {"name": "Bond sauvage", "kind": "dash", "distance": 6.5, "power": 1.6, "radius": 2.6, "mana": 24.0, "cooldown": 11.0,
+		"glyph": "leap", "color": Color(1.0, 0.7, 0.3), "desc": "Bondit vers la souris et écrase les ennemis à l'arrivée."},
+	# Assassin
+	"backstab": {"name": "Frappe sournoise", "kind": "empower", "power": 3.0, "crit": true, "mana": 20.0, "cooldown": 7.0,
+		"glyph": "dagger", "color": Color(0.85, 0.4, 1.0), "desc": "Ton prochain coup est un critique x3."},
+	"shadow_step": {"name": "Pas de l'ombre", "kind": "dash", "distance": 6.0, "power": 0.8, "invisible": 2.0, "mana": 18.0, "cooldown": 9.0,
+		"glyph": "dash", "color": Color(0.6, 0.45, 0.9), "desc": "Disparaît et réapparaît plus loin. Les ennemis te perdent de vue."},
+	"poison_blades": {"name": "Lames empoisonnées", "kind": "buff", "buff": "poison", "duration": 8.0, "amount": 6.0, "mana": 22.0, "cooldown": 15.0,
+		"glyph": "drop", "color": Color(0.5, 1.0, 0.35), "desc": "8 s : tes coups empoisonnent (6 dégâts/s pendant 4 s)."},
+	# Archer
+	"power_shot": {"name": "Tir puissant", "kind": "empower", "power": 2.6, "mana": 18.0, "cooldown": 6.0,
+		"glyph": "arrow", "color": Color(1.0, 0.85, 0.45), "desc": "Ta prochaine flèche fait x2,6 dégâts."},
+	"volley": {"name": "Volée de flèches", "kind": "volley", "power": 1.1, "radius": 9.0, "count": 5, "mana": 26.0, "cooldown": 9.0,
+		"glyph": "arrows", "color": Color(0.7, 1.0, 0.5), "desc": "Tire une flèche sur 5 ennemis autour de toi."},
+	"disengage": {"name": "Saut arrière", "kind": "dash", "distance": -6.0, "power": 0.0, "slow": 3.0, "mana": 14.0, "cooldown": 8.0,
+		"glyph": "back", "color": Color(0.6, 0.85, 1.0), "desc": "Bondit en arrière et ralentit les ennemis proches."},
+	# Mage
+	"frost_bolt": {"name": "Éclat de givre", "kind": "empower", "power": 2.2, "slow": 2.5, "mana": 16.0, "cooldown": 5.0,
+		"glyph": "snow", "color": Color(0.55, 0.9, 1.0), "desc": "Ton prochain sort fait x2,2 dégâts et ralentit."},
+	"frost_nova": {"name": "Nova de glace", "kind": "aoe", "power": 1.2, "radius": 4.5, "slow": 3.5, "mana": 28.0, "cooldown": 10.0,
+		"glyph": "nova", "color": Color(0.6, 0.95, 1.0), "desc": "Gèle les ennemis autour de toi : dégâts et gros ralentissement."},
+	"arcane_storm": {"name": "Tempête arcanique", "kind": "blast", "power": 3.0, "radius": 3.5, "mana": 35.0, "cooldown": 12.0,
+		"glyph": "star", "color": Color(0.8, 0.5, 1.0), "desc": "Fait tomber la foudre à l'endroit visé : x3 dégâts en zone."},
+	# Prêtre
+	"smite": {"name": "Châtiment", "kind": "empower", "power": 2.0, "heal": 15.0, "mana": 16.0, "cooldown": 5.0,
+		"glyph": "sun", "color": Color(1.0, 0.92, 0.55), "desc": "Ton prochain rayon fait x2 dégâts et te soigne de 15."},
+	"holy_light": {"name": "Lumière sacrée", "kind": "heal", "amount": 70.0, "mana": 30.0, "cooldown": 9.0,
+		"glyph": "cross", "color": Color(1.0, 0.95, 0.6), "desc": "Rend 70 points de vie (+4 par niveau)."},
+	"blessing": {"name": "Bénédiction", "kind": "buff", "buff": "blessing", "duration": 8.0, "amount": 6.0, "mana": 26.0, "cooldown": 16.0,
+		"glyph": "wings", "color": Color(1.0, 0.85, 0.4), "desc": "8 s : bouclier de 40 points et 6 points de vie par seconde."},
+}
+const SKILL_SETS := {
+	"default": ["heavy_strike", "cleave", "second_wind"],
+	"gardien": ["shield_bash", "bulwark", "heroic_charge"],
+	"berserker": ["whirlwind", "rage", "leap"],
+	"assassin": ["backstab", "shadow_step", "poison_blades"],
+	"archer": ["power_shot", "volley", "disengage"],
+	"mage": ["frost_bolt", "frost_nova", "arcane_storm"],
+	"pretre": ["smite", "holy_light", "blessing"],
+}
+
+## Monstres : tier, vie, dégâts, vitesse, XP, butin. model : assets/models/<model>.glb
+## ranged : lance des projectiles (spectre). telegraph : temps d'élan avant le coup (on peut esquiver).
+const MOBS := {
+	"wolf": {"name": "Loup gris", "tier": 1, "level": 1, "model": "mobs/wolf", "health": 45.0, "damage": 6.0, "speed": 3.6,
+		"aggro": 6.0, "range": 1.6, "cooldown": 1.6, "telegraph": 0.35, "xp": 22, "loot": {"hide": 2, "wolf_fang": 1}, "scale": 1.0},
+	"boar": {"name": "Sanglier des neiges", "tier": 1, "level": 2, "model": "mobs/boar", "health": 75.0, "damage": 9.0, "speed": 3.2,
+		"aggro": 5.0, "range": 1.6, "cooldown": 1.8, "telegraph": 0.45, "xp": 32, "loot": {"hide": 3}, "scale": 1.0},
+	"wolf_alpha": {"name": "Loup alpha", "tier": 2, "level": 4, "model": "mobs/wolf", "health": 130.0, "damage": 13.0, "speed": 4.2,
+		"aggro": 7.5, "range": 1.9, "cooldown": 1.4, "telegraph": 0.35, "xp": 60, "loot": {"hide_2": 2, "wolf_fang": 2},
+		"scale": 1.35, "tint": Color(0.55, 0.55, 0.62)},
+	"brigand": {"name": "Brigand des collines", "tier": 2, "level": 5, "model": "npcs/brigand", "health": 160.0, "damage": 15.0,
+		"speed": 3.8, "aggro": 7.0, "range": 1.9, "cooldown": 1.5, "telegraph": 0.4, "xp": 80, "loot": {"leather_2": 1, "cloth_2": 1},
+		"scale": 1.0, "humanoid": true},
+	"bear": {"name": "Ours des glaces", "tier": 3, "level": 7, "model": "mobs/bear", "health": 340.0, "damage": 24.0, "speed": 3.3,
+		"aggro": 6.5, "range": 2.4, "cooldown": 2.0, "telegraph": 0.6, "xp": 160, "loot": {"hide_3": 3, "bear_claw": 1}, "scale": 1.0},
+	"wraith": {"name": "Spectre de givre", "tier": 3, "level": 8, "model": "mobs/wraith", "health": 180.0, "damage": 16.0, "speed": 3.0,
+		"aggro": 9.0, "range": 8.0, "cooldown": 2.2, "telegraph": 0.5, "xp": 140, "loot": {"fiber_3": 2, "cloth_3": 1},
+		"scale": 1.0, "ranged": true, "floating": true},
+	"golem": {"name": "Golem de givre", "tier": 4, "level": 10, "model": "mobs/golem", "health": 700.0, "damage": 38.0, "speed": 2.6,
+		"aggro": 7.0, "range": 2.8, "cooldown": 2.4, "telegraph": 0.75, "xp": 380, "loot": {"stone_4": 3, "frost_core": 1}, "scale": 1.0},
+}
+
+## Zones autour de la ville, comme les régions d'Albion. Le tier indique le danger et les ressources.
+## Repérées par l'angle autour de la ville (0° = est, 90° = sud dans le jeu) et la distance au centre.
+const HUB_RADIUS := 22.0
+const ZONES := [
+	{"id": "town", "name": "Vaelmyr", "tier": 0, "color": Color(0.95, 0.85, 0.55), "desc": "Ville · zone sûre"},
+	{"id": "givrebranche", "name": "Bois de Givrebranche", "tier": 1, "color": Color(0.78, 0.9, 0.78),
+		"desc": "Zone T1 · loups, sangliers, bouleau, calcaire, coton"},
+	{"id": "pierregel", "name": "Collines de Pierregel", "tier": 2, "color": Color(0.55, 0.88, 0.5),
+		"desc": "Zone T2 · loups alpha, brigands, pin, grès, lin"},
+	{"id": "lac", "name": "Lac Miroir-d'Argent", "tier": 2, "color": Color(0.55, 0.8, 1.0),
+		"desc": "Zone T2-T3 · pêche, lin, chanvre, spectres"},
+	{"id": "murmures", "name": "Forêt des Murmures", "tier": 3, "color": Color(0.45, 0.65, 1.0),
+		"desc": "Zone T3 · ours des glaces, chêne, granit, chanvre"},
+	{"id": "crocs", "name": "Crocs du Nord", "tier": 4, "color": Color(0.8, 0.55, 1.0),
+		"desc": "Zone T4 · golems de givre, cèdre, marbre, fleur de givre"},
+]
+const INNER_RING := 58.0 ## au-delà : les quatre grandes zones
+
+
+## Zone à une position du monde (x, z).
+static func zone_at(pos: Vector3) -> Dictionary:
+	var d := Vector2(pos.x, pos.z).length()
+	if d < HUB_RADIUS + 1.0:
+		return ZONES[0]
+	if d < INNER_RING:
+		return ZONES[1]
+	var angle := fposmod(rad_to_deg(atan2(pos.z, pos.x)), 360.0)
+	if angle >= 315.0 or angle < 45.0:
+		return ZONES[2]  # est
+	if angle < 135.0:
+		return ZONES[3]  # sud : le lac
+	if angle < 225.0:
+		return ZONES[4]  # ouest
+	return ZONES[5]  # nord
+
+
+static func zone_by_id(id: String) -> Dictionary:
+	for zone in ZONES:
+		if zone["id"] == id:
+			return zone
+	return {}
+
+
+## Habitants : modèle, titre, rôle (atelier, banque, garde...), répliques. Placés sur les points
+## « Spot_<nom> » de la ville (hub.glb), face à la place.
+const NPCS := {
+	"Brann": {"model": "artisan", "title": "Forgeron", "station": "forge",
+		"lines": ["Une bonne lame commence par de bonnes planches et de bons blocs."]},
+	"Sven": {"model": "bucheron", "title": "Scieur", "station": "sawmill",
+		"lines": ["Deux bûches, une planche. Et une planche du tier d'avant pour les bois nobles."]},
+	"Mara": {"model": "tailleuse", "title": "Tailleuse de pierre", "station": "mason",
+		"lines": ["Le marbre du nord ? Il faut une pioche d'adepte pour l'arracher à la montagne."]},
+	"Ysolde": {"model": "tisserande", "title": "Tisserande", "station": "weaver",
+		"lines": ["Rapporte-moi des fibres et des peaux, je t'en ferai du tissu et du cuir."]},
+	"Olaf": {"model": "outilleur", "title": "Outilleur", "station": "toolmaker",
+		"lines": ["Sans outil, tu ne récoltes que du tier 1. Avec une hache de novice, tu coupes le pin !"]},
+	"Nils": {"model": "pecheur", "title": "Pêcheur", "station": "fisher",
+		"lines": ["Le lac est au sud. Les trous dans la glace sont déjà percés, profites-en."]},
+	"Oswin": {"model": "marchand", "title": "Marchand", "role": "merchant",
+		"lines": ["Des baies fraîches, du pain chaud ! Enfin... bientôt.", "Joyeux Noël, voyageur !"]},
+	"Aldric": {"model": "banquier", "title": "Banquier", "role": "bank",
+		"lines": ["Ton coffre est en sécurité ici."]},
+	"Hilda": {"model": "garde", "title": "Garde", "role": "guard",
+		"lines": ["Les loups rôdent dans la neige. Reste sur tes gardes.", "À l'est, les collines grouillent de brigands."]},
+	"Bertil": {"model": "garde", "title": "Garde", "role": "guard",
+		"lines": ["Hors des murs, les loups attaquent à vue.", "La Forêt des Murmures, à l'ouest... j'y ai vu un ours énorme."]},
+	"Edwin": {"model": "garde", "title": "Garde", "role": "guard",
+		"lines": ["Halte ! Ah, c'est toi. Passe.", "Le lac est au sud. Méfie-toi des spectres."]},
+}
+
+## Quêtes. giver : habitant qui la donne. steps : gather (avoir N objets), kill (vaincre N monstres),
+## craft (fabriquer N objets), deposit (déposer à la banque), reach (atteindre une zone).
+## auto : la quête se termine toute seule (quête de classe : l'arme forgée est la récompense).
+## consume : les objets demandés sont repris en rendant la quête.
+const QUESTS := {
+	"class_gardien": {"title": "Le serment du Gardien", "giver": "Brann", "class": "gardien", "auto": true, "weapon": "lame_gardien",
 		"intro": "Un Gardien sans lame n'est qu'un homme qui espère. Rapporte-moi de la pierre dure et les crocs des loups qui rôdent autour de la ville : je te forgerai une épée digne de ton serment.",
-		"steps": [{"type": "gather", "item": "stone", "count": 8}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "recipe": "lame_gardien"}]},
-	"pretre": {"title": "La lumière de l'hiver", "weapon": "baton_sacre",
+		"steps": [{"type": "gather", "item": "stone", "count": 8}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "item": "lame_gardien", "count": 1}],
+		"rewards": {"xp": 150}},
+	"class_pretre": {"title": "La lumière de l'hiver", "giver": "Brann", "class": "pretre", "auto": true, "weapon": "baton_sacre",
 		"intro": "Les baies rouges gardent la chaleur de l'été. Cueilles-en, puis prends trois crocs aux loups : je sculpterai un bâton qui portera ta lumière.",
-		"steps": [{"type": "gather", "item": "berries", "count": 6}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "recipe": "baton_sacre"}]},
-	"archer": {"title": "L'arc du chasseur", "weapon": "arc_chasseur",
+		"steps": [{"type": "gather", "item": "berries", "count": 6}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "item": "baton_sacre", "count": 1}],
+		"rewards": {"xp": 150}},
+	"class_archer": {"title": "L'arc du chasseur", "giver": "Brann", "class": "archer", "auto": true, "weapon": "arc_chasseur",
 		"intro": "Un bon arc commence par un bon bois. Coupe-m'en, et ramène les crocs de trois loups : la corde ne tiendra qu'avec eux.",
-		"steps": [{"type": "gather", "item": "wood", "count": 8}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "recipe": "arc_chasseur"}]},
-	"mage": {"title": "Le cristal de givre", "weapon": "baton_givre",
+		"steps": [{"type": "gather", "item": "wood", "count": 8}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "item": "arc_chasseur", "count": 1}],
+		"rewards": {"xp": 150}},
+	"class_mage": {"title": "Le cristal de givre", "giver": "Brann", "class": "mage", "auto": true, "weapon": "baton_givre",
 		"intro": "Dans les rochers dort un givre éternel. Casse-moi des pierres, rapporte trois crocs de loup, et ton bâton chantera le froid.",
-		"steps": [{"type": "gather", "item": "stone", "count": 6}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "recipe": "baton_givre"}]},
-	"berserker": {"title": "La hache du Nord", "weapon": "hache_nord",
+		"steps": [{"type": "gather", "item": "stone", "count": 6}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "item": "baton_givre", "count": 1}],
+		"rewards": {"xp": 150}},
+	"class_berserker": {"title": "La hache du Nord", "giver": "Brann", "class": "berserker", "auto": true, "weapon": "hache_nord",
 		"intro": "Ha ! Tu veux une vraie hache ? Alors abats des arbres, beaucoup, et arrache les crocs de trois loups à mains nues s'il le faut.",
-		"steps": [{"type": "gather", "item": "wood", "count": 10}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "recipe": "hache_nord"}]},
-	"assassin": {"title": "Les lames de l'ombre", "weapon": "dagues_ombre",
-		"intro": "Des lames légères demandent un cuir fin et des crocs bien tranchants. Chasse trois loups, tanne leurs peaux, et reviens me voir sans bruit.",
-		"steps": [{"type": "kill", "mob": "wolf", "count": 3}, {"type": "gather", "item": "leather", "count": 2}, {"type": "craft", "recipe": "dagues_ombre"}]},
+		"steps": [{"type": "gather", "item": "wood", "count": 10}, {"type": "kill", "mob": "wolf", "count": 3}, {"type": "craft", "item": "hache_nord", "count": 1}],
+		"rewards": {"xp": 150}},
+	"class_assassin": {"title": "Les lames de l'ombre", "giver": "Brann", "class": "assassin", "auto": true, "weapon": "dagues_ombre",
+		"intro": "Des lames légères demandent un cuir fin et des crocs bien tranchants. Chasse trois loups, fais tanner leurs peaux chez Ysolde, et reviens me voir sans bruit.",
+		"steps": [{"type": "kill", "mob": "wolf", "count": 3}, {"type": "gather", "item": "leather", "count": 2}, {"type": "craft", "item": "dagues_ombre", "count": 1}],
+		"rewards": {"xp": 150}},
+	"outils": {"title": "Les outils du récolteur", "giver": "Olaf", "level": 1,
+		"intro": "Ici, chaque ressource a son tier. Le bouleau et le calcaire se récoltent à la main, mais pour le pin ou le grès il te faut un outil de novice. Commence par te fabriquer une hache et une pioche de débutant : tu iras bien plus vite.",
+		"outro": "Belles pièces ! Garde-les dans ton sac, tu t'en serviras tout seul. Tiens, une faucille pour le coton.",
+		"steps": [{"type": "craft", "item": "hatchet_1", "count": 1}, {"type": "craft", "item": "pickaxe_1", "count": 1}],
+		"rewards": {"xp": 100, "items": {"sickle_1": 1}}},
+	"banque": {"title": "Un coffre bien à toi", "giver": "Aldric", "level": 1,
+		"intro": "Ton sac n'est pas sans fond, voyageur. Dépose ce dont tu n'as pas besoin dans ton coffre : quand il est ouvert, clique sur un objet de ton sac.",
+		"outro": "Voilà, ton coffre est ouvert à ton nom. Il garde tout, même quand tu meurs.",
+		"steps": [{"type": "deposit", "count": 1}], "rewards": {"xp": 60, "items": {"potion_health": 2}}},
+	"loups": {"title": "Les loups aux portes", "giver": "Hilda", "level": 1,
+		"intro": "Les loups gris s'approchent des portes chaque nuit. Va en abattre cinq dans le Bois de Givrebranche. Clique sur eux pour attaquer, et roule avec Espace quand ils prennent leur élan !",
+		"outro": "Cinq de moins ! Les enfants pourront jouer dans la neige ce soir. Prends ces potions.",
+		"steps": [{"type": "kill", "mob": "wolf", "count": 5}], "rewards": {"xp": 140, "items": {"potion_health": 3}}},
+	"peche": {"title": "Première prise", "giver": "Nils", "level": 1,
+		"intro": "Tu veux pêcher ? Fabrique-toi une canne chez moi, puis descends au Lac Miroir-d'Argent, au sud. Clique sur un trou dans la glace et attends que ça morde. Rapporte-moi cinq truites !",
+		"outro": "Cinq belles truites ! Tiens, goûte ma soupe, tu m'en diras des nouvelles.",
+		"steps": [{"type": "craft", "item": "rod_1", "count": 1}, {"type": "reach", "zone": "lac"}, {"type": "gather", "item": "fish", "count": 5}],
+		"rewards": {"xp": 160, "items": {"fish_stew": 2}}, "consume": true},
+	"tissus": {"title": "Fil à fil", "giver": "Ysolde", "level": 2,
+		"intro": "Le coton pousse dans les clairières autour de la ville. Fauche-en huit brins, puis tisse-moi quatre tissus simples.",
+		"outro": "Quelle régularité ! Tu as des doigts de tisserande. Cette capuche te tiendra chaud.",
+		"steps": [{"type": "gather", "item": "fiber", "count": 8}, {"type": "craft", "item": "cloth", "count": 4}],
+		"rewards": {"xp": 180, "items": {"leather_cap": 1}}},
+	"provisions": {"title": "Provisions d'hiver", "giver": "Oswin", "level": 2,
+		"intro": "Mon étal est vide et Noël approche ! Rapporte-moi dix baies et trois poissons grillés, je te paierai en potions.",
+		"outro": "Parfait, mes clients seront ravis ! Voici tes potions, comme promis.",
+		"steps": [{"type": "gather", "item": "berries", "count": 10}, {"type": "gather", "item": "grilled_fish", "count": 3}],
+		"rewards": {"xp": 200, "items": {"potion_mana": 3, "potion_health": 2}}, "consume": true},
+	"pin": {"title": "Du pin pour l'hiver", "giver": "Sven", "level": 3, "requires": "outils",
+		"intro": "Le pin pousse dans les Collines de Pierregel, à l'est. Il te faut une hache de novice (T2), fabriquée chez Olaf avec des planches et des blocs de tier 1. Rapporte-moi dix bûches de pin !",
+		"outro": "Du beau pin bien sec ! Garde ces planches, tu en auras besoin pour tes prochains outils.",
+		"steps": [{"type": "craft", "item": "hatchet_2", "count": 1}, {"type": "gather", "item": "wood_2", "count": 10}],
+		"rewards": {"xp": 300, "items": {"plank_2": 6}}, "consume": true},
+	"brigands": {"title": "Brigands des collines", "giver": "Bertil", "level": 4,
+		"intro": "Des brigands ont pris les Collines de Pierregel, à l'est. Ils attaquent nos bûcherons. Va en mettre cinq hors d'état de nuire.",
+		"outro": "Les collines respirent de nouveau ! Cette armure de cuir a appartenu à un vieux garde. Elle est à toi.",
+		"steps": [{"type": "reach", "zone": "pierregel"}, {"type": "kill", "mob": "brigand", "count": 5}],
+		"rewards": {"xp": 420, "items": {"leather_armor": 1}}},
+	"ours": {"title": "L'ours de la Forêt des Murmures", "giver": "Hilda", "level": 6, "requires": "loups",
+		"intro": "Un ours des glaces énorme rôde dans la Forêt des Murmures, à l'ouest. Il est trop fort pour mes gardes. Abats-le, et rapporte-moi sa griffe.",
+		"outro": "Par tous les flocons... tu l'as fait ! Toute la ville te doit une fière chandelle.",
+		"steps": [{"type": "kill", "mob": "bear", "count": 1}, {"type": "gather", "item": "bear_claw", "count": 1}],
+		"rewards": {"xp": 600, "items": {"potion_health": 5}}, "consume": true},
+	"golem": {"title": "Le cœur de givre", "giver": "Mara", "level": 8,
+		"intro": "Au nord, dans les Crocs du Nord, des golems de givre gardent le marbre. Leur cœur est un cristal qui ne fond jamais. Rapporte-m'en un, et je te taillerai des blocs de marbre.",
+		"outro": "Il pulse encore de froid... Magnifique. Voici le marbre, comme promis.",
+		"steps": [{"type": "reach", "zone": "crocs"}, {"type": "kill", "mob": "golem", "count": 1}, {"type": "gather", "item": "frost_core", "count": 1}],
+		"rewards": {"xp": 1000, "items": {"block_4": 5}}, "consume": true},
 }
-
-const SLOT_NAMES := {"head": "Tête", "weapon": "Arme", "armor": "Torse", "offhand": "Main gauche", "feet": "Pieds"}
-const TIER_COLORS := {1: Color(0.85, 0.85, 0.85), 2: Color(0.45, 0.85, 0.45), 3: Color(0.45, 0.65, 1.0)}
 
 ## Les six héros jouables. Modèles : assets/models/characters/<id>.glb
-## (générés par tools/blender/build_character.py). Stats d'affichage, de 1 à 5.
 const HEROES := [
 	{"id": "gardien", "name": "Gardien", "role": "Tank · protège le groupe",
 		"desc": "Chevalier en armure de plaques. Bouclier levé, il encaisse les coups pour que ses alliés tiennent debout.",
@@ -123,11 +387,71 @@ const HEROES := [
 		"stats": {"Attaque": 4, "Défense": 1, "Soutien": 1, "Mobilité": 5}},
 ]
 
+const MAX_LEVEL := 30
+
+static var ITEMS := _build_items()
+static var RECIPES := _build_recipes()
+
 ## Héros choisi sur l'écran de sélection (gardé pendant toute la partie).
 static var selected_hero := "gardien"
 ## Nom du personnage et son emplacement de sauvegarde (-1 : partie de test, rien n'est sauvegardé).
 static var player_name := "Aventurier"
 static var current_slot := -1
+
+
+static func tier_id(base: String, tier: int) -> String:
+	return base if tier == 1 else "%s_%d" % [base, tier]
+
+
+static func _build_items() -> Dictionary:
+	var items := BASE_ITEMS.duplicate(true)
+	for base in RESOURCES:
+		var res: Dictionary = RESOURCES[base]
+		for t in range(1, MAX_TIER + 1):
+			items[tier_id(base, t)] = {"name": res["names"][t - 1], "tier": t, "type": "Ressource",
+				"family": base, "desc": res["desc"]}
+	for base in REFINED:
+		var ref: Dictionary = REFINED[base]
+		for t in range(1, MAX_TIER + 1):
+			items[tier_id(base, t)] = {"name": ref["names"][t - 1], "tier": t, "type": "Matériau",
+				"family": base, "desc": ref["desc"]}
+	for kind in TOOLS:
+		var tool: Dictionary = TOOLS[kind]
+		for t in range(1, MAX_TIER + 1):
+			var gathered: Dictionary = RESOURCES[tool["gathers"]]
+			items["%s_%d" % [kind, t]] = {"name": "%s %s" % [tool["name"], TIER_TITLES[t - 1]], "tier": t, "type": "Outil",
+				"tool": kind, "gather_speed": 1.0 + 0.35 * t,
+				"desc": "Permet de %s jusqu'au tier %d (%s). Il suffit de l'avoir dans son sac." % [
+					tool["verb"], t, String(gathered["names"][t - 1]).to_lower()]}
+	return items
+
+
+static func _build_recipes() -> Array:
+	var list: Array = []
+	for base in REFINED:
+		var ref: Dictionary = REFINED[base]
+		for t in range(1, MAX_TIER + 1):
+			var inputs := {tier_id(ref["from"], t): 2}
+			if t > 1:
+				inputs[tier_id(base, t - 1)] = 1
+			list.append({"id": tier_id(base, t), "station": ref["station"], "category": "Affinage",
+				"inputs": inputs, "output": tier_id(base, t), "amount": 1, "time": 0.6 + 0.2 * t})
+	for kind in TOOLS:
+		for t in range(1, MAX_TIER + 1):
+			var inputs := {}
+			if t == 1:
+				inputs = {"wood": 4, "stone": 2} if kind != "rod" else {"wood": 4, "fiber": 2}
+			else:
+				var p := tier_id("plank", t - 1)
+				match kind:
+					"hatchet": inputs = {p: 3, tier_id("block", t - 1): 2}
+					"pickaxe": inputs = {p: 2, tier_id("block", t - 1): 3}
+					"sickle": inputs = {p: 2, tier_id("block", t - 1): 1, tier_id("cloth", t - 1): 1}
+					"rod": inputs = {p: 3, tier_id("cloth", t - 1): 2}
+			list.append({"id": "%s_%d" % [kind, t], "station": "fisher" if kind == "rod" else "toolmaker",
+				"category": "Outils", "inputs": inputs, "output": "%s_%d" % [kind, t], "amount": 1, "time": 1.2 + 0.3 * t})
+	list.append_array(BASE_RECIPES)
+	return list
 
 
 static func hero_model_path(id: String) -> String:
@@ -138,6 +462,10 @@ static func item_name(id: String) -> String:
 	if ITEMS.has(id):
 		return ITEMS[id]["name"]
 	return id
+
+
+static func item_tier(id: String) -> int:
+	return ITEMS.get(id, {}).get("tier", 1)
 
 
 static func item_icon(id: String) -> Texture2D:
@@ -152,14 +480,29 @@ static func hero_name(id: String) -> String:
 	return id
 
 
+static func mob_name(id: String) -> String:
+	return MOBS.get(id, {}).get("name", id)
+
+
+## XP nécessaire pour passer du niveau `level` au suivant.
+static func xp_to_next(level: int) -> int:
+	return int(80.0 * pow(level, 1.6))
+
+
 static func quest_step_text(step: Dictionary) -> String:
+	var count: int = step.get("count", 1)
 	match step["type"]:
 		"gather":
-			return "Récolte %d %s" % [step["count"], item_name(step["item"]).to_lower()]
+			var verb := "Rapporte" if ITEMS.get(step["item"], {}).get("type", "") in ["Nourriture", "Trophée", "Matériau"] else "Récolte"
+			return "%s %d × %s" % [verb, count, item_name(step["item"])]
 		"kill":
-			return "Vaincs %d loups (ils lâchent des crocs)" % step["count"]
+			return "Vaincs %d × %s" % [count, mob_name(step["mob"])]
 		"craft":
-			return "Fais forger : %s chez Brann" % item_name(get_recipe(step["recipe"])["output"])
+			return "Fabrique %d × %s" % [count, item_name(step["item"])]
+		"deposit":
+			return "Dépose un objet dans ton coffre à la banque"
+		"reach":
+			return "Rends-toi à : %s" % zone_by_id(step["zone"]).get("name", step["zone"])
 	return ""
 
 
@@ -174,8 +517,21 @@ static func get_recipe(id: String) -> Dictionary:
 	return {}
 
 
+## Recette qui fabrique cet objet (la première trouvée).
+static func recipe_for(item_id: String) -> Dictionary:
+	for recipe in RECIPES:
+		if recipe["output"] == item_id:
+			return recipe
+	return {}
+
+
 static func describe_inputs(inputs: Dictionary) -> String:
 	var parts: PackedStringArray = []
 	for id in inputs:
 		parts.append("%d %s" % [inputs[id], item_name(id)])
 	return ", ".join(parts)
+
+
+## Outil qui récolte cette famille de ressources ("" : à la main).
+static func tool_for_family(family: String) -> String:
+	return RESOURCES.get(family, {}).get("tool", "")

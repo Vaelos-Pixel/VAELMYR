@@ -1,15 +1,18 @@
 extends CanvasLayer
 ## Interface du joueur, construite par code :
-## - globes de vie et de mana (en bas, à la Diablo) et barre de compétences entre les deux ;
-## - inventaire en grille avec l'équipement du personnage (touche I) ;
-## - fenêtre de l'artisan (touche C, ou en parlant à l'artisan) ;
-## - messages, barre de récolte et de fabrication.
+## - barre centrale avec les 3 compétences de l'arme (Q W E), les potions et la roulade,
+##   la barre d'expérience, et les globes de vie et de mana collés de chaque côté ;
+## - portrait (nom, niveau), minimap avec la zone, suivi des quêtes, cadre de la cible ;
+## - inventaire (I), ateliers par onglets (C), coffre de la banque, journal de quêtes (J) ;
+## - infobulles détaillées sur les objets et les compétences, aide au survol du monde ;
+## - fenêtres de dialogue des quêtes, bannières de zone et de niveau.
 
 const MAX_LOG_LINES := 7
-const BAG_COLUMNS := 6
-const BAG_SLOTS := 30
-const SLOT_SIZE := 54.0
-const ORB_SIZE := 168.0
+const BAG_COLUMNS := 8
+const BAG_SLOTS := 40
+const SLOT_SIZE := 52.0
+const ORB_SIZE := 150.0
+const BAR_HALF := 300.0
 
 const GOLD := Color(0.86, 0.70, 0.38)
 const GOLD_DARK := Color(0.45, 0.34, 0.18)
@@ -19,6 +22,7 @@ const TEXT := Color(0.93, 0.89, 0.80)
 const TEXT_DIM := Color(0.62, 0.58, 0.50)
 const GOOD := Color(0.55, 0.88, 0.45)
 const BAD := Color(0.95, 0.42, 0.36)
+const XP_COLOR := Color(0.72, 0.5, 1.0)
 
 ## Globe : liquide qui ondule, reflet de verre, bord sombre.
 const ORB_SHADER := """
@@ -50,26 +54,51 @@ void fragment() {
 """
 
 var player: Player
+var root: Control
 
 var _orbs := {} ## "health"/"mana" -> {"mat": ShaderMaterial, "label": Label}
-var _skill_slots := {} ## clé -> {"cool", "label", "count", "icon"}
+var _skill_slots := {} ## clé -> {"cool", "label", "icon", "count", "slot"}
+var _xp_fill: ColorRect
+var _xp_label: Label
+var _level_label: Label
+var _portrait_level: Label
 var _progress_bar: ProgressBar
 var _progress_label: Label
 var _log: VBoxContainer
+var _tooltip: PanelContainer
+var _tooltip_text: RichTextLabel
+var _hover_hint: Label
+var _hover_timer := 0.0
+var _target_frame: PanelContainer
+var _target_name: Label
+var _target_info: Label
+var _target_fill: ColorRect
+var _zone_label: Label
+var _minimap: Minimap
+var _banner: VBoxContainer
 
 var _inventory_window: PanelContainer
 var _bag_grid: GridContainer
 var _equip_slots := {}
 var _stats_label: RichTextLabel
-var _details: RichTextLabel
 
 var _craft_window: PanelContainer
+var _craft_tabs: HBoxContainer
 var _recipe_list: VBoxContainer
 var _craft_detail: VBoxContainer
 var _craft_hint: Label
+var _craft_title: Label
+var _station := "forge"
 var _selected_recipe := "plank"
 var _craft_amount := 1
 var _craft_refresh_timer := 0.0
+
+var _bank_window: PanelContainer
+var _bank_grid: GridContainer
+var _quest_window: PanelContainer
+var _quest_log: VBoxContainer
+var _quest_tracker: VBoxContainer
+var _dialog: PanelContainer
 
 
 func setup(target: Player) -> void:
@@ -78,62 +107,97 @@ func setup(target: Player) -> void:
 	player.health.changed.connect(_on_health_changed)
 	player.mana_changed.connect(_on_mana_changed)
 	player.inventory.changed.connect(_refresh_panels)
-	player.equipment_changed.connect(_refresh_panels)
+	player.bank.changed.connect(_refresh_panels)
+	player.equipment_changed.connect(_on_equipment_changed)
 	player.message.connect(add_message)
 	player.gather_progress.connect(_on_progress.bind("Récolte"))
 	player.craft_progress.connect(_on_progress.bind("Fabrication"))
 	player.station_opened.connect(_on_station_opened)
-	player.quest_changed.connect(_refresh_quest)
-	player.quest_completed.connect(_on_quest_completed)
+	player.bank_opened.connect(_on_bank_opened)
+	player.quests_changed.connect(_refresh_quests)
+	player.quest_finished.connect(_on_quest_finished)
+	player.npc_dialog.connect(_on_npc_dialog)
+	player.xp_changed.connect(_on_xp_changed)
+	player.level_up.connect(_on_level_up)
+	player.zone_changed.connect(_on_zone_changed)
 	_on_health_changed(player.health.current, player.health.max_health)
 	_on_mana_changed(player.mana, player.max_mana)
-	_refresh_panels()
+	_on_xp_changed(player.xp, player.xp_needed(), player.level)
+	_on_equipment_changed()
+	_refresh_quests()
 	add_message("Bienvenue à Vaelmyr, %s ! Joyeux Noël !" % GameData.player_name)
-	add_message("Récolte du bois, de la pierre et des baies, puis va voir Brann l'artisan.")
+	add_message("Les « ! » au-dessus des habitants : ils ont une quête pour toi.")
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if player == null:
 		return
 	if event.is_action_pressed("toggle_inventory"):
-		_inventory_window.visible = not _inventory_window.visible
-		_refresh_panels()
+		_toggle(_inventory_window)
 	elif event.is_action_pressed("toggle_craft"):
-		_craft_window.visible = not _craft_window.visible
-		_refresh_panels()
+		if not _craft_window.visible:
+			var near := player.nearby_station()
+			if near != "":
+				_station = near
+		_toggle(_craft_window)
+	elif event.is_action_pressed("toggle_quests"):
+		_toggle(_quest_window)
 	elif event.is_action_pressed("ui_cancel"):
-		_inventory_window.visible = false
+		for window in [_inventory_window, _craft_window, _bank_window, _quest_window]:
+			window.visible = false
+		_hide_tooltip()
+
+
+func _toggle(window: Control) -> void:
+	window.visible = not window.visible
+	if window == _craft_window and window.visible:
+		_bank_window.visible = false
+		_quest_window.visible = false
+	elif window == _quest_window and window.visible:
 		_craft_window.visible = false
+		_bank_window.visible = false
+	_refresh_panels()
 
 
 func _process(delta: float) -> void:
 	if player == null:
 		return
-	for key in Player.ABILITIES:
+	# Compétences : recharge, mana suffisant
+	for key in Player.SKILL_KEYS:
 		var slot: Dictionary = _skill_slots[key]
-		var ability: Dictionary = Player.ABILITIES[key]
-		var ratio: float = player.cooldowns[key] / ability["cooldown"]
-		slot["cool"].anchor_top = 1.0 - ratio
-		var usable: bool = (ability["requires"] == "" or player.equipment[ability["requires"]] != "") and player.mana >= ability["mana"]
-		slot["icon"].modulate = (Color.WHITE if key != "w" else Color(0.6, 1.0, 0.6)) if usable else Color(0.4, 0.4, 0.45)
-		slot["label"].text = "%.0f" % ceilf(player.cooldowns[key]) if player.cooldowns[key] > 0.0 else ""
+		var skill_id := player.skill_for_key(key)
+		var skill: Dictionary = GameData.SKILLS[skill_id]
+		var left := player.skill_cooldown(skill_id)
+		slot["cool"].anchor_top = 1.0 - left / skill["cooldown"]
+		slot["icon"].set_dimmed(player.mana < skill["mana"])
+		slot["label"].text = "%.0f" % ceilf(left) if left > 0.0 else ""
 	var roll_ratio: float = player.roll_cooldown / (Player.ROLL_COOLDOWN + Player.ROLL_TIME)
 	_skill_slots["roll"]["cool"].anchor_top = 1.0 - roll_ratio
 	for key in ["1", "2"]:
 		_skill_slots[key]["cool"].anchor_top = 1.0 - player.potion_cooldown / Player.POTION_COOLDOWN
-	# L'artisanat dépend de la distance à l'artisan : on rafraîchit de temps en temps.
-	if _craft_window.visible:
-		_craft_refresh_timer -= delta
-		if _craft_refresh_timer <= 0.0:
-			_craft_refresh_timer = 0.4
+	# Les ateliers et la banque dépendent de la distance : on rafraîchit de temps en temps.
+	_craft_refresh_timer -= delta
+	if _craft_refresh_timer <= 0.0:
+		_craft_refresh_timer = 0.4
+		if _craft_window.visible:
 			_refresh_craft()
+		if _bank_window.visible and not player.is_near_bank():
+			_bank_window.visible = false
+	if _tooltip.visible:
+		_place_tooltip()
+	_update_target_frame()
+	_hover_timer -= delta
+	if _hover_timer <= 0.0:
+		_hover_timer = 0.1
+		_update_hover_hint()
 
 
 func add_message(text: String) -> void:
 	var label := Label.new()
 	label.text = text
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.custom_minimum_size.x = 440
+	label.custom_minimum_size.x = 330
+	label.add_theme_font_size_override("font_size", 15)
 	label.add_theme_color_override("font_color", TEXT)
 	label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
 	label.add_theme_constant_override("outline_size", 5)
@@ -164,12 +228,87 @@ func _set_orb(orb: String, current: float, maximum: float) -> void:
 	_orbs[orb]["label"].text = "%d / %d" % [roundi(current), roundi(maximum)]
 
 
-func _on_station_opened(_station: Node) -> void:
-	var status := player.quest_status()
-	if status.get("type", "") == "craft":
-		_selected_recipe = player.quest_data()["steps"][player.quest["step"]]["recipe"]
-		_craft_amount = 1
+func _on_xp_changed(xp: int, needed: int, level: int) -> void:
+	_xp_fill.anchor_right = clampf(float(xp) / maxf(1.0, needed), 0.0, 1.0)
+	_xp_label.text = "%d / %d XP" % [xp, needed]
+	_level_label.text = str(level)
+	_portrait_level.text = "%s · Niveau %d" % [GameData.hero_name(GameData.selected_hero), level]
+
+
+func _on_level_up(level: int) -> void:
+	_show_banner("Niveau %d !" % level, "Vie +8 · Mana +4 · Dégâts +0,8", XP_COLOR.lightened(0.2))
+
+
+func _on_zone_changed(zone: Dictionary) -> void:
+	_zone_label.text = zone["name"] + ("" if zone["tier"] == 0 else "  ·  T%d" % zone["tier"] if zone["id"] != "lac" else "  ·  T2-T3")
+	_zone_label.add_theme_color_override("font_color", zone["color"])
+	_show_banner(zone["name"], zone["desc"], zone["color"])
+
+
+func _show_banner(title: String, subtitle: String, color: Color) -> void:
+	_clear(_banner)
+	var t := _label(title, 38, color)
+	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	t.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	t.add_theme_constant_override("outline_size", 10)
+	_banner.add_child(t)
+	var line := ColorRect.new()
+	line.custom_minimum_size = Vector2(360, 2)
+	line.color = Color(color, 0.7)
+	line.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_banner.add_child(line)
+	var sub := _label(subtitle, 17, TEXT)
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	sub.add_theme_constant_override("outline_size", 6)
+	_banner.add_child(sub)
+	_banner.modulate.a = 0.0
+	var tween := _banner.create_tween()
+	tween.tween_property(_banner, "modulate:a", 1.0, 0.4)
+	tween.tween_interval(2.6)
+	tween.tween_property(_banner, "modulate:a", 0.0, 0.8)
+
+
+func _on_equipment_changed() -> void:
+	# Les compétences changent avec l'arme équipée
+	for key in Player.SKILL_KEYS:
+		var skill: Dictionary = GameData.SKILLS[player.skill_for_key(key)]
+		_skill_slots[key]["icon"].setup(skill["glyph"], skill["color"])
+		_skill_slots[key]["count"].text = "%d" % skill["mana"]
+	_refresh_panels()
+
+
+func _on_station_opened(kind: String) -> void:
+	_station = kind
+	_select_quest_recipe()
 	_craft_window.visible = true
+	_bank_window.visible = false
+	_quest_window.visible = false
+	_refresh_panels()
+
+
+## Si la quête de classe attend l'arme, on la sélectionne directement à la forge.
+func _select_quest_recipe() -> void:
+	for quest_id in player.quests:
+		var status := player.quest_status(quest_id)
+		if status.get("type", "") == "craft":
+			var recipe := GameData.recipe_for(status["step"]["item"])
+			if recipe.get("station", "") == _station:
+				_selected_recipe = recipe["id"]
+				_craft_amount = 1
+				return
+	if GameData.get_recipe(_selected_recipe).get("station", "") != _station:
+		for recipe in GameData.RECIPES:
+			if recipe["station"] == _station and (not recipe.has("class") or recipe["class"] == GameData.selected_hero):
+				_selected_recipe = recipe["id"]
+				break
+
+
+func _on_bank_opened() -> void:
+	_bank_window.visible = true
+	_inventory_window.visible = true
+	_craft_window.visible = false
+	_quest_window.visible = false
 	_refresh_panels()
 
 
@@ -181,19 +320,24 @@ func _on_progress(ratio: float, what: String) -> void:
 
 
 func _refresh_panels() -> void:
+	if player == null or _bag_grid == null:
+		return
 	_refresh_skill_counts()
-	_refresh_quest()
 	if _inventory_window.visible:
 		_refresh_inventory()
 	if _craft_window.visible:
 		_refresh_craft()
+	if _bank_window.visible:
+		_refresh_bank()
+	if _quest_window.visible:
+		_refresh_quest_log()
 
 
 func _refresh_skill_counts() -> void:
 	for pair in [["1", "potion_health"], ["2", "potion_mana"]]:
 		var count := player.inventory.count(pair[1])
 		_skill_slots[pair[0]]["count"].text = str(count)
-		_skill_slots[pair[0]]["icon"].modulate = Color.WHITE if count > 0 else Color(0.4, 0.4, 0.45)
+		_skill_slots[pair[0]]["slot"].get_node("Icon").modulate = Color.WHITE if count > 0 else Color(0.4, 0.4, 0.45)
 
 
 # --- Inventaire ---------------------------------------------------------------
@@ -201,87 +345,257 @@ func _refresh_skill_counts() -> void:
 func _refresh_inventory() -> void:
 	for slot in _equip_slots:
 		_fill_slot(_equip_slots[slot], player.equipment[slot], 0, GameData.SLOT_NAMES[slot])
-	var ids: Array = []
-	for id in player.inventory.items:
-		if player.inventory.count(id) > 0:
-			ids.append(id)
-	ids.sort_custom(func(a, b): return _sort_key(a) < _sort_key(b))
-	for i in BAG_SLOTS:
-		var cell: Control = _bag_grid.get_child(i)
-		if i < ids.size():
-			_fill_slot(cell, ids[i], player.inventory.count(ids[i]))
-		else:
-			_fill_slot(cell, "", 0)
+	_fill_grid(_bag_grid, player.inventory)
 	_refresh_stats()
 
 
+func _fill_grid(grid: GridContainer, inv: Inventory) -> void:
+	var ids: Array = []
+	for id in inv.items:
+		if inv.count(id) > 0:
+			ids.append(id)
+	ids.sort_custom(func(a, b): return _sort_key(a) < _sort_key(b))
+	for i in grid.get_child_count():
+		var cell: Control = grid.get_child(i)
+		if i < ids.size():
+			_fill_slot(cell, ids[i], inv.count(ids[i]))
+		else:
+			_fill_slot(cell, "", 0)
+
+
 func _sort_key(id: String) -> String:
-	var order := ["Arme", "Bouclier", "Tête", "Torse", "Pieds", "Potion", "Matériau", "Ressource"]
-	return "%02d%s" % [order.find(GameData.ITEMS.get(id, {}).get("type", "")), id]
+	var order := ["Arme de classe", "Arme", "Bouclier", "Tête", "Torse", "Pieds", "Outil", "Potion", "Nourriture",
+		"Trophée", "Matériau", "Ressource"]
+	var item: Dictionary = GameData.ITEMS.get(id, {})
+	return "%02d%s%d%s" % [order.find(item.get("type", "")), item.get("family", ""), item.get("tier", 1), id]
 
 
 func _refresh_stats() -> void:
 	if _stats_label == null:
 		return
 	var g := GOLD.to_html(false)
-	_stats_label.text = "[color=#%s]Vie[/color]\n%d / %d\n[color=#%s]Mana[/color]\n%d / %d\n[color=#%s]Dégâts[/color]\n%d\n[color=#%s]Vitesse[/color]\n%.1f" % [
+	_stats_label.text = "[color=#%s]Niveau[/color] %d\n[color=#%s]Vie[/color] %d / %d\n[color=#%s]Mana[/color] %d / %d\n[color=#%s]Dégâts[/color] %d\n[color=#%s]Critique[/color] %d %%\n[color=#%s]Vitesse[/color] %.1f" % [
+		g, player.level,
 		g, roundi(player.health.current), roundi(player.health.max_health),
 		g, roundi(player.mana), roundi(player.max_mana),
-		g, roundi(player.get_damage()), g, player.move_speed]
+		g, roundi(player.get_damage()), g, roundi(Player.CRIT_CHANCE * 100), g, player.move_speed]
 
 
-func _on_bag_clicked(cell: Control) -> void:
+func _on_bag_clicked(cell: Control, button: int) -> void:
 	var id: String = cell.get_meta("item", "")
 	if id == "":
 		return
-	if GameData.item_slot(id) != "":
+	if _bank_window.visible:
+		player.deposit(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
+	elif GameData.item_slot(id) != "":
 		player.equip(id)
 	elif GameData.ITEMS[id].has("use"):
 		player.use_item(id)
-	_show_details(id)
+	_hide_tooltip()
+
+
+func _on_bank_clicked(cell: Control, button: int) -> void:
+	var id: String = cell.get_meta("item", "")
+	if id != "":
+		player.withdraw(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
+		_hide_tooltip()
 
 
 func _on_equip_clicked(slot: String) -> void:
 	if player.equipment[slot] != "":
 		player.unequip(slot)
+		_hide_tooltip()
 
 
-func _show_details(id: String) -> void:
-	if id == "":
-		_details.text = "[color=#%s]Survole un objet pour voir ses détails.\nClic : équiper ou boire · Clic sur l'équipement : retirer.[/color]" % TEXT_DIM.to_html(false)
-		return
+# --- Infobulles ---------------------------------------------------------------
+
+## Texte détaillé d'un objet (nom, tier, type, statistiques, effets, où le fabriquer...).
+func _item_tooltip(id: String) -> String:
 	var item: Dictionary = GameData.ITEMS[id]
-	var tier_color: Color = GameData.TIER_COLORS.get(item.get("tier", 1), TEXT)
-	var lines: PackedStringArray = ["[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s]%s · Rang %d[/color]" % [
-		tier_color.to_html(false), item["name"], TEXT_DIM.to_html(false), item.get("type", ""), item.get("tier", 1)]]
+	var tier: int = item.get("tier", 1)
+	var tier_color: Color = GameData.TIER_COLORS.get(tier, TEXT)
+	var dim := TEXT_DIM.to_html(false)
+	var good := GOOD.to_html(false)
+	var lines: PackedStringArray = []
+	lines.append("[font_size=19][color=#%s]%s[/color][/font_size]" % [tier_color.to_html(false), item["name"]])
+	lines.append("[color=#%s]%s · Tier %d[/color]" % [dim, item.get("type", ""), tier])
 	for stat in [["damage", "+%d dégâts"], ["max_health", "+%d vie max"], ["speed", "+%.1f vitesse"]]:
 		if item.has(stat[0]):
-			lines.append("[color=#%s]%s[/color]" % [GOOD.to_html(false), stat[1] % item[stat[0]]])
+			lines.append("[color=#%s]%s[/color]" % [good, stat[1] % item[stat[0]]])
+	if item.has("use"):
+		var effect: Dictionary = item["use"]
+		for key in effect:
+			lines.append("[color=#%s]Rend %d points de %s[/color]" % [good, effect[key], "vie" if key == "health" else "mana"])
+	if item.has("class"):
+		var skills: PackedStringArray = []
+		for skill_id in GameData.SKILL_SETS[item["class"]]:
+			skills.append(GameData.SKILLS[skill_id]["name"])
+		lines.append("[color=#%s]Compétences : %s[/color]" % [XP_COLOR.to_html(false), ", ".join(skills)])
+		lines.append("[color=#%s]Réservée au %s[/color]" % [dim, GameData.hero_name(item["class"])])
+	if item.has("tool"):
+		lines.append("[color=#%s]Vitesse de récolte x%.2f[/color]" % [good, item["gather_speed"]])
 	lines.append(item.get("desc", ""))
-	_details.text = "\n".join(lines)
+	var recipe := GameData.recipe_for(id)
+	if not recipe.is_empty():
+		var station: Dictionary = GameData.STATIONS[recipe["station"]]
+		lines.append("[color=#%s]Fabriqué %s (%s) : %s[/color]" % [dim, station["at"], station["npc"],
+			GameData.describe_inputs(recipe["inputs"])])
+	var family: String = item.get("family", "")
+	if GameData.RESOURCES.has(family) and item.get("type", "") == "Ressource":
+		var tool_kind: String = GameData.RESOURCES[family]["tool"]
+		if tool_kind != "" and (tier > 1 or family == "fish"):
+			lines.append("[color=#%s]Récolte : %s requise[/color]" % [GameData.TIER_COLORS[tier].to_html(false), GameData.item_name("%s_%d" % [tool_kind, tier])])
+		elif tool_kind != "":
+			lines.append("[color=#%s]Récolte : à la main (plus vite avec un outil)[/color]" % dim)
+	var have := player.inventory.count(id)
+	var stored := player.bank.count(id)
+	if have > 0 or stored > 0:
+		lines.append("[color=#%s]Sac : %d · Coffre : %d[/color]" % [dim, have, stored])
+	return "\n".join(lines)
+
+
+func _skill_tooltip(skill_id: String, key: String) -> String:
+	var skill: Dictionary = GameData.SKILLS[skill_id]
+	return "[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s](%s)[/color]\n%s\n[color=#%s]Mana : %d · Recharge : %d s[/color]" % [
+		skill["color"].lightened(0.2).to_html(false), skill["name"], TEXT_DIM.to_html(false), key, skill["desc"],
+		Color(0.55, 0.7, 1.0).to_html(false), skill["mana"], skill["cooldown"]]
+
+
+func _show_tooltip(text: String) -> void:
+	if text == "":
+		_hide_tooltip()
+		return
+	_tooltip_text.text = text
+	_tooltip.visible = true
+	_tooltip.reset_size()
+	_place_tooltip()
+
+
+func _hide_tooltip() -> void:
+	if _tooltip:
+		_tooltip.visible = false
+
+
+func _place_tooltip() -> void:
+	var mouse := root.get_global_mouse_position()
+	var screen := root.size
+	var pos := mouse + Vector2(18, 18)
+	var s := _tooltip.size
+	if pos.x + s.x > screen.x - 8:
+		pos.x = mouse.x - s.x - 12
+	if pos.y + s.y > screen.y - 8:
+		pos.y = mouse.y - s.y - 12
+	_tooltip.position = pos
+
+
+func _attach_item_tooltip(cell: Control) -> void:
+	cell.mouse_entered.connect(func():
+		var id: String = cell.get_meta("item", "")
+		_show_tooltip(_item_tooltip(id) if id != "" else ""))
+	cell.mouse_exited.connect(_hide_tooltip)
+
+
+## Petite aide qui suit la souris quand elle passe sur une ressource, un monstre ou un habitant.
+func _update_hover_hint() -> void:
+	var viewport := root.get_viewport()
+	if viewport.gui_get_hovered_control() != null and viewport.gui_get_hovered_control() != root:
+		_hover_hint.visible = false
+		return
+	var camera := viewport.get_camera_3d()
+	if camera == null:
+		return
+	var mouse := viewport.get_mouse_position()
+	var origin := camera.project_ray_origin(mouse)
+	var query := PhysicsRayQueryParameters3D.create(origin, origin + camera.project_ray_normal(mouse) * 500.0, 4 | 8)
+	var hit := player.get_world_3d().direct_space_state.intersect_ray(query)
+	var text := ""
+	var color := TEXT
+	if not hit.is_empty():
+		var node: Object = hit["collider"]
+		if node is ResourceNode:
+			var res := node as ResourceNode
+			text = "%s · T%d" % [res.display_name, res.tier]
+			color = GameData.TIER_COLORS.get(res.tier, TEXT)
+			var problem := player.gather_problem(res)
+			if problem != "":
+				text += "\n%s requise" % GameData.item_name("%s_%d" % [res.tool_kind(), res.tier])
+				color = BAD
+			elif res.tool_kind() != "" and player.best_tool(res.tool_kind()) != "":
+				text += "\nAvec : %s" % GameData.item_name(player.best_tool(res.tool_kind()))
+		elif node is Mob:
+			var mob := node as Mob
+			text = "%s · Niveau %d · T%d\n%d / %d PV" % [mob.display_name, mob.level, mob.tier, roundi(mob.health.current), roundi(mob.health.max_health)]
+			color = GameData.TIER_COLORS.get(mob.tier, TEXT)
+			if mob.level >= player.level + 3:
+				text += "\nTrès dangereux !"
+				color = BAD
+		elif node is Npc:
+			var npc := node as Npc
+			text = "%s · %s" % [npc.display_name, npc.title]
+			if npc.station != "":
+				text += "\n%s" % GameData.STATIONS[npc.station]["name"]
+			color = GOLD
+		elif node is Workbench:
+			text = (node as Workbench).display_name
+			color = GOLD
+	_hover_hint.visible = text != ""
+	_hover_hint.text = text
+	_hover_hint.add_theme_color_override("font_color", color)
+	_hover_hint.position = mouse + Vector2(20, 10)
+
+
+func _update_target_frame() -> void:
+	var target := player.get_target()
+	if not (target is Mob) or (target as Mob).is_dead():
+		_target_frame.visible = false
+		return
+	var mob := target as Mob
+	_target_frame.visible = true
+	_target_name.text = mob.display_name
+	_target_name.add_theme_color_override("font_color", GameData.TIER_COLORS.get(mob.tier, TEXT).lightened(0.2))
+	var states: PackedStringArray = []
+	for status in mob.statuses:
+		states.append({"slow": "Ralenti", "stun": "Étourdi", "poison": "Empoisonné"}[status])
+	_target_info.text = "Niveau %d · Tier %d · %d / %d PV%s" % [mob.level, mob.tier, roundi(mob.health.current),
+		roundi(mob.health.max_health), "" if states.is_empty() else " · " + ", ".join(states)]
+	_target_fill.anchor_right = mob.health.ratio()
 
 
 # --- Artisanat -----------------------------------------------------------------
 
 func _refresh_craft() -> void:
-	var near := player.is_near_crafting_station()
-	_craft_hint.text = "Brann est à tes côtés : tu peux fabriquer." if near else "Rejoins Brann l'artisan ou l'établi, à l'ouest de la place."
+	var station: Dictionary = GameData.STATIONS[_station]
+	_craft_title.text = "%s · %s" % [station["name"], station["npc"]]
+	for button in _craft_tabs.get_children():
+		var kind: String = button.get_meta("station")
+		var style := _flat_style(Color(0.36, 0.25, 0.11) if kind == _station else Color(0.16, 0.13, 0.1), 6.0)
+		style.border_color = GOLD if kind == _station else GOLD_DARK
+		style.set_border_width_all(1)
+		style.set_corner_radius_all(4)
+		button.add_theme_stylebox_override("normal", style)
+	var near := player.is_near_station(_station)
+	_craft_hint.text = ("Tu es %s : tu peux fabriquer." % station["at"]) if near \
+		else "Va voir %s %s (%s) pour fabriquer ici." % [station["npc"], station["at"], station["where"]]
 	_craft_hint.add_theme_color_override("font_color", GOOD if near else BAD)
 	_clear(_recipe_list)
 	var category := ""
 	for recipe in GameData.RECIPES:
+		if recipe["station"] != _station:
+			continue
 		if recipe.has("class") and recipe["class"] != GameData.selected_hero:
 			continue  # les armes des autres classes ne sont pas proposées
 		if recipe["category"] != category:
 			category = recipe["category"]
 			_recipe_list.add_child(_label(category.to_upper(), 13, GOLD))
 		_recipe_list.add_child(_recipe_row(recipe))
+	if GameData.get_recipe(_selected_recipe).get("station", "") != _station:
+		_select_quest_recipe()
 	_refresh_craft_detail()
 
 
 func _recipe_row(recipe: Dictionary) -> Control:
 	var button := Button.new()
-	button.custom_minimum_size = Vector2(250, 46)
+	button.custom_minimum_size = Vector2(270, 46)
 	button.focus_mode = Control.FOCUS_NONE
 	var selected: bool = recipe["id"] == _selected_recipe
 	var style := _flat_style(Color(0.26, 0.19, 0.11, 0.95) if selected else Color(0.13, 0.11, 0.09, 0.9), 4.0)
@@ -306,9 +620,14 @@ func _recipe_row(recipe: Dictionary) -> Control:
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(icon)
 	var ready := player.inventory.has_all(recipe["inputs"])
-	var label := _label(GameData.item_name(recipe["output"]), 16, TEXT if ready else TEXT_DIM)
+	var tier := GameData.item_tier(recipe["output"])
+	var tier_l := _label("T%d" % tier, 12, GameData.TIER_COLORS[tier])
+	tier_l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(tier_l)
+	var label := _label(GameData.item_name(recipe["output"]), 15, TEXT if ready else TEXT_DIM)
 	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.clip_text = true
 	row.add_child(label)
 	if ready:
 		var mark := _label("●", 12, GOOD)
@@ -328,25 +647,31 @@ func _recipe_row(recipe: Dictionary) -> Control:
 func _refresh_craft_detail() -> void:
 	_clear(_craft_detail)
 	var recipe := GameData.get_recipe(_selected_recipe)
+	if recipe.is_empty():
+		return
 	var item: Dictionary = GameData.ITEMS[recipe["output"]]
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 14)
 	var big := _make_slot(Vector2(88, 88))
 	_fill_slot(big, recipe["output"], recipe["amount"])
+	big.mouse_filter = Control.MOUSE_FILTER_STOP
+	_attach_item_tooltip(big)
 	top.add_child(big)
 	var info := VBoxContainer.new()
-	info.add_child(_label(item["name"], 22, GameData.TIER_COLORS.get(item.get("tier", 1), TEXT)))
-	info.add_child(_label("%s · Rang %d · %.1f s" % [item.get("type", ""), item.get("tier", 1), recipe["time"]], 14, TEXT_DIM))
+	info.add_child(_label(item["name"], 21, GameData.TIER_COLORS.get(item.get("tier", 1), TEXT)))
+	info.add_child(_label("%s · Tier %d · %.1f s" % [item.get("type", ""), item.get("tier", 1), recipe["time"]], 14, TEXT_DIM))
 	var desc := _label(item.get("desc", ""), 14, TEXT)
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	desc.custom_minimum_size.x = 240
+	desc.custom_minimum_size.x = 250
 	info.add_child(desc)
 	for stat in [["damage", "+%d dégâts"], ["max_health", "+%d vie max"], ["speed", "+%.1f vitesse"]]:
 		if item.has(stat[0]):
 			info.add_child(_label(stat[1] % item[stat[0]], 14, GOOD))
 	if item.has("use"):
-		var effect: Dictionary = item["use"]
-		info.add_child(_label("Rend %d points de %s" % [effect.values()[0], "vie" if effect.has("health") else "mana"], 14, GOOD))
+		for key in item["use"]:
+			info.add_child(_label("Rend %d points de %s" % [item["use"][key], "vie" if key == "health" else "mana"], 14, GOOD))
+	if item.has("tool"):
+		info.add_child(_label("Récolte jusqu'au tier %d · vitesse x%.2f" % [item["tier"], item["gather_speed"]], 14, GOOD))
 	top.add_child(info)
 	_craft_detail.add_child(top)
 
@@ -362,6 +687,8 @@ func _refresh_craft_detail() -> void:
 		row.add_theme_constant_override("separation", 10)
 		var slot := _make_slot(Vector2(44, 44))
 		_fill_slot(slot, id, 0)
+		slot.mouse_filter = Control.MOUSE_FILTER_STOP
+		_attach_item_tooltip(slot)
 		row.add_child(slot)
 		var name_l := _label(GameData.item_name(id), 15, TEXT)
 		name_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -392,7 +719,7 @@ func _refresh_craft_detail() -> void:
 		_refresh_craft_detail(), Vector2(90, 36)))
 	_craft_detail.add_child(amount_row)
 
-	var can := player.is_near_crafting_station() and possible >= _craft_amount
+	var can := player.is_near_station(_station) and possible >= _craft_amount
 	var craft_button := _button("Arrêter" if player.is_crafting() else "Fabriquer", func():
 		if player.is_crafting():
 			player.cancel_craft()
@@ -404,100 +731,144 @@ func _refresh_craft_detail() -> void:
 	_craft_detail.add_child(craft_button)
 
 
-# --- Quête de classe --------------------------------------------------------------
+# --- Banque -------------------------------------------------------------------------
 
-var _quest_panel: PanelContainer
-var _quest_title: Label
-var _quest_steps: VBoxContainer
-
-
-func _build_quest_tracker(root: Control) -> void:
-	_quest_panel = PanelContainer.new()
-	var style := _frame_style(12.0)
-	style.bg_color = Color(0.07, 0.06, 0.05, 0.78)
-	_quest_panel.add_theme_stylebox_override("panel", style)
-	_quest_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	_quest_panel.offset_left = -340
-	_quest_panel.offset_right = -16
-	_quest_panel.offset_top = 84
-	_quest_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_quest_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 5)
-	box.add_child(_label("QUÊTE DE CLASSE", 12, TEXT_DIM))
-	_quest_title = _label("", 18, GOLD)
-	box.add_child(_quest_title)
-	_quest_steps = VBoxContainer.new()
-	_quest_steps.add_theme_constant_override("separation", 3)
-	box.add_child(_quest_steps)
-	_quest_panel.add_child(box)
-	_quest_panel.visible = false
-	root.add_child(_quest_panel)
+func _refresh_bank() -> void:
+	_fill_grid(_bank_grid, player.bank)
 
 
-func _refresh_quest() -> void:
-	if _quest_panel == null or player.quest.is_empty():
+# --- Quêtes ---------------------------------------------------------------------------
+
+func _refresh_quests() -> void:
+	if _quest_tracker == null:
 		return
-	var data := player.quest_data()
-	_quest_panel.visible = true
-	_quest_title.text = data["title"]
-	_clear(_quest_steps)
-	var steps: Array = data["steps"]
-	var status := player.quest_status()
-	for i in steps.size():
-		var done: bool = player.quest["done"] or i < player.quest["step"]
-		var current: bool = not done and i == player.quest["step"]
-		var text := GameData.quest_step_text(steps[i])
-		if current and status.get("target", 1) > 1:
-			text += "  %d/%d" % [status["current"], status["target"]]
-		var row := _label(("✔  " if done else "▸  " if current else "·  ") + text, 14,
-			GOOD if done else TEXT if current else TEXT_DIM)
-		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		row.custom_minimum_size.x = 296
-		_quest_steps.add_child(row)
-	if player.quest["done"]:
-		_quest_steps.add_child(_label("Récompense obtenue : %s" % GameData.item_name(data["weapon"]), 14, GOLD))
-	else:
-		var reward := HBoxContainer.new()
-		reward.add_theme_constant_override("separation", 8)
-		var icon := TextureRect.new()
-		icon.texture = GameData.item_icon(data["weapon"])
-		icon.custom_minimum_size = Vector2(32, 32)
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		reward.add_child(icon)
-		var reward_label := _label("Récompense : %s" % GameData.item_name(data["weapon"]), 14, GameData.TIER_COLORS[3])
-		reward_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		reward.add_child(reward_label)
-		_quest_steps.add_child(reward)
+	_clear(_quest_tracker)
+	var list := player.tracked_quests()
+	for quest_id in list.slice(0, 4):
+		var quest: Dictionary = GameData.QUESTS[quest_id]
+		var ready := player.quest_state(quest_id) == "ready"
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 1)
+		box.add_child(_outlined(_label(("✔ " if ready else "") + quest["title"], 15, GOOD if ready else GOLD)))
+		var text := ""
+		if ready:
+			text = "Retourne voir %s" % quest["giver"]
+		else:
+			var status := player.quest_status(quest_id)
+			text = "▸ " + status.get("text", "")
+			if status.get("target", 1) > 1:
+				text += "  %d/%d" % [status["current"], status["target"]]
+		var step := _outlined(_label(text, 13, TEXT))
+		step.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		step.custom_minimum_size.x = 250
+		box.add_child(step)
+		_quest_tracker.add_child(box)
+	if list.size() > 4:
+		_quest_tracker.add_child(_outlined(_label("+ %d autres quêtes (J)" % (list.size() - 4), 12, TEXT_DIM)))
+	if _quest_window and _quest_window.visible:
+		_refresh_quest_log()
 
 
-## Fenêtre d'introduction de la quête (au premier lancement du personnage).
-func show_quest_intro() -> void:
-	var data := player.quest_data()
-	if data.is_empty():
+func _refresh_quest_log() -> void:
+	_clear(_quest_log)
+	var sections := [["EN COURS", ["active", "ready"]], ["TERMINÉES", ["done"]]]
+	for section in sections:
+		var any := false
+		for quest_id in player.quests:
+			if not player.quest_state(quest_id) in section[1]:
+				continue
+			if not any:
+				_quest_log.add_child(_label(section[0], 13, TEXT_DIM))
+				any = true
+			var quest: Dictionary = GameData.QUESTS[quest_id]
+			var done: bool = player.quest_state(quest_id) == "done"
+			_quest_log.add_child(_label("%s  ·  %s" % [quest["title"], quest["giver"]], 16, TEXT_DIM if done else GOLD))
+			if done:
+				continue
+			var steps: Array = quest["steps"]
+			var current: int = player.quests[quest_id]["step"]
+			var ready := player.quest_state(quest_id) == "ready"
+			for i in steps.size():
+				var finished := ready or i < current
+				var text := GameData.quest_step_text(steps[i])
+				if i == current and not ready:
+					var status := player.quest_status(quest_id)
+					if status.get("target", 1) > 1:
+						text += "  %d/%d" % [status["current"], status["target"]]
+				var row := _label(("✔  " if finished else "▸  " if i == current else "·  ") + text, 14,
+					GOOD if finished else TEXT if i == current else TEXT_DIM)
+				row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				row.custom_minimum_size.x = 380
+				_quest_log.add_child(row)
+			_quest_log.add_child(_label(_rewards_text(quest), 13, XP_COLOR))
+	# Quêtes que l'on peut encore aller chercher
+	var hints: PackedStringArray = []
+	for npc_name in GameData.NPCS:
+		if player.quest_to_offer(npc_name) != "":
+			hints.append(npc_name)
+	if not hints.is_empty():
+		_quest_log.add_child(_separator())
+		_quest_log.add_child(_label("Quêtes disponibles chez : %s" % ", ".join(hints), 14, GOLD))
+
+
+func _rewards_text(quest: Dictionary) -> String:
+	var rewards: Dictionary = quest.get("rewards", {})
+	var parts: PackedStringArray = ["%d XP" % rewards.get("xp", 0)]
+	var items: Dictionary = rewards.get("items", {})
+	for id in items:
+		parts.append("%d %s" % [items[id], GameData.item_name(id)])
+	if quest.has("weapon"):
+		parts.append(GameData.item_name(quest["weapon"]))
+	return "Récompense : " + ", ".join(parts)
+
+
+## Fenêtre d'introduction de la quête de classe (au premier lancement du personnage).
+func show_quest_intro(quest_id: String) -> void:
+	var quest: Dictionary = GameData.QUESTS.get(quest_id, {})
+	if quest.is_empty():
 		return
-	var popup := _story_popup(data["title"], "Brann l'artisan", data["intro"], data["weapon"], "Accepter la quête")
+	var popup := _story_popup(quest["title"], "%s · %s" % [quest["giver"], GameData.NPCS[quest["giver"]]["title"]], quest["intro"],
+		quest_id, [["Accepter la quête", Callable()]])
 	popup.name = "QuestIntro"
 
 
-func _on_quest_completed(weapon_id: String) -> void:
-	_story_popup("Quête terminée !", "Brann l'artisan",
-		"Voilà ton arme, forgée pour toi seul. Elle est déjà dans ta main : va montrer aux loups de quoi tu es capable !",
-		weapon_id, "Merci, Brann !")
+func _on_npc_dialog(npc: Node, quest_id: String, mode: String) -> void:
+	var quest: Dictionary = GameData.QUESTS[quest_id]
+	var speaker := "%s · %s" % [npc.display_name, npc.title]
+	var buttons := []
+	if mode == "offer":
+		buttons.append(["Accepter", func(): player.accept_quest(quest_id)])
+		buttons.append(["Plus tard", Callable()])
+		if npc.station != "":
+			buttons.append(["Atelier", func(): _on_station_opened(npc.station)])
+		_story_popup(quest["title"], speaker, quest["intro"], quest_id, buttons)
+	else:
+		_story_popup(quest["title"], speaker, quest.get("outro", "Merci !"), quest_id,
+			[["Rendre la quête", func(): player.turn_in_quest(quest_id)]], true)
 
 
-func _story_popup(title: String, speaker: String, text: String, item_id: String, button_text: String) -> PanelContainer:
-	var root: Control = get_child(0)
+func _on_quest_finished(quest_id: String) -> void:
+	var quest: Dictionary = GameData.QUESTS[quest_id]
+	_show_banner("Quête terminée", quest["title"], GOLD)
+	if quest.has("weapon"):
+		_story_popup("Quête terminée !", "Brann · Forgeron",
+			"Voilà ton arme, forgée pour toi seul. Elle est déjà dans ta main, avec ses trois compétences (Q, W, E). Va montrer aux loups de quoi tu es capable !",
+			quest_id, [["Merci, Brann !", Callable()]], true)
+
+
+func _story_popup(title: String, speaker: String, text: String, quest_id: String, buttons: Array, completed := false) -> PanelContainer:
+	if is_instance_valid(_dialog):
+		_dialog.queue_free()
 	var panel := PanelContainer.new()
 	var style := _frame_style(22.0)
 	style.border_color = GOLD
 	panel.add_theme_stylebox_override("panel", style)
 	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	panel.offset_left = -300
-	panel.offset_right = 300
-	panel.offset_top = -190
-	panel.offset_bottom = 150
+	panel.offset_left = -310
+	panel.offset_right = 310
+	panel.offset_top = -200
+	panel.offset_bottom = 120
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
 	panel.add_child(box)
@@ -508,165 +879,353 @@ func _story_popup(title: String, speaker: String, text: String, item_id: String,
 	box.add_child(_label(speaker, 15, TEXT_DIM))
 	var body := _label("« %s »" % text, 16, TEXT)
 	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	body.custom_minimum_size.x = 550
+	body.custom_minimum_size.x = 570
 	box.add_child(body)
-	var reward := HBoxContainer.new()
-	reward.alignment = BoxContainer.ALIGNMENT_CENTER
-	reward.add_theme_constant_override("separation", 12)
-	var slot := _make_slot(Vector2(64, 64))
-	_fill_slot(slot, item_id, 0)
-	reward.add_child(slot)
-	var info := VBoxContainer.new()
-	info.add_child(_label(GameData.item_name(item_id), 19, GameData.TIER_COLORS[3]))
-	info.add_child(_label("+%d dégâts · arme de %s" % [GameData.ITEMS[item_id].get("damage", 0), GameData.hero_name(GameData.selected_hero)], 14, GOOD))
-	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	reward.add_child(info)
-	box.add_child(reward)
-	var ok := _button(button_text, func(): panel.queue_free(), Vector2(240, 46), true)
-	ok.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	box.add_child(ok)
+	var quest: Dictionary = GameData.QUESTS.get(quest_id, {})
+	if not quest.is_empty() and not completed:
+		box.add_child(_label("Objectifs", 15, GOLD))
+		for step in quest["steps"]:
+			box.add_child(_label("▸  " + GameData.quest_step_text(step), 14, TEXT))
+	if not quest.is_empty():
+		var reward := HBoxContainer.new()
+		reward.alignment = BoxContainer.ALIGNMENT_CENTER
+		reward.add_theme_constant_override("separation", 10)
+		var items: Dictionary = quest.get("rewards", {}).get("items", {})
+		var shown: Array = items.keys()
+		if quest.has("weapon"):
+			shown = [quest["weapon"]]
+		for id in shown:
+			var slot := _make_slot(Vector2(56, 56))
+			_fill_slot(slot, id, items.get(id, 1))
+			slot.mouse_filter = Control.MOUSE_FILTER_STOP
+			_attach_item_tooltip(slot)
+			reward.add_child(slot)
+		var info := _label(_rewards_text(quest), 15, XP_COLOR)
+		info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info.custom_minimum_size.x = 300
+		reward.add_child(info)
+		box.add_child(reward)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	for i in buttons.size():
+		var entry: Array = buttons[i]
+		var callback: Callable = entry[1]
+		row.add_child(_button(entry[0], func():
+			panel.queue_free()
+			_hide_tooltip()
+			if callback.is_valid():
+				callback.call(), Vector2(170, 44), i == 0))
+	box.add_child(row)
 	root.add_child(panel)
+	_dialog = panel
 	panel.modulate.a = 0.0
-	panel.create_tween().tween_property(panel, "modulate:a", 1.0, 0.35)
+	panel.create_tween().tween_property(panel, "modulate:a", 1.0, 0.3)
 	return panel
 
 
 # --- Construction de l'interface -----------------------------------------------
 
 func _build() -> void:
-	var root := Control.new()
+	root = Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
-	# Nom du personnage en haut à gauche
-	var name_panel := PanelContainer.new()
-	name_panel.add_theme_stylebox_override("panel", _frame_style(10.0))
-	name_panel.position = Vector2(16, 14)
-	var name_box := VBoxContainer.new()
-	name_box.add_child(_label(GameData.player_name, 20, GOLD))
-	name_box.add_child(_label("%s · Niveau 1" % GameData.hero_name(GameData.selected_hero), 14, TEXT_DIM))
-	name_panel.add_child(name_box)
-	root.add_child(name_panel)
+	_build_portrait()
+	_build_minimap()
+	_build_target_frame()
+	_build_bottom_bar()
+	_build_menu_buttons()
 
-	# Aide (haut droite)
-	var help := _label("Clic : bouger, récolter, attaquer, parler\nEspace : roulade · Q W : compétences · 1 2 : potions\nI : inventaire · C : artisan · Molette : zoom", 13, TEXT)
-	help.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	help.offset_left = -400
-	help.offset_right = -16
-	help.offset_top = 14
-	help.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	help.add_theme_constant_override("outline_size", 5)
-	root.add_child(help)
-
-	_build_bottom_bar(root)
-
-	# Messages (au-dessus du globe de vie)
+	# Messages (en bas à gauche)
 	_log = VBoxContainer.new()
 	_log.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	_log.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_log.offset_left = 20
-	_log.offset_bottom = -ORB_SIZE - 40
+	_log.offset_left = 18
+	_log.offset_bottom = -20
 	_log.offset_top = _log.offset_bottom
 	_log.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_log)
 
-	# Barre de récolte / fabrication
+	# Barre de récolte / fabrication (au-dessus de la barre centrale)
 	var progress_box := VBoxContainer.new()
 	progress_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	progress_box.offset_left = -150
 	progress_box.offset_right = 150
-	progress_box.offset_top = -150
-	progress_box.offset_bottom = -106
+	progress_box.offset_top = -190
+	progress_box.offset_bottom = -150
 	progress_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_progress_label = _label("", 14, TEXT)
+	_progress_label = _outlined(_label("", 14, TEXT))
 	_progress_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_progress_label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	_progress_label.add_theme_constant_override("outline_size", 5)
 	_progress_label.visible = false
 	_progress_bar = ProgressBar.new()
 	_progress_bar.max_value = 1.0
 	_progress_bar.show_percentage = false
 	_progress_bar.custom_minimum_size.y = 14
-	_progress_bar.add_theme_stylebox_override("background", _flat_style(Color(0, 0, 0, 0.7)))
+	var bg := _flat_style(Color(0, 0, 0, 0.7))
+	bg.border_color = GOLD_DARK
+	bg.set_border_width_all(1)
+	_progress_bar.add_theme_stylebox_override("background", bg)
 	_progress_bar.add_theme_stylebox_override("fill", _flat_style(GOLD))
 	_progress_bar.visible = false
 	progress_box.add_child(_progress_label)
 	progress_box.add_child(_progress_bar)
 	root.add_child(progress_box)
 
-	_build_inventory(root)
-	_build_craft(root)
-	_build_quest_tracker(root)
-	_show_details("")
+	# Bannière (zone, niveau, quête)
+	_banner = VBoxContainer.new()
+	_banner.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_banner.offset_left = -400
+	_banner.offset_right = 400
+	_banner.offset_top = 120
+	_banner.offset_bottom = 220
+	_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner.add_theme_constant_override("separation", 6)
+	root.add_child(_banner)
+
+	_build_inventory()
+	_build_craft()
+	_build_bank()
+	_build_quest_log()
+
+	_hover_hint = _outlined(_label("", 14, TEXT))
+	_hover_hint.visible = false
+	root.add_child(_hover_hint)
+
+	_tooltip = PanelContainer.new()
+	var tip_style := _frame_style(10.0)
+	tip_style.border_color = GOLD
+	tip_style.bg_color = Color(0.06, 0.05, 0.045, 0.97)
+	_tooltip.add_theme_stylebox_override("panel", tip_style)
+	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tooltip_text = RichTextLabel.new()
+	_tooltip_text.bbcode_enabled = true
+	_tooltip_text.fit_content = true
+	_tooltip_text.scroll_active = false
+	_tooltip_text.custom_minimum_size.x = 300
+	_tooltip_text.add_theme_font_size_override("normal_font_size", 14)
+	_tooltip_text.add_theme_color_override("default_color", TEXT)
+	_tooltip_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tooltip.add_child(_tooltip_text)
+	_tooltip.visible = false
+	_tooltip.z_index = 100
+	root.add_child(_tooltip)
 
 
-func _build_bottom_bar(root: Control) -> void:
-	# Bandeau entre les deux globes
-	var bar := PanelContainer.new()
-	bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	bar.offset_left = -360
-	bar.offset_right = 360
-	bar.offset_top = -92
-	bar.offset_bottom = -12
-	bar.add_theme_stylebox_override("panel", _frame_style(10.0))
+func _build_portrait() -> void:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _frame_style(10.0))
+	panel.position = Vector2(16, 14)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	# Médaillon du niveau
+	var badge := Panel.new()
+	badge.custom_minimum_size = Vector2(52, 52)
+	var badge_style := StyleBoxFlat.new()
+	badge_style.bg_color = Color(0.2, 0.12, 0.3)
+	badge_style.border_color = GOLD
+	badge_style.set_border_width_all(2)
+	badge_style.set_corner_radius_all(26)
+	badge.add_theme_stylebox_override("panel", badge_style)
+	_level_label = _outlined(_label("1", 24, Color.WHITE))
+	_level_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_level_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_level_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	badge.add_child(_level_label)
+	row.add_child(badge)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 0)
+	box.add_child(_label(GameData.player_name, 20, GOLD))
+	_portrait_level = _label("", 14, TEXT_DIM)
+	box.add_child(_portrait_level)
+	row.add_child(box)
+	panel.add_child(row)
+	root.add_child(panel)
+
+
+func _build_minimap() -> void:
+	var holder := VBoxContainer.new()
+	holder.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	holder.offset_left = -236
+	holder.offset_right = -16
+	holder.offset_top = 12
+	holder.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_theme_constant_override("separation", 6)
+	_zone_label = _outlined(_label("Vaelmyr", 16, GOLD))
+	_zone_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	holder.add_child(_zone_label)
+	var frame := PanelContainer.new()
+	var style := _frame_style(4.0)
+	style.border_color = GOLD
+	frame.add_theme_stylebox_override("panel", style)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_minimap = Minimap.new()
+	_minimap.custom_minimum_size = Vector2(212, 212)
+	_minimap.clip_contents = true
+	_minimap.player = player
+	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.add_child(_minimap)
+	holder.add_child(frame)
+	holder.add_child(_outlined(_label("I sac · C ateliers · J quêtes", 12, TEXT_DIM)))
+	_quest_tracker = VBoxContainer.new()
+	_quest_tracker.add_theme_constant_override("separation", 8)
+	_quest_tracker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(_quest_tracker)
+	root.add_child(holder)
+
+
+func _build_target_frame() -> void:
+	_target_frame = PanelContainer.new()
+	_target_frame.add_theme_stylebox_override("panel", _frame_style(8.0))
+	_target_frame.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_target_frame.offset_left = -170
+	_target_frame.offset_right = 170
+	_target_frame.offset_top = 14
+	_target_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 4)
+	_target_name = _label("", 18, TEXT)
+	_target_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_target_name)
+	var bar := Panel.new()
+	bar.custom_minimum_size = Vector2(320, 14)
+	var bar_style := _flat_style(Color(0, 0, 0, 0.8))
+	bar_style.border_color = GOLD_DARK
+	bar_style.set_border_width_all(1)
+	bar.add_theme_stylebox_override("panel", bar_style)
+	_target_fill = ColorRect.new()
+	_target_fill.color = Color(0.82, 0.18, 0.15)
+	_target_fill.anchor_bottom = 1.0
+	_target_fill.offset_left = 1
+	_target_fill.offset_top = 1
+	_target_fill.offset_bottom = -1
+	bar.add_child(_target_fill)
+	box.add_child(bar)
+	_target_info = _label("", 13, TEXT_DIM)
+	_target_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_target_info)
+	_target_frame.add_child(box)
+	_target_frame.visible = false
+	root.add_child(_target_frame)
+
+
+func _build_bottom_bar() -> void:
+	# Cadre central dessiné (HudFrame)
+	var frame := HudFrame.new()
+	frame.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	frame.offset_left = -BAR_HALF
+	frame.offset_right = BAR_HALF
+	frame.offset_top = -104
+	frame.offset_bottom = 0
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(frame)
+	# Barre d'expérience en haut du cadre
+	var xp_bar := Panel.new()
+	xp_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	xp_bar.offset_left = 64
+	xp_bar.offset_right = -64
+	xp_bar.offset_top = 14
+	xp_bar.offset_bottom = 24
+	var xp_style := _flat_style(Color(0.03, 0.02, 0.05, 0.95))
+	xp_style.border_color = GOLD_DARK
+	xp_style.set_border_width_all(1)
+	xp_style.set_corner_radius_all(3)
+	xp_bar.add_theme_stylebox_override("panel", xp_style)
+	xp_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	xp_bar.mouse_entered.connect(func(): _show_tooltip("[color=#%s]Expérience[/color]\n%s\nTuer des monstres, récolter, fabriquer et rendre des quêtes fait gagner de l'expérience." % [XP_COLOR.to_html(false), _xp_label.text]))
+	xp_bar.mouse_exited.connect(_hide_tooltip)
+	_xp_fill = ColorRect.new()
+	_xp_fill.color = XP_COLOR
+	_xp_fill.anchor_bottom = 1.0
+	_xp_fill.offset_left = 1
+	_xp_fill.offset_top = 1
+	_xp_fill.offset_bottom = -1
+	_xp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	xp_bar.add_child(_xp_fill)
+	_xp_label = _outlined(_label("", 10, Color.WHITE))
+	_xp_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_xp_label.offset_top = -3
+	_xp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	xp_bar.add_child(_xp_label)
+	frame.add_child(xp_bar)
+	# Cases : Q W E · 1 2 · Espace
 	var slots := HBoxContainer.new()
+	slots.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	slots.offset_top = 32
+	slots.offset_bottom = -14
 	slots.alignment = BoxContainer.ALIGNMENT_CENTER
-	slots.add_theme_constant_override("separation", 10)
-	bar.add_child(slots)
-	root.add_child(bar)
-
-	_skill_slots["q"] = _skill_slot(slots, "Q", GameData.item_icon("stone_sword"), Player.ABILITIES["q"])
-	_skill_slots["w"] = _skill_slot(slots, "W", GameData.item_icon("leather_armor"), Player.ABILITIES["w"])
-	slots.add_child(_spacer(18))
-	_skill_slots["1"] = _skill_slot(slots, "1", GameData.item_icon("potion_health"), {"name": "Potion de soin", "desc": "Rend 45 points de vie."})
-	_skill_slots["2"] = _skill_slot(slots, "2", GameData.item_icon("potion_mana"), {"name": "Potion de mana", "desc": "Rend 45 points de mana."})
-	_skill_slots["roll"] = _skill_slot(slots, "Espace", GameData.item_icon("leather_boots"), {"name": "Roulade", "desc": "Roule vers la souris. Tu es invulnérable pendant la roulade."})
-	slots.add_child(_spacer(12))
-	slots.add_child(_button("Sac (I)", func():
-		_inventory_window.visible = not _inventory_window.visible
-		_refresh_panels(), Vector2(100, 56)))
-	slots.add_child(_button("Artisan (C)", func():
-		_craft_window.visible = not _craft_window.visible
-		_refresh_panels(), Vector2(110, 56)))
-
-	_orbs["health"] = _orb(root, true, Color(0.95, 0.18, 0.14), Color(0.32, 0.02, 0.03), "Vie")
-	_orbs["mana"] = _orb(root, false, Color(0.25, 0.45, 1.0), Color(0.03, 0.05, 0.3), "Mana")
+	slots.add_theme_constant_override("separation", 8)
+	frame.add_child(slots)
+	for key in Player.SKILL_KEYS:
+		_skill_slots[key] = _skill_slot(slots, key.to_upper(), "skill")
+	slots.add_child(_divider())
+	_skill_slots["1"] = _skill_slot(slots, "1", "potion_health")
+	_skill_slots["2"] = _skill_slot(slots, "2", "potion_mana")
+	slots.add_child(_divider())
+	_skill_slots["roll"] = _skill_slot(slots, "Espace", "roll")
+	# Globes collés aux deux bouts de la barre
+	_orbs["health"] = _orb(-1.0, Color(0.95, 0.18, 0.14), Color(0.32, 0.02, 0.03), "Vie")
+	_orbs["mana"] = _orb(1.0, Color(0.25, 0.45, 1.0), Color(0.03, 0.05, 0.3), "Mana")
 
 
-func _orb(root: Control, left: bool, top: Color, bottom: Color, title: String) -> Dictionary:
+func _divider() -> Control:
+	var line := ColorRect.new()
+	line.custom_minimum_size = Vector2(2, 40)
+	line.color = Color(GOLD_DARK, 0.8)
+	line.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	return line
+
+
+func _build_menu_buttons() -> void:
+	var row := HBoxContainer.new()
+	row.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	row.offset_left = -330
+	row.offset_right = -16
+	row.offset_top = -60
+	row.offset_bottom = -16
+	row.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	row.alignment = BoxContainer.ALIGNMENT_END
+	row.add_theme_constant_override("separation", 8)
+	row.add_child(_button("Sac (I)", func(): _toggle(_inventory_window), Vector2(96, 44)))
+	row.add_child(_button("Ateliers (C)", func(): _toggle(_craft_window), Vector2(110, 44)))
+	row.add_child(_button("Quêtes (J)", func(): _toggle(_quest_window), Vector2(96, 44)))
+	root.add_child(row)
+
+
+## Globe de vie (side = -1, à gauche) ou de mana (side = 1, à droite), posé au bout de la barre.
+func _orb(side: float, top: Color, bottom: Color, title: String) -> Dictionary:
 	var holder := Control.new()
-	holder.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT if left else Control.PRESET_BOTTOM_RIGHT)
-	var margin := 18.0
-	if left:
-		holder.offset_left = margin
-		holder.offset_right = margin + ORB_SIZE
-	else:
-		holder.offset_left = -margin - ORB_SIZE
-		holder.offset_right = -margin
-	holder.offset_top = -margin - ORB_SIZE
-	holder.offset_bottom = -margin
+	holder.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	var center_x := side * (BAR_HALF + ORB_SIZE * 0.5 - 26.0)
+	holder.offset_left = center_x - ORB_SIZE / 2.0
+	holder.offset_right = center_x + ORB_SIZE / 2.0
+	holder.offset_top = -ORB_SIZE - 10.0
+	holder.offset_bottom = -10.0
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(holder)
-	# Cadre doré
-	var frame := Panel.new()
-	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	frame.offset_left = -8
-	frame.offset_top = -8
-	frame.offset_right = 8
-	frame.offset_bottom = 8
-	var frame_style := StyleBoxFlat.new()
-	frame_style.bg_color = Color(0.1, 0.08, 0.06)
-	frame_style.set_corner_radius_all(int(ORB_SIZE))
-	frame_style.corner_detail = 24
-	frame_style.border_color = GOLD
-	frame_style.set_border_width_all(4)
-	frame_style.shadow_color = Color(0, 0, 0, 0.6)
-	frame_style.shadow_size = 10
-	frame.add_theme_stylebox_override("panel", frame_style)
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	holder.add_child(frame)
+	# Cadre doré épais, avec un anneau sombre
+	for ring in [[12.0, GOLD_DARK, 0], [8.0, Color(0.1, 0.08, 0.06), 3]]:
+		var frame := Panel.new()
+		frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		frame.offset_left = -ring[0]
+		frame.offset_top = -ring[0]
+		frame.offset_right = ring[0]
+		frame.offset_bottom = ring[0]
+		var style := StyleBoxFlat.new()
+		style.bg_color = ring[1]
+		style.set_corner_radius_all(int(ORB_SIZE))
+		style.corner_detail = 32
+		style.border_color = GOLD
+		style.set_border_width_all(ring[2])
+		if ring[2] == 0:
+			style.shadow_color = Color(0, 0, 0, 0.6)
+			style.shadow_size = 12
+		frame.add_theme_stylebox_override("panel", style)
+		frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		holder.add_child(frame)
 	var orb := ColorRect.new()
 	orb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var mat := ShaderMaterial.new()
@@ -677,33 +1236,43 @@ func _orb(root: Control, left: bool, top: Color, bottom: Color, title: String) -
 	orb.material = mat
 	orb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.add_child(orb)
-	var title_l := _label(title.to_upper(), 13, GOLD)
+	var title_l := _outlined(_label(title.to_upper(), 12, GOLD))
 	title_l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	title_l.offset_left = -60
 	title_l.offset_right = 60
-	title_l.offset_top = -26
+	title_l.offset_top = -24
 	title_l.offset_bottom = -6
 	title_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title_l.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	title_l.add_theme_constant_override("outline_size", 5)
 	holder.add_child(title_l)
-	var label := _label("", 18, Color.WHITE)
+	var label := _outlined(_label("", 17, Color.WHITE))
 	label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	label.offset_left = -80
 	label.offset_right = 80
 	label.offset_top = -6
 	label.offset_bottom = 20
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	label.add_theme_constant_override("outline_size", 6)
 	holder.add_child(label)
 	return {"mat": mat, "label": label}
 
 
-func _skill_slot(parent: Control, key_text: String, icon_tex: Texture2D, info: Dictionary) -> Dictionary:
+func _skill_slot(parent: Control, key_text: String, kind: String) -> Dictionary:
 	var slot := _make_slot(Vector2(SLOT_SIZE, SLOT_SIZE))
-	var icon: TextureRect = slot.get_node("Icon")
-	icon.texture = icon_tex
+	var icon: Control = slot.get_node("Icon")
+	var skill_icon: SkillIcon = null
+	if kind == "skill" or kind == "roll":
+		skill_icon = SkillIcon.new()
+		skill_icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		skill_icon.offset_left = 3
+		skill_icon.offset_top = 3
+		skill_icon.offset_right = -3
+		skill_icon.offset_bottom = -3
+		skill_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if kind == "roll":
+			skill_icon.setup("roll", Color(0.7, 0.85, 1.0))
+		slot.add_child(skill_icon)
+		slot.move_child(skill_icon, 1)
+	else:
+		(icon as TextureRect).texture = GameData.item_icon(kind)
 	var cool := ColorRect.new()
 	cool.color = Color(0, 0, 0, 0.65)
 	cool.anchor_right = 1.0
@@ -711,48 +1280,56 @@ func _skill_slot(parent: Control, key_text: String, icon_tex: Texture2D, info: D
 	cool.anchor_top = 1.0
 	cool.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	slot.add_child(cool)
-	var key_l := _label(key_text, 13, GOLD)
-	key_l.position = Vector2(5, 2)
-	key_l.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	key_l.add_theme_constant_override("outline_size", 4)
+	var key_l := _outlined(_label(key_text, 12, GOLD))
+	key_l.position = Vector2(4, 1)
 	slot.add_child(key_l)
-	var cd := _label("", 22, Color.WHITE)
+	var cd := _outlined(_label("", 22, Color.WHITE))
 	cd.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	cd.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	cd.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	cd.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	cd.add_theme_constant_override("outline_size", 5)
 	slot.add_child(cd)
 	var count: Label = slot.get_node("Count")
 	slot.move_child(count, slot.get_child_count() - 1)
-	if info.has("mana"):
-		count.text = "%d" % info["mana"]
+	if kind == "skill":
 		count.add_theme_color_override("font_color", Color(0.55, 0.7, 1.0))
-	var extra := "\nMana : %d · Recharge : %d s" % [info["mana"], info["cooldown"]] if info.has("mana") else ""
-	slot.tooltip_text = "%s\n%s%s" % [info["name"], info["desc"], extra]
 	slot.mouse_filter = Control.MOUSE_FILTER_STOP
-	slot.gui_input.connect(func(event: InputEvent):
-		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-			if key_text == "Espace":
-				player.roll(Vector3.ZERO)
-			elif key_text in ["1", "2"]:
-				player.use_item("potion_health" if key_text == "1" else "potion_mana")
-			else:
-				player.use_ability(key_text.to_lower()))
+	slot.mouse_entered.connect(_on_slot_hover.bind(kind, key_text))
+	slot.mouse_exited.connect(_hide_tooltip)
+	slot.gui_input.connect(_on_slot_input.bind(kind, key_text))
 	parent.add_child(slot)
-	return {"cool": cool, "label": cd, "count": count, "icon": icon}
+	return {"cool": cool, "label": cd, "count": count, "icon": skill_icon, "slot": slot}
 
 
-func _build_inventory(root: Control) -> void:
-	_inventory_window = _window(root, "Inventaire", Vector2(410, 58), false)
+func _on_slot_hover(kind: String, key_text: String) -> void:
+	if kind == "skill":
+		_show_tooltip(_skill_tooltip(player.skill_for_key(key_text.to_lower()), key_text))
+	elif kind == "roll":
+		_show_tooltip("[font_size=19][color=#%s]Roulade[/color][/font_size]  [color=#%s](Espace)[/color]\nRoule vers la souris. Tu es invulnérable pendant la roulade : parfait pour éviter un coup quand un monstre prend son élan (zone rouge)." % [GOLD.to_html(false), TEXT_DIM.to_html(false)])
+	else:
+		_show_tooltip(_item_tooltip(kind))
+
+
+func _on_slot_input(event: InputEvent, kind: String, key_text: String) -> void:
+	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
+		return
+	if kind == "roll":
+		player.roll(Vector3.ZERO)
+	elif kind == "skill":
+		player.use_ability(key_text.to_lower())
+	else:
+		player.use_item(kind)
+
+
+func _build_inventory() -> void:
+	_inventory_window = _window("Inventaire", Vector2(BAG_COLUMNS * (SLOT_SIZE + 6) + 36, 96), false)
 	var body: VBoxContainer = _inventory_window.get_node("Body")
 
 	# Équipement : 5 emplacements en silhouette, statistiques à gauche
 	var doll := Control.new()
-	doll.custom_minimum_size = Vector2(380, 178)
+	doll.custom_minimum_size = Vector2(440, 176)
 	body.add_child(doll)
-	var positions := {"head": Vector2(190, 0), "weapon": Vector2(120, 62), "armor": Vector2(190, 62),
-		"offhand": Vector2(260, 62), "feet": Vector2(190, 124)}
+	var positions := {"head": Vector2(250, 0), "weapon": Vector2(180, 60), "armor": Vector2(250, 60),
+		"offhand": Vector2(320, 60), "feet": Vector2(250, 120)}
 	for slot in positions:
 		var cell := _make_slot(Vector2(SLOT_SIZE, SLOT_SIZE))
 		cell.position = positions[slot]
@@ -761,48 +1338,59 @@ func _build_inventory(root: Control) -> void:
 		cell.gui_input.connect(func(event: InputEvent):
 			if event is InputEventMouseButton and event.pressed:
 				_on_equip_clicked(slot_name))
-		cell.mouse_entered.connect(func(): _show_details(cell.get_meta("item", "")))
+		_attach_item_tooltip(cell)
 		doll.add_child(cell)
 		_equip_slots[slot] = cell
 	_stats_label = RichTextLabel.new()
 	_stats_label.bbcode_enabled = true
 	_stats_label.position = Vector2(0, 0)
-	_stats_label.size = Vector2(110, 178)
-	_stats_label.add_theme_font_size_override("normal_font_size", 13)
+	_stats_label.size = Vector2(170, 176)
+	_stats_label.add_theme_font_size_override("normal_font_size", 14)
 	_stats_label.add_theme_color_override("default_color", TEXT)
 	_stats_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	doll.add_child(_stats_label)
 
 	body.add_child(_separator())
-	_bag_grid = GridContainer.new()
-	_bag_grid.columns = BAG_COLUMNS
-	_bag_grid.add_theme_constant_override("h_separation", 6)
-	_bag_grid.add_theme_constant_override("v_separation", 6)
+	_bag_grid = _grid(func(cell, button): _on_bag_clicked(cell, button))
+	var center := CenterContainer.new()
+	center.add_child(_bag_grid)
+	body.add_child(center)
+	body.add_child(_label("Clic : équiper, boire, ou déposer au coffre (clic droit : un seul).", 12, TEXT_DIM))
+
+
+func _grid(on_click: Callable) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = BAG_COLUMNS
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
 	for i in BAG_SLOTS:
 		var cell := _make_slot(Vector2(SLOT_SIZE, SLOT_SIZE))
 		cell.mouse_filter = Control.MOUSE_FILTER_STOP
 		cell.gui_input.connect(func(event: InputEvent):
 			if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
-				_on_bag_clicked(cell))
-		cell.mouse_entered.connect(func(): _show_details(cell.get_meta("item", "")))
-		_bag_grid.add_child(cell)
-	var center := CenterContainer.new()
-	center.add_child(_bag_grid)
-	body.add_child(center)
-	body.add_child(_separator())
-	_details = RichTextLabel.new()
-	_details.bbcode_enabled = true
-	_details.scroll_active = false
-	_details.custom_minimum_size = Vector2(380, 64)
-	_details.add_theme_font_size_override("normal_font_size", 14)
-	_details.add_theme_font_size_override("bold_font_size", 14)
-	_details.add_theme_color_override("default_color", TEXT)
-	body.add_child(_details)
+				on_click.call(cell, event.button_index))
+		_attach_item_tooltip(cell)
+		grid.add_child(cell)
+	return grid
 
 
-func _build_craft(root: Control) -> void:
-	_craft_window = _window(root, "Brann l'artisan", Vector2(700, 104), true)
+func _build_craft() -> void:
+	_craft_window = _window("Ateliers", Vector2(720, 96), true)
 	var body: VBoxContainer = _craft_window.get_node("Body")
+	_craft_title = (_craft_window.get_node("Body/Header/Title") as Label)
+	_craft_tabs = HBoxContainer.new()
+	_craft_tabs.add_theme_constant_override("separation", 6)
+	for kind in GameData.STATION_ORDER:
+		var station: Dictionary = GameData.STATIONS[kind]
+		var tab := _button(station["name"], func():
+			_station = kind
+			_select_quest_recipe()
+			_refresh_craft(), Vector2(0, 34))
+		tab.set_meta("station", kind)
+		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab.add_theme_font_size_override("font_size", 13)
+		_craft_tabs.add_child(tab)
+	body.add_child(_craft_tabs)
 	_craft_hint = _label("", 14, GOOD)
 	body.add_child(_craft_hint)
 	var columns := HBoxContainer.new()
@@ -810,7 +1398,7 @@ func _build_craft(root: Control) -> void:
 	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(columns)
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(270, 500)
+	scroll.custom_minimum_size = Vector2(290, 470)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_recipe_list = VBoxContainer.new()
 	_recipe_list.add_theme_constant_override("separation", 4)
@@ -825,16 +1413,38 @@ func _build_craft(root: Control) -> void:
 	columns.add_child(detail_panel)
 
 
+func _build_bank() -> void:
+	_bank_window = _window("Coffre de la banque · Aldric", Vector2(BAG_COLUMNS * (SLOT_SIZE + 6) + 36, 96), true)
+	var body: VBoxContainer = _bank_window.get_node("Body")
+	body.add_child(_label("Clique sur un objet de ton sac pour le ranger ici, et sur un objet du coffre pour le reprendre.\nClic droit : un seul objet. Le coffre garde tout, même quand tu meurs.", 13, TEXT_DIM))
+	_bank_grid = _grid(func(cell, button): _on_bank_clicked(cell, button))
+	var center := CenterContainer.new()
+	center.add_child(_bank_grid)
+	body.add_child(center)
+
+
+func _build_quest_log() -> void:
+	_quest_window = _window("Journal de quêtes", Vector2(460, 96), true)
+	var body: VBoxContainer = _quest_window.get_node("Body")
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(420, 480)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_quest_log = VBoxContainer.new()
+	_quest_log.add_theme_constant_override("separation", 5)
+	scroll.add_child(_quest_log)
+	body.add_child(scroll)
+
+
 ## Fenêtre ancrée en haut à gauche ou à droite. size.x : largeur, size.y : marge du haut.
-func _window(root: Control, title: String, size: Vector2, left: bool) -> PanelContainer:
+func _window(title: String, size: Vector2, left: bool) -> PanelContainer:
 	var window := PanelContainer.new()
 	window.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT if left else Control.PRESET_TOP_RIGHT)
 	if left:
 		window.offset_left = 24
 		window.offset_right = 24 + size.x
 	else:
-		window.offset_left = -24 - size.x
-		window.offset_right = -24
+		window.offset_left = -290 - size.x
+		window.offset_right = -290
 		window.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	window.offset_top = size.y
 	window.offset_bottom = size.y
@@ -844,10 +1454,14 @@ func _window(root: Control, title: String, size: Vector2, left: bool) -> PanelCo
 	body.name = "Body"
 	body.add_theme_constant_override("separation", 8)
 	var header := HBoxContainer.new()
+	header.name = "Header"
 	var title_l := _label(title, 22, GOLD)
+	title_l.name = "Title"
 	title_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title_l)
-	header.add_child(_button("✕", func(): window.visible = false, Vector2(34, 30)))
+	header.add_child(_button("✕", func():
+		window.visible = false
+		_hide_tooltip(), Vector2(34, 30)))
 	body.add_child(header)
 	body.add_child(_separator())
 	window.add_child(body)
@@ -855,7 +1469,7 @@ func _window(root: Control, title: String, size: Vector2, left: bool) -> PanelCo
 	return window
 
 
-## Case d'objet : fond sombre, icône, quantité en bas à droite.
+## Case d'objet : fond sombre, icône, quantité en bas à droite, badge du tier.
 func _make_slot(size: Vector2) -> Panel:
 	var slot := Panel.new()
 	slot.custom_minimum_size = size
@@ -879,7 +1493,15 @@ func _make_slot(size: Vector2) -> Panel:
 	placeholder.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	placeholder.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	slot.add_child(placeholder)
-	var count := _label("", 14, Color.WHITE)
+	var tier := _outlined(_label("", 10, Color.WHITE))
+	tier.name = "Tier"
+	tier.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	tier.offset_left = -24
+	tier.offset_right = -3
+	tier.offset_top = 1
+	tier.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	slot.add_child(tier)
+	var count := _outlined(_label("", 14, Color.WHITE))
 	count.name = "Count"
 	count.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
 	count.offset_left = -40
@@ -887,8 +1509,6 @@ func _make_slot(size: Vector2) -> Panel:
 	count.offset_right = -4
 	count.offset_bottom = -2
 	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	count.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	count.add_theme_constant_override("outline_size", 5)
 	slot.add_child(count)
 	return slot
 
@@ -898,11 +1518,15 @@ func _fill_slot(slot: Control, id: String, count: int, placeholder := "") -> voi
 	(slot.get_node("Icon") as TextureRect).texture = GameData.item_icon(id) if id != "" else null
 	(slot.get_node("Count") as Label).text = str(count) if count > 1 else ""
 	(slot.get_node("Placeholder") as Label).text = placeholder if id == "" else ""
+	var tier_label := slot.get_node("Tier") as Label
 	var border := Color(0.3, 0.25, 0.18)
+	tier_label.text = ""
 	if id != "":
-		border = GameData.TIER_COLORS.get(GameData.ITEMS.get(id, {}).get("tier", 1), border).darkened(0.3)
+		var tier := GameData.item_tier(id)
+		border = GameData.TIER_COLORS.get(tier, border).darkened(0.3)
+		tier_label.text = "T%d" % tier
+		tier_label.add_theme_color_override("font_color", GameData.TIER_COLORS.get(tier, Color.WHITE))
 	slot.add_theme_stylebox_override("panel", _slot_style(border))
-	slot.tooltip_text = "" if id == "" else GameData.item_name(id)
 
 
 func _slot_style(border: Color) -> StyleBoxFlat:
@@ -940,10 +1564,10 @@ func _label(text: String, size: int, color: Color) -> Label:
 	return label
 
 
-func _spacer(width: float) -> Control:
-	var gap := Control.new()
-	gap.custom_minimum_size.x = width
-	return gap
+func _outlined(label: Label) -> Label:
+	label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	label.add_theme_constant_override("outline_size", 5)
+	return label
 
 
 func _separator() -> HSeparator:

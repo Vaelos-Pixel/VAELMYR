@@ -641,6 +641,267 @@ def make_plaza(mat, seed=5):
                 paint(bm, faces_of(verts), "snow")
     return vlib.new_object("Plaza", bm, mat)
 
+# --- Ressources des zones ------------------------------------------------------
+
+def make_fiber(mat, seed=13):
+    """Touffe de coton / lin : tiges fines, capsules blanches, neige au pied."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    for k in range(9):
+        a = rng.uniform(0, math.tau)
+        r = rng.uniform(0.0, 0.35)
+        base = Vector((math.cos(a) * r, math.sin(a) * r, 0))
+        h = rng.uniform(0.7, 1.15)
+        tip = base + Vector((rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), h))
+        vlib.limb(bm, base, tip, 0.025, 0.015, 4, "forest_dark" if k % 2 else "forest")
+        for j in range(2):
+            leaf_c = base.lerp(tip, 0.35 + j * 0.25)
+            box(bm, (0.2, 0.04, 0.03), (leaf_c.x, leaf_c.y, leaf_c.z), "forest", rot=(0, 0.5, a + j * 2))
+        ico_c(bm, rng.uniform(0.07, 0.1), (tip.x, tip.y, tip.z), "cloth_white", 1)
+    verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)["verts"]
+    for v in verts:
+        v.co = Vector((v.co.x * 0.6, v.co.y * 0.55, max(v.co.z * 0.12, -0.02)))
+    paint(bm, faces_of(verts), "snow")
+    return vlib.new_object("Fiber", bm, mat)
+
+
+def make_fishing_hole(mat, seed=17):
+    """Trou dans la glace : eau sombre, bord de glace fendu, petit poisson qui saute."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    ring(bm, 0.75, 1.25, 0.12, 12, 0.0, "snow_shade", "snow")
+    cyl(bm, 0.8, 0.8, 0.05, 12, (0, 0, 0.02), "water", rot=(0, 0, 0.13))
+    for k in range(6):
+        a = k / 6 * math.tau + rng.uniform(-0.2, 0.2)
+        box(bm, (0.5, 0.18, 0.1), (math.cos(a) * 1.35, math.sin(a) * 1.35, 0.05), "crystal", rot=(0, 0, a + 0.3))
+    # piquet et petite ligne de pêche abandonnée
+    box(bm, (0.06, 0.06, 0.8), (1.1, 0.6, 0.4), "plank_dark", rot=(0.25, 0, 0))
+    box(bm, (0.03, 0.03, 0.9), (0.8, 0.3, 0.55), "rope", rot=(0.0, 0.7, 0.5))
+    return vlib.new_object("FishingHole", bm, mat)
+
+
+def make_crystal(mat, seed=21):
+    """Amas de cristaux de givre (décor du nord)."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    for k in range(6):
+        a = rng.uniform(0, math.tau)
+        r = rng.uniform(0.0, 0.5)
+        h = rng.uniform(0.8, 2.2)
+        tilt = (rng.uniform(-0.35, 0.35), rng.uniform(-0.35, 0.35), 0)
+        cyl(bm, rng.uniform(0.15, 0.3), 0.0, h, 5, (math.cos(a) * r, math.sin(a) * r, -0.1), "crystal", rot=tilt)
+    verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)["verts"]
+    for v in verts:
+        v.co = Vector((v.co.x * 0.9, v.co.y * 0.9, max(v.co.z * 0.2, -0.02)))
+    paint(bm, faces_of(verts), "snow")
+    return vlib.new_object("Crystal", bm, mat)
+
+
+def make_signpost(mat):
+    """Poteau indicateur aux entrées des zones."""
+    bm = bmesh.new()
+    cyl(bm, 0.09, 0.08, 2.6, 6, (0, 0, 0), "plank_dark")
+    box(bm, (1.5, 0.08, 0.42), (0.45, 0, 2.05), "plank", rot=(0, 0, 0))
+    v, _ = cyl(bm, 0.3, 0.0, 0.42, 3, (1.2, 0, 2.05), "plank", rot=(0, math.pi / 2, 0))
+    box(bm, (1.55, 0.1, 0.06), (0.45, 0, 2.28), "snow")
+    cyl(bm, 0.12, 0.0, 0.16, 6, (0, 0, 2.6), "snow")
+    box(bm, (1.2, 0.08, 0.32), (-0.3, 0, 1.45), "plank_dark", rot=(0, 0, 0))
+    verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)["verts"]
+    for vv in verts:
+        vv.co = Vector((vv.co.x * 0.5, vv.co.y * 0.5, max(vv.co.z * 0.15, -0.02)))
+    paint(bm, faces_of(verts), "snow")
+    return vlib.new_object("Signpost", bm, mat)
+
+
+# --- Ateliers d'artisans (façade vers +Y) ------------------------------------
+
+def _hammer_shape(bm, loc, rot):
+    x, y, z = loc
+    box(bm, (0.05, 0.05, 0.5), (x, y, z), "plank", rot=rot)
+    box(bm, (0.2, 0.08, 0.08), (x, y, z + 0.24), "metal_dark", rot=rot)
+
+
+def _tool_shapes(bm, y, z):
+    """Hache, pioche, faucille et canne accrochées au mur du fond."""
+    box(bm, (0.05, 0.05, 0.75), (-1.2, y, z), "plank")
+    box(bm, (0.22, 0.04, 0.18), (-1.1, y + 0.02, z + 0.28), "steel")
+    box(bm, (0.05, 0.05, 0.75), (-0.5, y, z), "plank")
+    box(bm, (0.55, 0.04, 0.07), (-0.5, y + 0.02, z + 0.33), "steel", rot=(0, 0.2, 0))
+    box(bm, (0.05, 0.05, 0.45), (0.2, y, z - 0.12), "plank")
+    for k in range(5):
+        a = k / 5 * math.pi
+        box(bm, (0.1, 0.04, 0.04), (0.2 + math.cos(a) * 0.2, y + 0.02, z + 0.2 + math.sin(a) * 0.2), "steel", rot=(0, -a, 0))
+    box(bm, (0.04, 0.04, 1.3), (0.95, y, z + 0.1), "plank_dark", rot=(0, 0.15, 0))
+    cyl(bm, 0.07, 0.07, 0.05, 8, (0.88, y + 0.04, z - 0.2), "metal_dark", rot=(math.pi / 2, 0, 0))
+
+
+def make_workshop(mat, kind, seed=1):
+    """Atelier ouvert : estrade, mur du fond à colombages, toit en appentis enneigé,
+    enseigne pendue et accessoires du métier (scierie, taille, tissage, outils, pêche, forge)."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    w, d = 5.2, 4.0
+    roof_col = {"forge": "roof_red", "sawmill": "roof_red", "mason": "slate", "weaver": "roof_blue",
+                "toolmaker": "slate", "fisher": "roof_blue"}[kind]
+    sign_col = {"forge": "cloth", "sawmill": "forest", "mason": "stone_light", "weaver": "purple",
+                "toolmaker": "metal", "fisher": "cloth_blue"}[kind]
+    box(bm, (w + 0.3, d + 0.3, 0.25), (0, 0, 0.125), "stone_dark")
+    for i in range(7):  # plancher en planches
+        box(bm, (w / 7 - 0.03, d, 0.05), (-w / 2 + (i + 0.5) * w / 7, 0, 0.27), "plank" if i % 2 else "plank_dark")
+    # Mur du fond et murets latéraux
+    box(bm, (w, 0.3, 3.4), (0, -d / 2 + 0.15, 0.25 + 1.7), "plaster")
+    for x in (-w / 2, 0, w / 2):
+        box(bm, (0.2, 0.34, 3.4), (x, -d / 2 + 0.15, 0.25 + 1.7), "timber")
+    box(bm, (w + 0.1, 0.34, 0.16), (0, -d / 2 + 0.15, 1.6), "timber")
+    for sx in (-1, 1):
+        box(bm, (0.25, d, 1.1), (sx * (w / 2 - 0.12), 0, 0.25 + 0.55), "plaster_shade")
+        box(bm, (0.3, d + 0.05, 0.14), (sx * (w / 2 - 0.12), 0, 1.38), "timber")
+        box(bm, (0.24, 0.24, 3.0), (sx * (w / 2 - 0.12), d / 2 - 0.12, 0.25 + 1.5), "timber")
+    box(bm, (w + 0.2, 0.26, 0.24), (0, d / 2 - 0.12, 3.3), "timber")
+    # Toit en appentis
+    # Toit en appentis sur la moitié arrière : on voit l'artisan travailler depuis la caméra
+    rd = d * 0.62
+    roof_rot = -math.atan2(0.9, rd)
+    ry = -d / 2 + rd / 2 - 0.1
+    box(bm, (w + 0.8, rd + 0.6, 0.14), (0, ry, 4.05), roof_col, rot=(roof_rot, 0, 0))
+    box(bm, (w + 0.85, rd + 0.5, 0.12), (0, ry - 0.02, 4.17), "snow", rot=(roof_rot, 0, 0))
+    for sx in (-1, 1):  # poutres qui portent le toit jusqu'aux poteaux avant
+        box(bm, (0.16, d, 0.16), (sx * (w / 2 - 0.12), 0, 3.4), "timber")
+    for k in range(9):  # glaçons au bord du toit
+        x = -w / 2 + 0.2 + k * (w - 0.4) / 8
+        cyl(bm, 0.05, 0.0, rng.uniform(0.15, 0.35), 4, (x, ry + rd / 2 + 0.25, 3.55), "crystal", rot=(math.pi, 0, 0))
+    # Enseigne pendue à une potence, à droite
+    box(bm, (0.08, 1.0, 0.08), (w / 2 - 0.12, d / 2 + 0.45, 3.0), "metal_dark")
+    box(bm, (0.05, 0.05, 0.25), (w / 2 - 0.12, d / 2 + 0.85, 2.85), "rope")
+    box(bm, (0.08, 0.9, 0.62), (w / 2 - 0.12, d / 2 + 0.85, 2.42), "plank_dark")
+    box(bm, (0.1, 0.7, 0.44), (w / 2 - 0.12, d / 2 + 0.85, 2.42), sign_col)
+    # Lanterne à gauche
+    box(bm, (0.06, 0.5, 0.06), (-w / 2 + 0.12, d / 2 + 0.2, 2.9), "metal_dark")
+    box(bm, (0.2, 0.2, 0.28), (-w / 2 + 0.12, d / 2 + 0.4, 2.66), "lamp_glow")
+
+    bz = 0.3  # niveau du plancher
+    if kind == "forge":
+        # Foyer en pierre avec braises, hotte et cheminée, enclume, seau
+        box(bm, (1.6, 1.2, 1.0), (-1.4, -1.2, bz + 0.5), "stone_dark")
+        box(bm, (1.2, 0.9, 0.12), (-1.4, -1.15, bz + 1.02), "lamp_glow")
+        for k in range(6):
+            ico_c(bm, 0.09, (-1.8 + k * 0.16, -1.1 + rng.uniform(-0.2, 0.2), bz + 1.1), "bauble_red")
+        cyl(bm, 0.9, 0.4, 1.0, 4, (-1.4, -1.25, bz + 1.6), "stone", rot=(0, 0, math.pi / 4))
+        box(bm, (0.7, 0.7, 3.2), (-1.4, -1.5, bz + 3.0), "stone")
+        box(bm, (0.85, 0.85, 0.2), (-1.4, -1.5, bz + 4.6), "stone_dark")
+        box(bm, (0.45, 0.3, 0.5), (0.5, 0.3, bz + 0.25), "plank_dark")
+        box(bm, (0.75, 0.3, 0.2), (0.5, 0.3, bz + 0.6), "metal_dark")
+        cyl(bm, 0.15, 0.0, 0.3, 4, (0.95, 0.3, bz + 0.6), "metal_dark", rot=(0, math.pi / 2, 0))
+        _hammer_shape(bm, (0.4, 0.35, bz + 0.85), (0, 1.2, 0.3))
+        cyl(bm, 0.22, 0.2, 0.4, 8, (1.4, -0.3, bz), "plank")
+        cyl(bm, 0.19, 0.19, 0.02, 8, (1.4, -0.3, bz + 0.38), "water")
+        for k in range(3):  # épées exposées au mur
+            box(bm, (0.08, 0.05, 1.1), (1.0 + k * 0.45, -d / 2 + 0.34, bz + 1.6), "steel")
+            box(bm, (0.3, 0.06, 0.06), (1.0 + k * 0.45, -d / 2 + 0.35, bz + 1.15), "gold_dark")
+    elif kind == "sawmill":
+        # Chevalet avec une bûche, grande scie, piles de planches et de bûches
+        for x in (-0.9, 0.9):
+            box(bm, (0.08, 0.7, 0.9), (x, 0.1, bz + 0.45), "plank_dark", rot=(0.3, 0, 0))
+            box(bm, (0.08, 0.7, 0.9), (x, 0.1, bz + 0.45), "plank_dark", rot=(-0.3, 0, 0))
+        cyl(bm, 0.28, 0.28, 2.6, 8, (-1.3, 0.1, bz + 0.95), "bark", rot=(0, math.pi / 2, 0))
+        cyl(bm, 0.24, 0.24, 0.02, 8, (1.31, 0.1, bz + 0.95), "wood_light", rot=(0, math.pi / 2, 0))
+        box(bm, (0.04, 0.9, 0.3), (0.2, 0.1, bz + 1.35), "steel")
+        box(bm, (0.08, 0.1, 0.5), (0.2, 0.6, bz + 1.45), "plank_dark")
+        for row in range(4):
+            box(bm, (2.0, 0.5, 0.1), (-0.8, -1.4, bz + 0.06 + row * 0.11), "plank" if row % 2 else "wood_light",
+                rot=(0, 0, rng.uniform(-0.04, 0.04)))
+        for row in range(3):
+            for i in range(3 - row):
+                cyl(bm, 0.16, 0.16, 1.1, 6, (1.3 + i * 0.32 + row * 0.16, -1.2, bz + 0.16 + row * 0.28),
+                    "bark_dark" if (i + row) % 2 else "bark", rot=(-math.pi / 2, 0, 0))
+        cyl(bm, 0.45, 0.45, 0.06, 12, (-1.6, -d / 2 + 0.36, bz + 2.2), "steel", rot=(math.pi / 2, 0, 0))
+        cyl(bm, 0.12, 0.12, 0.08, 8, (-1.6, -d / 2 + 0.38, bz + 2.2), "metal_dark", rot=(math.pi / 2, 0, 0))
+    elif kind == "mason":
+        # Blocs taillés, statue à moitié sculptée, établi avec ciseaux
+        for i, (x, y) in enumerate(((-1.5, -1.2), (-0.9, -1.3), (-1.2, -0.7), (1.6, -1.3))):
+            box(bm, (0.55, 0.55, 0.45), (x, y, bz + 0.23), "stone_light" if i % 2 else "stone", rot=(0, 0, rng.uniform(-0.2, 0.2)))
+        box(bm, (0.5, 0.5, 0.4), (-1.2, -1.2, bz + 0.65), "stone_light", rot=(0, 0, 0.3))
+        box(bm, (0.7, 0.7, 0.3), (0.8, -0.8, bz + 0.15), "stone_dark")
+        cyl(bm, 0.28, 0.24, 1.1, 6, (0.8, -0.8, bz + 0.3), "stone_light")
+        ico_c(bm, 0.24, (0.8, -0.8, bz + 1.55), "stone_light")
+        box(bm, (0.9, 0.12, 0.15), (0.8, -0.8, bz + 1.2), "stone_light")
+        box(bm, (1.4, 0.6, 0.08), (0.4, 0.6, bz + 0.85), "plank")
+        for x in (-0.2, 1.0):
+            box(bm, (0.1, 0.5, 0.8), (x, 0.6, bz + 0.42), "plank_dark")
+        for k in range(3):
+            box(bm, (0.04, 0.04, 0.28), (0.1 + k * 0.2, 0.6, bz + 0.95), "steel", rot=(math.pi / 2, 0, 0.3 * k))
+        ico_c(bm, 0.15, (-0.4, 0.9, bz + 0.12), "rock")
+    elif kind == "weaver":
+        # Métier à tisser, peaux tendues sur un cadre, rouleaux de tissu
+        for x in (-1.6, -0.4):
+            box(bm, (0.1, 0.1, 1.6), (x, -0.9, bz + 0.8), "plank_dark")
+        box(bm, (1.3, 0.1, 0.1), (-1.0, -0.9, bz + 1.6), "plank_dark")
+        box(bm, (1.1, 0.04, 1.0), (-1.0, -0.88, bz + 0.95), "cloth_blue")
+        for k in range(6):
+            box(bm, (0.015, 0.05, 1.1), (-1.5 + k * 0.2, -0.86, bz + 0.95), "cloth_white")
+        for x in (0.6, 1.8):
+            box(bm, (0.08, 0.08, 1.8), (x, -1.5, bz + 0.9), "plank_dark")
+        box(bm, (1.4, 0.08, 0.08), (1.2, -1.5, bz + 1.75), "plank_dark")
+        box(bm, (1.0, 0.04, 1.2), (1.2, -1.48, bz + 1.0), "fur")
+        box(bm, (0.7, 0.05, 0.7), (1.2, -1.45, bz + 1.0), "fur_dark")
+        for k, col in enumerate(("cloth", "cloth_yellow", "cloth_green", "purple")):
+            cyl(bm, 0.14, 0.14, 0.9, 8, (0.2 + k * 0.32, 0.8, bz + 0.14), col, rot=(0, math.pi / 2, 0))
+        cyl(bm, 0.25, 0.25, 0.4, 8, (-1.6, 0.8, bz), "plank")
+        ico_c(bm, 0.18, (-1.6, 0.8, bz + 0.5), "cloth_white")
+    elif kind == "toolmaker":
+        # Établi, outils accrochés au mur, meule à aiguiser
+        box(bm, (2.2, 0.8, 0.1), (-0.5, -1.2, bz + 0.88), "plank")
+        for x in (-1.5, 0.5):
+            box(bm, (0.1, 0.7, 0.85), (x, -1.2, bz + 0.43), "plank_dark")
+        _tool_shapes(bm, -d / 2 + 0.36, bz + 1.9)
+        _hammer_shape(bm, (-0.8, -1.1, bz + 0.98), (math.pi / 2, 0, 0.6))
+        box(bm, (0.3, 0.2, 0.08), (0.0, -1.2, bz + 0.97), "metal_dark")
+        cyl(bm, 0.4, 0.4, 0.14, 12, (1.5, 0.2, bz + 0.85), "stone", rot=(0, math.pi / 2, 0))
+        for y in (0.05, 0.35):
+            box(bm, (0.08, 0.08, 0.85), (1.5, y, bz + 0.42), "plank_dark")
+        box(bm, (0.04, 0.5, 0.04), (1.3, 0.2, bz + 0.85), "metal_dark")
+        box(bm, (0.5, 0.5, 0.5), (1.6, -1.3, bz + 0.25), "plank", rot=(0, 0, 0.2))
+    elif kind == "fisher":
+        # Filets au mur, tonneaux de poissons, séchoir, cannes appuyées, barque retournée
+        for k in range(5):
+            box(bm, (0.02, 0.05, 1.2), (-1.8 + k * 0.3, -d / 2 + 0.34, bz + 1.9), "rope")
+            box(bm, (1.3, 0.05, 0.02), (-1.2, -d / 2 + 0.34, bz + 1.4 + k * 0.25), "rope")
+        for x in (-1.6, -0.9):
+            cyl(bm, 0.3, 0.3, 0.75, 8, (x, -0.9, bz), "plank")
+            for k in range(3):
+                box(bm, (0.3, 0.1, 0.08), (x + rng.uniform(-0.1, 0.1), -0.9 + rng.uniform(-0.1, 0.1), bz + 0.8),
+                    "bauble_silver", rot=(0, 0, rng.uniform(0, 3)))
+        box(bm, (1.8, 0.06, 0.06), (1.0, 0.0, bz + 1.7), "plank_dark")
+        for x in (0.15, 1.85):
+            box(bm, (0.08, 0.08, 1.7), (x, 0.0, bz + 0.85), "plank_dark")
+        for k in range(4):
+            box(bm, (0.12, 0.05, 0.4), (0.4 + k * 0.4, 0.0, bz + 1.42), "bauble_silver")
+            box(bm, (0.16, 0.05, 0.1), (0.4 + k * 0.4, 0.0, bz + 1.2), "steel_dark")
+        for k in range(3):
+            box(bm, (0.04, 0.04, 2.2), (2.2 - k * 0.12, -1.6, bz + 1.1), "plank_dark", rot=(0.25, -0.2 + k * 0.1, 0))
+        v, _ = cyl(bm, 0.6, 0.6, 2.2, 8, (1.0, -1.35, bz + 0.05), "plank_dark", rot=(0, math.pi / 2, 0))
+    obj = vlib.new_object("Workshop_" + kind, bm, mat)
+    obj["footprint"] = (w + 0.6, d + 0.4)
+    return obj
+
+
+def make_garland(mat, a, b, sag=0.6, n=14, colors=("light_warm", "bauble_red", "light_warm", "gift_green", "light_warm", "bauble_blue")):
+    """Guirlande lumineuse tendue entre deux points (positions monde)."""
+    bm = bmesh.new()
+    a, b = Vector(a), Vector(b)
+    prev = None
+    for k in range(n + 1):
+        t = k / n
+        p = a.lerp(b, t)
+        p.z -= sag * 4 * t * (1 - t)
+        if prev is not None:
+            vlib.limb(bm, prev, p, 0.012, 0.012, 3, "metal_dark")
+        if 0 < k < n:
+            ico_c(bm, 0.075, (p.x, p.y, p.z - 0.07), colors[k % len(colors)], 1)
+        prev = p
+    return vlib.new_object("Garland", bm, mat)
+
+
 def collider(name, size, loc, rot_z=0.0, coll=None):
     """Boîte invisible : le suffixe -colonly crée un StaticBody3D à l'import Godot."""
     bm = bmesh.new()
@@ -700,6 +961,8 @@ def build_hub(mat, tree):
     plaza = proto(make_plaza(mat))
     xmas, snowman, gate = proto(make_xmas_tree(mat)), proto(make_snowman(mat)), proto(make_gate(mat))
     drift = proto(make_drift(mat))
+    workshops = {kind: proto(make_workshop(mat, kind, i + 1)) for i, kind in
+                 enumerate(("forge", "sawmill", "mason", "weaver", "toolmaker", "fisher"))}
     tree_proto = tree
 
     objs = [place(plaza, "Plaza", (0, 0), 0, coll), place(fountain, "Fountain", (0, 0), 0, coll)]
@@ -712,8 +975,41 @@ def build_hub(mat, tree):
     for x in (-5.8, 5.8):
         objs.append(place(banners[0], f"BankBanner{x:+.0f}", (x, by - 4.4), math.pi, coll))
 
-    # Maisons autour de la place, en laissant libres les routes (est, ouest, sud)
-    house_spots = [(28, 0), (55, 1), (125, 2), (152, 0), (208, 1), (240, 2), (300, 0), (332, 1)]
+    # Points d'apparition des habitants (vides) : +Y local tourné vers la place.
+    def spot(name, x, y, rz):
+        e = bpy.data.objects.new("Spot_" + name, None)
+        e.location = (x, y, 0)
+        e.rotation_euler.z = rz
+        coll.objects.link(e)
+        objs.append(e)
+
+    # Ateliers des artisans tout autour de la place, chacun avec son artisan devant
+    workshop_spots = [(125, "toolmaker", "Olaf"), (152, "forge", "Brann"), (208, "sawmill", "Sven"),
+                      (240, "mason", "Mara"), (300, "weaver", "Ysolde"), (332, "fisher", "Nils")]
+    for ang, kind, npc in workshop_spots:
+        a = math.radians(ang)
+        r = 16.2
+        x, y = math.cos(a) * r, math.sin(a) * r
+        rz = facing_center(x, y)
+        ws = workshops[kind]
+        objs.append(place(ws, f"Workshop_{kind}", (x, y), rz, coll))
+        fw, fd = ws["footprint"]
+        objs.append(collider(f"Workshop_{kind}Col", (fw, fd, 4.0), (x, y, 2.0), rz, coll))
+        sx, sy = math.cos(a) * 13.0, math.sin(a) * 13.0
+        spot(npc, sx, sy, rz)
+        st = bpy.data.objects.new("Station_" + kind, None)
+        st.location = (math.cos(a) * 14.2, math.sin(a) * 14.2, 0)
+        coll.objects.link(st)
+        objs.append(st)
+    ox, oy = math.cos(math.radians(50)) * 9.0, math.sin(math.radians(50)) * 9.0
+    spot("Oswin", ox, oy, facing_center(ox, oy))  # derrière son étal
+    spot("Aldric", 0.0, 10.4, facing_center(0.0, 10.4))  # au pied des marches de la banque
+    spot("Hilda", 17.8, -2.6, facing_center(17.8, -2.6))
+    spot("Bertil", -17.8, 2.6, facing_center(-17.8, 2.6))
+    spot("Edwin", 2.6, -17.8, facing_center(2.6, -17.8))
+
+    # Maisons au nord-est, derrière le marché
+    house_spots = [(28, 0), (58, 1)]
     for i, (ang, kind) in enumerate(house_spots):
         a = math.radians(ang)
         r = 17.0 if kind != 2 else 17.5
@@ -735,14 +1031,16 @@ def build_hub(mat, tree):
         objs.append(place(stall, f"Stall{i}", (x, y), rz, coll))
         objs.append(collider(f"Stall{i}Col", (2.6, 1.2, 2.0), (x, y, 1.0), rz, coll))
 
-    # Coin artisanat à l'ouest (l'établi lui-même est placé par Godot)
-    objs.append(place(woodpile, "Woodpile", (-8.6, -3.8), math.radians(-70), coll))
-    objs.append(place(barrels, "BarrelsCraft", (-8.8, 2.4), math.radians(80), coll))
+    # Bois de chauffage près de la scierie, tonneaux près de la pêche
+    objs.append(place(woodpile, "Woodpile", (math.cos(math.radians(195)) * 18.2, math.sin(math.radians(195)) * 18.2),
+                      math.radians(195 + 90), coll))
+    objs.append(place(barrels, "BarrelsFisher", (math.cos(math.radians(343)) * 17.6, math.sin(math.radians(343)) * 17.6),
+                      math.radians(343 + 90), coll))
 
     # Noël : grand sapin, bonshommes de neige, arches d'entrée
     objs.append(place(xmas, "ChristmasTree", (-5.5, 6.5), 0.4, coll))
     objs.append(collider("ChristmasTreeCol", (3.2, 3.2, 4.0), (-5.5, 6.5, 2.0), 0.4, coll))
-    for k, (x, y, rz) in enumerate(((4.6, -4.4, 2.6), (-12.8, -1.5, -1.3), (13.0, 2.8, 1.9))):
+    for k, (x, y, rz) in enumerate(((4.6, -4.4, 2.6), (-12.8, -1.5, -1.3), (7.0, 12.6, 2.4))):
         objs.append(place(snowman, f"Snowman{k}", (x, y), rz, coll))
     for k, ang in enumerate((0, 180, 270)):
         a = math.radians(ang)
@@ -773,9 +1071,9 @@ def build_hub(mat, tree):
     for ang in (45, 135, 225, 315):
         a = math.radians(ang)
         objs.append(collider(f"TowerCol{ang}", (2.7, 2.7, 4.0), (math.cos(a) * WALL_RADIUS, math.sin(a) * WALL_RADIUS, 2.0), 0, coll))
-    # Congères contre les maisons et sous les bancs
+    # Congères contre les maisons et les ateliers
     rng = random.Random(77)
-    for i, (ang, kind) in enumerate(house_spots):
+    for i, (ang, kind) in enumerate(house_spots + [(w[0], 0) for w in workshop_spots]):
         a = math.radians(ang + rng.choice((-1, 1)) * rng.uniform(9, 13))
         r = 15.2
         objs.append(place(drift, f"HouseDrift{i}", (math.cos(a) * r, math.sin(a) * r), a + math.pi / 2, coll))
@@ -788,9 +1086,9 @@ def build_hub(mat, tree):
         a = math.radians(ang)
         x, y = math.cos(a) * 3.6, math.sin(a) * 3.6
         objs.append(place(bench, f"Bench{k}", (x, y), facing_center(x, y) + math.pi, coll))
-    for k, ang in enumerate((160, 200, 250, 290, 340)):
+    for k, ang in enumerate((168, 192, 258, 282, 348, 12)):
         a = math.radians(ang)
-        x, y = math.cos(a) * 12.6, math.sin(a) * 12.6
+        x, y = math.cos(a) * 14.6, math.sin(a) * 14.6
         objs.append(place(planter, f"Planter{k}", (x, y), 0, coll))
         t = place(tree_proto, f"PlanterTree{k}", (x, y), k * 1.3, coll, scale=0.55)
         t.location.z = 0.35
@@ -801,16 +1099,25 @@ def build_hub(mat, tree):
         for s in (-1, 1):
             p = d * 11.8 + n * 2.3 * s
             objs.append(place(banners[1], f"RoadBanner{k}{s:+d}", (p.x, p.y), facing_center(p.x, p.y), coll))
+    # Guirlandes lumineuses d'un lampadaire à l'autre, et vers le sapin
+    for k in range(8):
+        a0, a1 = math.radians(22.5 + k * 45), math.radians(22.5 + (k + 1) * 45)
+        p0 = (math.cos(a0) * 10.4 + math.cos(a0) * 0.42 * 0, math.sin(a0) * 10.4, 2.75)
+        p1 = (math.cos(a1) * 10.4, math.sin(a1) * 10.4, 2.75)
+        g = make_garland(mat, p0, p1, sag=0.7, n=16)
+        bpy.context.scene.collection.objects.unlink(g)
+        coll.objects.link(g)
+        objs.append(g)
     return objs
 
 
 def bake_hub():
     """Cuit tous les éléments de la ville (sauf la place pavée) dans un atlas commun."""
     protos = [o for o in bpy.data.collections["Protos"].objects if o.name not in ("Plaza", "Tree")]
-    hub_objs = [o for o in bpy.data.collections["Hub"].objects if o.name != "Palisade"]
+    garlands = [o for o in bpy.data.collections["Hub"].objects if o.name.startswith("Garland")]
     for o in bpy.data.collections["Hub"].objects:
         o.hide_render = True
-    for o in ("Tree", "Rock", "Workbench", "Bush"):
+    for o in ("Tree", "Rock", "Workbench", "Bush", "Fiber", "FishingHole", "Crystal", "Signpost"):
         if o in bpy.data.objects:
             bpy.data.objects[o].hide_render = True
     for i, o in enumerate(protos):  # écartés pour que l'occlusion ne se mélange pas
@@ -834,6 +1141,9 @@ def bake_hub():
         plaza_instance.hide_render = False
     plaza.hide_render = True
     vlib.painted_bake([bpy.data.objects["Palisade"]], "palisade_paint", size=2048, height=4.0, ao_dist=1.0, samples=16)
+    for g in garlands:
+        g.hide_render = False
+    vlib.painted_bake(garlands, "garland_paint", size=512, height=3.0, ao_dist=0.1, samples=8)
     for o in bpy.data.collections["Protos"].objects:
         o.hide_render = False
     for o in ("Tree", "Rock", "Workbench", "Bush"):
@@ -854,6 +1164,16 @@ def main():
     for obj, fn in ((tree, "tree.glb"), (rock, "rock.glb"), (bench, "workbench.glb"), (bush, "bush.glb")):
         vlib.export_glb([obj], fn)
         print(f"[Vaelmyr] {fn}: {len(obj.data.polygons)} faces")
+    extras = [(make_fiber(mat), "fiber"), (make_fishing_hole(mat), "fishing_hole"), (make_crystal(mat), "crystal"),
+              (make_signpost(mat), "signpost")]
+    for i, (obj, name) in enumerate(extras):
+        if "--no-bake" not in args:
+            obj.location.x = -300 - i * 20
+            vlib.painted_bake([obj], name + "_paint", size=512, height=2.0, ao_dist=0.4)
+            obj.location.x = 0
+        vlib.export_glb([obj], name + ".glb")
+        obj.hide_render = True
+        print(f"[Vaelmyr] {name}.glb: {len(obj.data.polygons)} faces")
     hub = build_hub(mat, tree)
     if "--no-bake" not in args:
         bake_hub()

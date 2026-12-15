@@ -77,6 +77,34 @@ void fragment() {
 	vec3 col = mix(snow_shadow, snow_light, smoothstep(0.25, 0.75, large * 0.6 + mid * 0.4));
 	col = mix(col, trodden, smoothstep(0.62, 0.8, mid) * 0.35);
 	col *= 0.97 + fine * 0.05;
+	// Teinte des grandes zones autour de la ville (comme les biomes d'Albion)
+	float d = length(p);
+	vec2 dir = p / max(d, 0.001);
+	float outer = smoothstep(54.0, 64.0, d);
+	float east = smoothstep(0.62, 0.8, dir.x) * outer;
+	float south = smoothstep(0.62, 0.8, dir.y) * outer;
+	float west = smoothstep(0.62, 0.8, -dir.x) * outer;
+	float north = smoothstep(0.62, 0.8, -dir.y) * outer;
+	// Est (collines) : rochers et terre qui percent la neige
+	float rock = smoothstep(0.56, 0.68, fbm(p * 0.09 + 11.0) * 0.7 + mid * 0.3);
+	col = mix(col, col * vec3(0.9, 0.86, 0.8), east * 0.9);
+	col = mix(col, vec3(0.5, 0.45, 0.41) * (0.85 + fine * 0.2), east * rock * 0.85);
+	// Sud (lac) : neige bleutée
+	col = mix(col, col * vec3(0.88, 0.95, 1.04), south * 0.8);
+	// Ouest (forêt) : sous-bois sombre, aiguilles de sapin
+	float needles = smoothstep(0.55, 0.7, fbm(p * 0.12 - 4.0));
+	col = mix(col, col * vec3(0.72, 0.8, 0.9), west * 0.9);
+	col = mix(col, vec3(0.35, 0.42, 0.4), west * needles * 0.45);
+	// Nord (crocs) : glace violette et plaques de givre
+	float ice = smoothstep(0.58, 0.66, fbm(p * 0.07 + 30.0));
+	col = mix(col, col * vec3(0.92, 0.9, 1.08), north * 0.9);
+	col = mix(col, vec3(0.62, 0.72, 0.95), north * ice * 0.7);
+	// Chemins de terre battue qui partent des portes de la ville
+	float wob = (vnoise(p * 0.7) - 0.5) * 0.9;
+	float path_x = (1.0 - smoothstep(1.1, 1.9, abs(p.y) + wob)) * smoothstep(19.0, 23.0, abs(p.x));
+	float path_z = (1.0 - smoothstep(1.1, 1.9, abs(p.x) + wob)) * smoothstep(19.0, 23.0, abs(p.y));
+	float path = max(path_x, path_z) * (0.75 + fine * 0.25);
+	col = mix(col, vec3(0.74, 0.71, 0.69) * (0.92 + mid * 0.12), path * 0.6);
 	ALBEDO = col;
 	ROUGHNESS = 0.78 + fine * 0.15;
 	SPECULAR = 0.45;
@@ -181,28 +209,37 @@ static func ground_material() -> ShaderMaterial:
 ## Neige déposée : remplace les matériaux des modèles sous root par une version enneigée.
 ## skip : préfixes de noms de nœuds à laisser tels quels.
 ## amount : 0 = rien, 1 = tout le dessus des objets est blanc.
-static func apply_cover(root: Node, amount := 0.85, skip := PackedStringArray()) -> void:
-	var cache := {}
+## tint : teinte multipliée à la couleur du modèle (ressources de tiers différents).
+static func apply_cover(root: Node, amount := 0.85, skip := PackedStringArray(), tint := Color.WHITE) -> void:
 	for node in root.find_children("*", "MeshInstance3D", true, false):
 		var mi := node as MeshInstance3D
 		if mi.mesh == null or _is_skipped(mi, root, skip):
 			continue
 		for i in mi.mesh.get_surface_count():
 			var source := mi.get_active_material(i)
+			if source is ShaderMaterial and _cover_sources.has(source):
+				source = _cover_sources[source]
 			if not (source is StandardMaterial3D):
 				continue
-			if not cache.has(source):
-				cache[source] = cover_material(source as StandardMaterial3D, amount)
-			mi.set_surface_override_material(i, cache[source])
+			var key := "%d|%.2f|%s" % [source.get_instance_id(), amount, tint.to_html()]
+			if not _cover_cache.has(key):
+				_cover_cache[key] = cover_material(source as StandardMaterial3D, amount, tint)
+				_cover_sources[_cover_cache[key]] = source
+			mi.set_surface_override_material(i, _cover_cache[key])
 
 
-static func cover_material(source: StandardMaterial3D, amount: float) -> ShaderMaterial:
+## Les matériaux enneigés sont partagés entre tous les objets identiques (moins de matériaux = plus rapide).
+static var _cover_cache := {}
+static var _cover_sources := {}
+
+
+static func cover_material(source: StandardMaterial3D, amount: float, tint := Color.WHITE) -> ShaderMaterial:
 	if _cover_shader == null:
 		_cover_shader = Shader.new()
 		_cover_shader.code = COVER_SHADER % NOISE_GLSL
 	var mat := ShaderMaterial.new()
 	mat.shader = _cover_shader
-	mat.set_shader_parameter("albedo_color", source.albedo_color)
+	mat.set_shader_parameter("albedo_color", source.albedo_color * tint)
 	mat.set_shader_parameter("has_texture", source.albedo_texture != null)
 	if source.albedo_texture:
 		mat.set_shader_parameter("albedo_tex", source.albedo_texture)
