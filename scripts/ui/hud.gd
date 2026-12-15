@@ -15,6 +15,8 @@ const PANEL_W := 300.0
 const PANEL_H := 150.0
 const PANEL_X := 244.0
 const ORB_FRAME := Vector2(282, 250)
+const INV_WIDTH := 452.0
+const BAG_SLOT := 49.0
 const FOODS := ["berries", "grilled_fish", "fish_stew"]
 
 const GOLD := Color(0.86, 0.70, 0.38)
@@ -87,6 +89,9 @@ var _inventory_window: PanelContainer
 var _bag_grid: GridContainer
 var _equip_slots := {}
 var _stats_label: RichTextLabel
+var _preview: CharacterPreview
+var _inv_subtitle: Label
+var _bag_count: Label
 
 var _craft_window: PanelContainer
 var _craft_tabs: HBoxContainer
@@ -387,12 +392,19 @@ func _sort_key(id: String) -> String:
 func _refresh_stats() -> void:
 	if _stats_label == null:
 		return
-	var g := GOLD.to_html(false)
-	_stats_label.text = "[color=#%s]Niveau[/color] %d\n[color=#%s]Vie[/color] %d / %d\n[color=#%s]Mana[/color] %d / %d\n[color=#%s]Dégâts[/color] %d\n[color=#%s]Critique[/color] %d %%\n[color=#%s]Vitesse[/color] %.1f" % [
-		g, player.level,
+	_inv_subtitle.text = "%s · Niveau %d · %d / %d XP" % [GameData.hero_name(GameData.selected_hero), player.level, player.xp, player.xp_needed()]
+	var g := TEXT_DIM.to_html(false)
+	_stats_label.text = "[center][color=#ff6a5a]♥[/color] [color=#%s]Vie[/color] %d/%d   [color=#6a8cff]◆[/color] [color=#%s]Mana[/color] %d/%d   [color=#e0b060]⚔[/color] [color=#%s]Dégâts[/color] %d\n[color=#%s]Critique[/color] %d %%   [color=#%s]Vitesse[/color] %.1f   [color=#%s]Bouclier[/color] %d[/center]" % [
 		g, roundi(player.health.current), roundi(player.health.max_health),
 		g, roundi(player.mana), roundi(player.max_mana),
-		g, roundi(player.get_damage()), g, roundi(Player.CRIT_CHANCE * 100), g, player.move_speed]
+		g, roundi(player.get_damage()), g, roundi(Player.CRIT_CHANCE * 100), g, player.move_speed, g, roundi(player.shield)]
+	var used := 0
+	for id in player.inventory.items:
+		if player.inventory.count(id) > 0:
+			used += 1
+	_bag_count.text = "%d / %d emplacements" % [used, BAG_SLOTS]
+	if _preview:
+		_preview.show_weapon(player.equipment["weapon"] != "")
 
 
 func _on_bag_clicked(cell: Control, button: int) -> void:
@@ -1450,50 +1462,134 @@ func _on_slot_input(event: InputEvent, kind: String, key_text: String) -> void:
 
 
 func _build_inventory() -> void:
-	_inventory_window = _window("Inventaire", Vector2(BAG_COLUMNS * (SLOT_SIZE + 6) + 36, 96), false)
-	var body: VBoxContainer = _inventory_window.get_node("Body")
+	# Fenêtre collée au bord droit de l'écran, comme dans Albion Online
+	_inventory_window = PanelContainer.new()
+	_inventory_window.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
+	_inventory_window.anchor_left = 1.0
+	_inventory_window.offset_left = -INV_WIDTH - 12
+	_inventory_window.offset_right = -12
+	_inventory_window.offset_top = 12
+	_inventory_window.offset_bottom = -262
+	var frame := _frame_style(12.0)
+	frame.bg_color = Color(0.07, 0.06, 0.055, 0.97)
+	frame.border_color = OrnateFrame.BRONZE
+	frame.set_border_width_all(2)
+	frame.set_corner_radius_all(4)
+	_inventory_window.add_theme_stylebox_override("panel", frame)
+	_inventory_window.visible = false
+	root.add_child(_inventory_window)
+	var body := VBoxContainer.new()
+	body.name = "Body"
+	body.add_theme_constant_override("separation", 8)
+	_inventory_window.add_child(body)
 
-	# Équipement : 5 emplacements en silhouette, statistiques à gauche
-	var doll := Control.new()
-	doll.custom_minimum_size = Vector2(440, 176)
+	# En-tête : nom du héros, classe et niveau
+	var header := HBoxContainer.new()
+	var titles := VBoxContainer.new()
+	titles.add_theme_constant_override("separation", -2)
+	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	titles.add_child(_label(GameData.player_name, 22, GOLD))
+	_inv_subtitle = _label("", 13, TEXT_DIM)
+	titles.add_child(_inv_subtitle)
+	header.add_child(titles)
+	header.add_child(_button("✕", func():
+		_inventory_window.visible = false
+		_hide_tooltip(), Vector2(34, 30)))
+	body.add_child(header)
+	body.add_child(_separator())
+
+	# Poupée : emplacements à gauche et à droite, le héros en 3D au centre
+	var doll := HBoxContainer.new()
+	doll.add_theme_constant_override("separation", 10)
+	doll.alignment = BoxContainer.ALIGNMENT_CENTER
 	body.add_child(doll)
-	var positions := {"head": Vector2(250, 0), "weapon": Vector2(180, 60), "armor": Vector2(250, 60),
-		"offhand": Vector2(320, 60), "feet": Vector2(250, 120)}
-	for slot in positions:
-		var cell := _make_slot(Vector2(SLOT_SIZE, SLOT_SIZE))
-		cell.position = positions[slot]
+	var left := VBoxContainer.new()
+	left.add_theme_constant_override("separation", 10)
+	left.alignment = BoxContainer.ALIGNMENT_CENTER
+	var right := VBoxContainer.new()
+	right.add_theme_constant_override("separation", 10)
+	right.alignment = BoxContainer.ALIGNMENT_CENTER
+	doll.add_child(left)
+	var stage := Panel.new()
+	stage.custom_minimum_size = Vector2(INV_WIDTH - 2 * 62 - 50, 216)
+	var stage_style := _flat_style(Color(0.035, 0.032, 0.035))
+	stage_style.border_color = OrnateFrame.BRONZE_DARK
+	stage_style.set_border_width_all(1)
+	stage.add_theme_stylebox_override("panel", stage_style)
+	var glow := TextureRect.new()
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(0.32, 0.27, 0.22, 0.55))
+	gradient.set_color(1, Color(0, 0, 0, 0))
+	var glow_tex := GradientTexture2D.new()
+	glow_tex.gradient = gradient
+	glow_tex.fill = GradientTexture2D.FILL_RADIAL
+	glow_tex.fill_from = Vector2(0.5, 0.55)
+	glow_tex.fill_to = Vector2(0.5, 0.0)
+	glow.texture = glow_tex
+	glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stage.add_child(glow)
+	_preview = CharacterPreview.new()
+	_preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_preview.setup(GameData.selected_hero)
+	stage.add_child(_preview)
+	var hint := _outlined(_label("⟲ glisse pour tourner", 11, TEXT_DIM))
+	hint.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	hint.offset_left = -80
+	hint.offset_right = 80
+	hint.offset_top = -20
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stage.add_child(hint)
+	doll.add_child(stage)
+	doll.add_child(right)
+	for slot in ["head", "armor", "feet", "weapon", "offhand"]:
+		var cell := _make_slot(Vector2(56, 56))
 		cell.mouse_filter = Control.MOUSE_FILTER_STOP
 		var slot_name: String = slot
 		cell.gui_input.connect(func(event: InputEvent):
 			if event is InputEventMouseButton and event.pressed:
 				_on_equip_clicked(slot_name))
 		_attach_item_tooltip(cell)
-		doll.add_child(cell)
+		(left if slot in ["head", "armor", "feet"] else right).add_child(cell)
 		_equip_slots[slot] = cell
+
+	# Statistiques en deux lignes sous le héros
 	_stats_label = RichTextLabel.new()
 	_stats_label.bbcode_enabled = true
-	_stats_label.position = Vector2(0, 0)
-	_stats_label.size = Vector2(170, 176)
-	_stats_label.add_theme_font_size_override("normal_font_size", 14)
+	_stats_label.fit_content = true
+	_stats_label.scroll_active = false
+	_stats_label.add_theme_font_size_override("normal_font_size", 13)
 	_stats_label.add_theme_color_override("default_color", TEXT)
 	_stats_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	doll.add_child(_stats_label)
+	body.add_child(_stats_label)
 
-	body.add_child(_separator())
-	_bag_grid = _grid(func(cell, button): _on_bag_clicked(cell, button))
+	# Sac
+	var bag_head := HBoxContainer.new()
+	var bag_title := _label("SAC", 13, GOLD)
+	bag_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bag_head.add_child(bag_title)
+	_bag_count = _label("", 13, TEXT_DIM)
+	bag_head.add_child(_bag_count)
+	body.add_child(bag_head)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_bag_grid = _grid(func(cell, button): _on_bag_clicked(cell, button), BAG_SLOT)
 	var center := CenterContainer.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	center.add_child(_bag_grid)
-	body.add_child(center)
-	body.add_child(_label("Clic : équiper, boire, ou déposer au coffre (clic droit : un seul).", 12, TEXT_DIM))
+	scroll.add_child(center)
+	body.add_child(scroll)
+	body.add_child(_label("Clic : équiper, boire ou ranger au coffre · clic droit : un seul", 11, TEXT_DIM))
 
 
-func _grid(on_click: Callable) -> GridContainer:
+func _grid(on_click: Callable, cell_size := SLOT_SIZE) -> GridContainer:
 	var grid := GridContainer.new()
 	grid.columns = BAG_COLUMNS
-	grid.add_theme_constant_override("h_separation", 6)
-	grid.add_theme_constant_override("v_separation", 6)
+	grid.add_theme_constant_override("h_separation", 5)
+	grid.add_theme_constant_override("v_separation", 5)
 	for i in BAG_SLOTS:
-		var cell := _make_slot(Vector2(SLOT_SIZE, SLOT_SIZE))
+		var cell := _make_slot(Vector2(cell_size, cell_size))
 		cell.mouse_filter = Control.MOUSE_FILTER_STOP
 		cell.gui_input.connect(func(event: InputEvent):
 			if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:

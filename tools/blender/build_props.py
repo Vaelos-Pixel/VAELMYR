@@ -949,11 +949,6 @@ def build_hub(mat, tree):
         proto(make_house(mat, "HouseC", 5.6, 4.2, 2.8, "roof_red", "roof_red_dark", 3)),
     ]
     bank = proto(make_bank(mat))
-    stalls = [
-        proto(make_stall(mat, "StallRed", "cloth", ["apple", "apple", "bread", "leaf_light"], 1)),
-        proto(make_stall(mat, "StallBlue", "cloth_blue", ["metal", "steel", "leather", "plank"], 2)),
-        proto(make_stall(mat, "StallYellow", "cloth_yellow", ["bread", "cloth_white", "cloth_green"], 3)),
-    ]
     fountain, lamp = proto(make_fountain(mat)), proto(make_lamp(mat))
     banners = [proto(make_banner(mat, "BannerBlue", "cloth_blue")), proto(make_banner(mat, "BannerRed", "cloth"))]
     barrels, bench = proto(make_barrel_group(mat)), proto(make_bench(mat))
@@ -1002,7 +997,7 @@ def build_hub(mat, tree):
         coll.objects.link(st)
         objs.append(st)
     ox, oy = math.cos(math.radians(50)) * 9.0, math.sin(math.radians(50)) * 9.0
-    spot("Oswin", ox, oy, facing_center(ox, oy))  # derrière son étal
+    spot("Oswin", ox, oy, facing_center(ox, oy))  # devant ses tonneaux
     spot("Aldric", 0.0, 10.4, facing_center(0.0, 10.4))  # au pied des marches de la banque
     spot("Hilda", 17.8, -2.6, facing_center(17.8, -2.6))
     spot("Bertil", -17.8, 2.6, facing_center(-17.8, 2.6))
@@ -1023,13 +1018,10 @@ def build_hub(mat, tree):
             objs.append(place(barrels, f"Barrels{i}", (x * 0.8 + math.cos(a + 1.6) * 2.2,
                                                        y * 0.8 + math.sin(a + 1.6) * 2.2), rz, coll))
 
-    # Marché au nord-est de la fontaine
-    for i, (ang, stall) in enumerate(zip((22, 50, 78), stalls)):
-        a = math.radians(ang)
-        x, y = math.cos(a) * 8.3, math.sin(a) * 8.3
-        rz = facing_center(x, y)
-        objs.append(place(stall, f"Stall{i}", (x, y), rz, coll))
-        objs.append(collider(f"Stall{i}Col", (2.6, 1.2, 2.0), (x, y, 1.0), rz, coll))
+    # Plus d'étals : Oswin vend devant quelques tonneaux
+    oa = math.radians(50)
+    objs.append(place(barrels, "BarrelsOswin", (math.cos(oa) * 10.6 + math.cos(oa + 1.57) * 1.4,
+                                                math.sin(oa) * 10.6 + math.sin(oa + 1.57) * 1.4), oa + 1.57, coll))
 
     # Bois de chauffage près de la scierie, tonneaux près de la pêche
     objs.append(place(woodpile, "Woodpile", (math.cos(math.radians(195)) * 18.2, math.sin(math.radians(195)) * 18.2),
@@ -1155,18 +1147,24 @@ def main():
     args = vlib.cli_args()
     mat = vlib.setup()
     tree, rock, bench, bush = make_tree(mat), make_rock(mat), make_workbench(mat), make_bush(mat)
-    if "--no-bake" not in args:
+    hub_only = "--hub-only" in args  # ne refait que la ville
+    if "--no-bake" not in args and not hub_only:
         for i, (obj, name) in enumerate(((tree, "tree_paint"), (rock, "rock_paint"), (bench, "workbench_paint"),
                                          (bush, "bush_paint"))):
             obj.location.x = -200 - i * 20  # isolés pendant la cuisson
             vlib.painted_bake([obj], name, size=512, height=3.8 if obj is tree else 1.6, ao_dist=0.5)
             obj.location.x = 0
     for obj, fn in ((tree, "tree.glb"), (rock, "rock.glb"), (bench, "workbench.glb"), (bush, "bush.glb")):
+        if hub_only:
+            continue
         vlib.export_glb([obj], fn)
         print(f"[Vaelmyr] {fn}: {len(obj.data.polygons)} faces")
     extras = [(make_fiber(mat), "fiber"), (make_fishing_hole(mat), "fishing_hole"), (make_crystal(mat), "crystal"),
               (make_signpost(mat), "signpost")]
     for i, (obj, name) in enumerate(extras):
+        if hub_only:
+            obj.hide_render = True
+            continue
         if "--no-bake" not in args:
             obj.location.x = -300 - i * 20
             vlib.painted_bake([obj], name + "_paint", size=512, height=2.0, ao_dist=0.4)
