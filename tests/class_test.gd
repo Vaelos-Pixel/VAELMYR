@@ -10,6 +10,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	CombatFx.hitstop_enabled = false
 	for hero_id in ClassData.KITS:
 		GameData.selected_hero = hero_id
 		var main: Node = load("res://scenes/main.tscn").instantiate()
@@ -27,7 +28,12 @@ func _run() -> void:
 		player.global_position = mob.global_position + Vector3(2.0, 0, 0)
 		await physics_frame
 		var used := 0
-		for key in ["rmb"] + ClassData.SKILL_KEYS:
+		# Les 6 compétences du kit : 3 jouables à la fois, on passe par les deux choix de chaque emplacement
+		for key in ["rmb", "q", "w", "e", "q2", "w2", "e2"]:
+			var slot := ["q", "w", "e"].find(key.substr(0, 1))
+			if key.length() == 2:
+				player.choose_skill(slot, 1)
+				key = key.substr(0, 1)
 			player.mana = player.max_mana
 			player.health.heal(9999)
 			player.skill_cooldowns.clear()

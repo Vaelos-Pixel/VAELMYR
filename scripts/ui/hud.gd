@@ -17,7 +17,11 @@ const PANEL_X := 244.0
 const ORB_FRAME := Vector2(282, 250)
 const INV_WIDTH := 452.0
 const BAG_SLOT := 49.0
-const SLOT_KEYS := ["q", "w", "e", "r", "t", "f", "rmb"]
+const SLOT_KEYS := ["q", "w", "e", "rmb"]
+const BAR_W := 780.0
+const BAR_H := 118.0
+const ORB_R := 70.0
+const ORB_Y := 82.0 ## hauteur du centre des globes depuis le bas
 const FOODS := ["berries", "grilled_fish", "fish_stew"]
 
 const GOLD := Color(0.86, 0.70, 0.38)
@@ -66,8 +70,20 @@ var _orbs := {} ## "health"/"mana" -> {"mat": ShaderMaterial, "label": Label}
 var _skill_slots := {} ## clé -> {"cool", "label", "icon", "count", "slot"}
 var _flasks: Array[Control] = []
 var _food_slots := {}
-var _attack_slot: Panel
-var _xp_fill: ColorRect
+var _attack_slot: ActionSlot
+var _action_bar: ActionBar
+var _skill_chooser: PanelContainer
+var _combo := 0
+var _combo_timer := 0.0
+var _combo_best := 0
+var _combo_box: Control
+var _combo_count: Label
+var _combo_title: Label
+var _combo_bar: ColorRect
+var _streak := 0
+var _streak_timer := 0.0
+var _hurt: ColorRect
+var _hurt_amount := 0.0
 var _xp_label: Label
 var _level_label: Label
 var _portrait_level: Label
@@ -84,6 +100,7 @@ var _target_info: Label
 var _target_fill: ColorRect
 var _zone_label: Label
 var _minimap: Minimap
+var _world_map_window: PanelContainer
 var _banner: VBoxContainer
 
 var _inventory_window: PanelContainer
@@ -134,6 +151,14 @@ func setup(target: Player) -> void:
 	player.xp_changed.connect(_on_xp_changed)
 	player.level_up.connect(_on_level_up)
 	player.zone_changed.connect(_on_zone_changed)
+	player.skills_changed.connect(_on_equipment_changed)
+	player.hit_landed.connect(_on_hit_landed)
+	player.killed_mob.connect(_on_killed_mob)
+	player.took_hit.connect(func(amount: float):
+		_hurt_amount = clampf(_hurt_amount + 0.35 + amount / maxf(1.0, player.health.max_health) * 3.0, 0.0, 1.0))
+	player.skill_used.connect(func(key: String):
+		if _skill_slots.has(key):
+			_skill_slots[key]["slot"].punch())
 	_on_health_changed(player.health.current, player.health.max_health)
 	_on_mana_changed(player.mana, player.max_mana)
 	_on_xp_changed(player.xp, player.xp_needed(), player.level)
@@ -158,8 +183,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle(_quest_window)
 	elif event.is_action_pressed("toggle_destiny"):
 		_toggle(_destiny_window)
+	elif event.is_action_pressed("toggle_map"):
+		_toggle(_world_map_window)
 	elif event.is_action_pressed("ui_cancel"):
-		for window in [_inventory_window, _craft_window, _bank_window, _quest_window, _destiny_window]:
+		for window in [_inventory_window, _craft_window, _bank_window, _quest_window, _destiny_window, _skill_chooser, _world_map_window]:
 			window.visible = false
 		_hide_tooltip()
 
@@ -187,16 +214,12 @@ func _process(delta: float) -> void:
 		var skill: Dictionary = ClassData.SKILLS[skill_id]
 		var left := player.skill_cooldown(skill_id)
 		var locked := player.level < player.skill_unlock_level(key)
-		slot["cool"].anchor_top = 1.0 if locked else 1.0 - left / player.skill_max_cooldown(skill_id)
-		slot["icon"].set_dimmed(locked or player.mana < skill["mana"])
-		if locked:
-			slot["label"].add_theme_font_size_override("font_size", 12)
-			slot["label"].text = "Nv %d" % player.skill_unlock_level(key)
-		else:
-			slot["label"].add_theme_font_size_override("font_size", 20)
-			slot["label"].text = "%.0f" % ceilf(left) if left > 0.0 else ""
+		var action: ActionSlot = slot["slot"]
+		action.locked_text = "Nv %d" % player.skill_unlock_level(key) if locked else ""
+		action.dimmed = player.mana < skill["mana"]
+		action.set_cooldown(left / player.skill_max_cooldown(skill_id), ("%.1f" % left if left < 1.0 else "%.0f" % ceilf(left)) if left > 0.0 else "")
 	var roll_ratio: float = player.roll_cooldown / (Player.ROLL_COOLDOWN + Player.ROLL_TIME)
-	_skill_slots["roll"]["cool"].anchor_top = 1.0 - roll_ratio
+	_skill_slots["roll"]["slot"].set_cooldown(roll_ratio, "")
 	for flask in _flasks:
 		flask.queue_redraw()
 	_orbs["health"]["frame"].gem_ratio = player.shield_ratio() if player.shield > 0.0 else 0.0
@@ -211,6 +234,13 @@ func _process(delta: float) -> void:
 	if _tooltip.visible:
 		_place_tooltip()
 	_update_target_frame()
+	_update_combo(delta)
+	_hurt_amount = maxf(0.0, _hurt_amount - delta * 1.6)
+	var low := 1.0 - player.health.ratio()
+	var pulse := 0.0
+	if low > 0.7:
+		pulse = (0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.008)) * (low - 0.7) * 1.6
+	(_hurt.material as ShaderMaterial).set_shader_parameter("amount", clampf(_hurt_amount + pulse, 0.0, 1.0))
 	_hover_timer -= delta
 	if _hover_timer <= 0.0:
 		_hover_timer = 0.1
@@ -254,7 +284,8 @@ func _set_orb(orb: String, current: float, maximum: float) -> void:
 
 
 func _on_xp_changed(xp: int, needed: int, level: int) -> void:
-	_xp_fill.anchor_right = clampf(float(xp) / maxf(1.0, needed), 0.0, 1.0)
+	_action_bar.xp_ratio = float(xp) / maxf(1.0, needed)
+	_action_bar.level = level
 	_xp_label.text = "%d / %d XP" % [xp, needed]
 	_level_label.text = str(level)
 	_portrait_level.text = "%s · Niveau %d" % [GameData.hero_name(GameData.selected_hero), level]
@@ -299,7 +330,8 @@ func _on_equipment_changed() -> void:
 	for key in SLOT_KEYS:
 		var skill: Dictionary = ClassData.SKILLS[player.skill_for_key(key)]
 		_skill_slots[key]["icon"].setup(skill["glyph"], skill["color"])
-		_skill_slots[key]["count"].text = "%d" % skill["mana"]
+		_skill_slots[key]["slot"].cost_text = "%d" % skill["mana"] if skill["mana"] > 0 else ""
+		_skill_slots[key]["slot"].accent = skill["color"]
 	_refresh_panels()
 
 
@@ -368,8 +400,8 @@ func _refresh_skill_counts() -> void:
 		_food_slots[id].get_node("Icon").modulate = Color.WHITE if count > 0 else Color(0.35, 0.35, 0.38)
 	if _attack_slot:
 		var weapon: String = player.equipment["weapon"]
-		_fill_slot(_attack_slot, weapon if weapon != "" else "stone_sword", 0)
-		_attack_slot.get_node("Icon").modulate = Color.WHITE if weapon != "" else Color(0.35, 0.35, 0.38)
+		(_attack_slot.icon as TextureRect).texture = GameData.item_icon(weapon if weapon != "" else "stone_sword")
+		_attack_slot.dimmed = weapon == ""
 
 
 # --- Inventaire ---------------------------------------------------------------
@@ -980,6 +1012,7 @@ func _build() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
+	_build_hurt_vignette()
 	_build_portrait()
 	_build_minimap()
 	_build_target_frame()
@@ -1031,10 +1064,12 @@ func _build() -> void:
 	_banner.add_theme_constant_override("separation", 6)
 	root.add_child(_banner)
 
+	_build_combo()
 	_build_inventory()
 	_build_craft()
 	_build_bank()
 	_build_quest_log()
+	_build_world_map()
 
 	_hover_hint = _outlined(_label("", 14, TEXT))
 	_hover_hint.visible = false
@@ -1058,6 +1093,128 @@ func _build() -> void:
 	_tooltip.visible = false
 	_tooltip.z_index = 100
 	root.add_child(_tooltip)
+
+
+## Bords de l'écran rougis quand on est touché (et qui battent quand la vie est basse).
+func _build_hurt_vignette() -> void:
+	_hurt = ColorRect.new()
+	_hurt.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mat := ShaderMaterial.new()
+	mat.shader = Shader.new()
+	mat.shader.code = """
+shader_type canvas_item;
+uniform float amount = 0.0;
+void fragment() {
+	vec2 p = UV * 2.0 - 1.0;
+	float edge = smoothstep(0.75, 1.45, length(p * vec2(0.92, 1.12)));
+	COLOR = vec4(0.6, 0.02, 0.02, edge * amount * 0.6);
+}
+"""
+	_hurt.material = mat
+	root.add_child(_hurt)
+
+
+## Compteur de combo (à droite) : grimpe à chaque coup, retombe après 3 s sans frapper.
+func _build_combo() -> void:
+	_combo_box = Control.new()
+	_combo_box.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+	_combo_box.offset_left = -330
+	_combo_box.offset_right = -60
+	_combo_box.offset_top = 40
+	_combo_box.offset_bottom = 140
+	_combo_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_combo_box.modulate.a = 0.0
+	root.add_child(_combo_box)
+	_combo_count = _label("0", 64, Color(1.0, 0.85, 0.45))
+	_combo_count.add_theme_color_override("font_outline_color", Color(0.2, 0.05, 0.0))
+	_combo_count.add_theme_constant_override("outline_size", 14)
+	_combo_count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_combo_count.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_combo_count.offset_bottom = 70
+	_combo_count.pivot_offset = Vector2(260, 40)
+	_combo_box.add_child(_combo_count)
+	_combo_title = _outlined(_label("COMBO", 18, Color(0.95, 0.9, 0.8)))
+	_combo_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_combo_title.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_combo_title.offset_top = 68
+	_combo_title.offset_bottom = 92
+	_combo_box.add_child(_combo_title)
+	var track := ColorRect.new()
+	track.color = Color(0, 0, 0, 0.6)
+	track.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	track.offset_left = -160
+	track.offset_top = 94
+	track.offset_bottom = 99
+	_combo_box.add_child(track)
+	_combo_bar = ColorRect.new()
+	_combo_bar.color = Color(1.0, 0.7, 0.3)
+	_combo_bar.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	track.add_child(_combo_bar)
+
+
+func _on_hit_landed(_damage: float, crit: bool) -> void:
+	_combo += 1
+	_combo_timer = 3.0
+	_combo_best = maxi(_combo_best, _combo)
+	_combo_count.text = str(_combo)
+	var rank := _combo_rank(_combo)
+	_combo_title.text = ("CRITIQUE ! · " if crit else "") + rank[0]
+	_combo_count.add_theme_color_override("font_color", rank[1])
+	_combo_box.modulate.a = 1.0 if _combo >= 3 else 0.0
+	var tween := _combo_count.create_tween()
+	_combo_count.scale = Vector2.ONE * (1.45 if crit else 1.25)
+	tween.tween_property(_combo_count, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	if _combo in [10, 25, 50, 100]:
+		_show_banner(rank[0], "%d coups sans t'arrêter" % _combo, rank[1])
+
+
+func _combo_rank(count: int) -> Array:
+	if count >= 50:
+		return ["LÉGENDAIRE", Color(1.0, 0.45, 0.95)]
+	if count >= 25:
+		return ["DÉCHAÎNÉ", Color(1.0, 0.35, 0.2)]
+	if count >= 10:
+		return ["BRUTAL", Color(1.0, 0.62, 0.2)]
+	return ["COMBO", Color(1.0, 0.88, 0.5)]
+
+
+func _on_killed_mob(_mob: Node) -> void:
+	_streak = _streak + 1 if _streak_timer > 0.0 else 1
+	_streak_timer = 4.0
+	var names := {2: "Double élimination !", 3: "Triple élimination !", 4: "Carnage !", 5: "Massacre !"}
+	if _streak >= 2:
+		var text: String = names.get(mini(_streak, 5), "Massacre !")
+		var label := _label(text.to_upper(), 34, Color(1.0, 0.5, 0.25))
+		label.add_theme_color_override("font_outline_color", Color(0.15, 0.02, 0.0))
+		label.add_theme_constant_override("outline_size", 12)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+		label.offset_left = -300
+		label.offset_right = 300
+		label.offset_top = -170
+		label.offset_bottom = -120
+		label.pivot_offset = Vector2(300, 25)
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root.add_child(label)
+		label.scale = Vector2.ONE * 1.8
+		var tween := label.create_tween()
+		tween.tween_property(label, "scale", Vector2.ONE, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		tween.tween_interval(1.0)
+		tween.tween_property(label, "modulate:a", 0.0, 0.5)
+		tween.tween_callback(label.queue_free)
+
+
+func _update_combo(delta: float) -> void:
+	_streak_timer = maxf(0.0, _streak_timer - delta)
+	if _combo <= 0:
+		return
+	_combo_timer -= delta
+	_combo_bar.anchor_right = clampf(_combo_timer / 3.0, 0.0, 1.0)
+	if _combo_timer <= 0.0:
+		_combo = 0
+		var tween := _combo_box.create_tween()
+		tween.tween_property(_combo_box, "modulate:a", 0.0, 0.4)
 
 
 func _build_portrait() -> void:
@@ -1092,35 +1249,129 @@ func _build_portrait() -> void:
 
 
 func _build_minimap() -> void:
-	var holder := VBoxContainer.new()
+	const MAP_D := 196.0
+	var holder := Control.new()
 	holder.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	holder.offset_left = -236
-	holder.offset_right = -16
-	holder.offset_top = 12
-	holder.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	holder.offset_left = -MAP_D - 44
+	holder.offset_right = -18
+	holder.offset_top = 10
+	holder.offset_bottom = 10 + MAP_D + 70
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	holder.add_theme_constant_override("separation", 6)
-	_zone_label = _outlined(_label("Vaelmyr", 16, GOLD))
-	_zone_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	holder.add_child(_zone_label)
-	var frame := PanelContainer.new()
-	var style := _frame_style(4.0)
-	style.border_color = GOLD
-	frame.add_theme_stylebox_override("panel", style)
-	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(holder)
+	var c := Vector2((MAP_D + 26) * 0.5, MAP_D * 0.5 + 16)
+	# Masque rond : la carte n'est visible qu'à l'intérieur du cercle
+	var mask := Control.new()
+	mask.position = c - Vector2(MAP_D, MAP_D) * 0.5
+	mask.size = Vector2(MAP_D, MAP_D)
+	mask.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+	mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mask.draw.connect(func(): mask.draw_circle(mask.size * 0.5, MAP_D * 0.5, Color.WHITE))
+	holder.add_child(mask)
 	_minimap = Minimap.new()
-	_minimap.custom_minimum_size = Vector2(212, 212)
-	_minimap.clip_contents = true
+	_minimap.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_minimap.player = player
 	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame.add_child(_minimap)
-	holder.add_child(frame)
-	holder.add_child(_outlined(_label("I sac · C ateliers · J quêtes", 12, TEXT_DIM)))
+	mask.add_child(_minimap)
+	# Anneau ciselé, boussole et ombre intérieure
+	var ring := Control.new()
+	ring.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ring.draw.connect(func():
+		var r := MAP_D * 0.5
+		for i in 6:
+			ring.draw_arc(c, r - 2 - i * 2.0, 0, TAU, 64, Color(0, 0, 0, 0.12 - i * 0.018), 2.0, true)
+		ring.draw_arc(c, r + 7, 0, TAU, 72, OrbFrame.METAL, 14.0, true)
+		ring.draw_arc(c, r + 14, 0, TAU, 72, Color(0, 0, 0, 0.9), 2.0, true)
+		ring.draw_arc(c, r + 13, 0, TAU, 72, OrbFrame.GOLD, 1.4, true)
+		ring.draw_arc(c, r + 0.5, 0, TAU, 72, OrbFrame.GOLD_DARK, 2.5, true)
+		ring.draw_arc(c, r + 1, 0, TAU, 72, OrbFrame.GOLD, 1.0, true)
+		for i in 36:
+			var a := TAU * i / 36.0
+			var dir := Vector2.from_angle(a)
+			ring.draw_line(c + dir * (r + 4), c + dir * (r + (10 if i % 9 == 0 else 6)), Color(OrbFrame.GOLD, 0.5 if i % 9 == 0 else 0.2), 1.2)
+		var font := ring.get_theme_default_font()
+		for entry in [["N", -PI / 2], ["E", 0.0], ["S", PI / 2], ["O", PI]]:
+			var dir: Vector2 = Vector2.from_angle(entry[1])
+			var at: Vector2 = c + dir * (r + 7)
+			ring.draw_circle(at, 9.0, Color(0.06, 0.05, 0.05))
+			ring.draw_arc(at, 9.0, 0, TAU, 20, OrbFrame.GOLD, 1.2, true)
+			ring.draw_string(font, at + Vector2(-8, 5), entry[0], HORIZONTAL_ALIGNMENT_CENTER, 16, 12,
+				Color(1.0, 0.45, 0.35) if entry[0] == "N" else ActionSlot.GOLD_LIGHT))
+	holder.add_child(ring)
+	# Nom de la zone sur un ruban sous la carte
+	var ribbon := Control.new()
+	ribbon.position = Vector2(c.x - 118, c.y + MAP_D * 0.5 + 12)
+	ribbon.size = Vector2(236, 28)
+	ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ribbon.draw.connect(func():
+		var w := ribbon.size.x
+		var h := ribbon.size.y
+		var shape := PackedVector2Array([Vector2(0, 0), Vector2(w, 0), Vector2(w - 12, h * 0.5), Vector2(w, h), Vector2(0, h), Vector2(12, h * 0.5)])
+		ribbon.draw_colored_polygon(shape, Color(0.07, 0.06, 0.06, 0.92))
+		var line := shape.duplicate()
+		line.append(shape[0])
+		ribbon.draw_polyline(line, OrbFrame.GOLD_DARK, 2.0, true)
+		ribbon.draw_line(Vector2(16, 3), Vector2(w - 16, 3), Color(OrbFrame.GOLD, 0.5), 1.0))
+	holder.add_child(ribbon)
+	_zone_label = _outlined(_label("Vaelmyr", 15, GOLD))
+	_zone_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_zone_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_zone_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ribbon.add_child(_zone_label)
+	# Zoom et grande carte
+	var buttons := VBoxContainer.new()
+	buttons.position = Vector2(c.x + MAP_D * 0.5 - 4, c.y + MAP_D * 0.5 - 70)
+	buttons.add_theme_constant_override("separation", 3)
+	holder.add_child(buttons)
+	for entry in [["+", -1.0], ["-", 1.0], ["M", 0.0]]:
+		var b := _button(entry[0], func():
+			if entry[1] == 0.0:
+				_toggle(_world_map_window)
+			else:
+				_minimap.view_radius = clampf(_minimap.view_radius + entry[1] * 12.0, 24.0, 96.0), Vector2(24, 22))
+		b.add_theme_font_size_override("font_size", 13)
+		b.mouse_entered.connect(func(): _show_tooltip("Grande carte (M)" if entry[1] == 0.0 else "Zoom de la carte"))
+		b.mouse_exited.connect(_hide_tooltip)
+		buttons.add_child(b)
+	# Suivi des quêtes sous la carte
+	var tracker_holder := VBoxContainer.new()
+	tracker_holder.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	tracker_holder.offset_left = -256
+	tracker_holder.offset_right = -18
+	tracker_holder.offset_top = MAP_D + 76
+	tracker_holder.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	tracker_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tracker_holder.add_theme_constant_override("separation", 6)
+	tracker_holder.add_child(_outlined(_label("I sac · C ateliers · J quêtes · N destinée · M carte", 11, TEXT_DIM)))
 	_quest_tracker = VBoxContainer.new()
 	_quest_tracker.add_theme_constant_override("separation", 8)
 	_quest_tracker.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	holder.add_child(_quest_tracker)
-	root.add_child(holder)
+	tracker_holder.add_child(_quest_tracker)
+	root.add_child(tracker_holder)
+
+
+## Grande carte du monde (M).
+func _build_world_map() -> void:
+	_world_map_window = _window("Carte de Vaelmyr", Vector2(760, 0), true)
+	_world_map_window.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_world_map_window.offset_left = -390
+	_world_map_window.offset_right = 390
+	_world_map_window.offset_top = -400
+	_world_map_window.offset_bottom = 380
+	var body: VBoxContainer = _world_map_window.get_node("Body")
+	var frame := PanelContainer.new()
+	var style := _flat_style(Color(0.05, 0.045, 0.04))
+	style.border_color = OrbFrame.GOLD_DARK
+	style.set_border_width_all(3)
+	frame.add_theme_stylebox_override("panel", style)
+	var map := Minimap.new()
+	map.centered = false
+	map.player = player
+	map.custom_minimum_size = Vector2(700, 640)
+	map.clip_contents = true
+	frame.add_child(map)
+	body.add_child(frame)
+	body.add_child(_label("Ville au centre · T1 tout autour · T2 à l'est · lac au sud · T3 à l'ouest · T4 au nord", 13, TEXT_DIM))
 
 
 func _build_target_frame() -> void:
@@ -1159,30 +1410,54 @@ func _build_target_frame() -> void:
 
 
 func _build_bottom_bar() -> void:
-	# Panneaux en fer forgé (sous les globes, pour que les cadres des globes passent devant)
-	var left_panel := _ornate("panel", false, Vector2(PANEL_X, -PANEL_H), Vector2(PANEL_X + PANEL_W, 0), true)
-	var right_panel := _ornate("panel", true, Vector2(-PANEL_X - PANEL_W, -PANEL_H), Vector2(-PANEL_X, 0), false)
+	# Plaque centrale : fioles et attaques à gauche, Q W E au centre (plus grands), roulade et nourriture à droite
+	_action_bar = ActionBar.new()
+	_action_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_action_bar.offset_left = -BAR_W * 0.5
+	_action_bar.offset_right = BAR_W * 0.5
+	_action_bar.offset_top = -BAR_H - 8
+	_action_bar.offset_bottom = -8
+	_action_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_action_bar.dividers = PackedFloat32Array([110.0, BAR_W - 172.0])
+	root.add_child(_action_bar)
+	_action_bar.mouse_filter = Control.MOUSE_FILTER_PASS
+	_action_bar.gui_input.connect(func(_e): pass)
+	var xp_hover := Control.new()
+	xp_hover.position = Vector2(BAR_W * 0.5 - 127, 4)
+	xp_hover.size = Vector2(254, 22)
+	xp_hover.mouse_filter = Control.MOUSE_FILTER_STOP
+	xp_hover.mouse_entered.connect(func(): _show_tooltip("[color=#%s]Expérience · niveau %d[/color]\n%s\nTuer des monstres, récolter, fabriquer et rendre des quêtes fait gagner de l'expérience." % [XP_COLOR.to_html(false), player.level, _xp_label.text]))
+	xp_hover.mouse_exited.connect(_hide_tooltip)
+	_action_bar.add_child(xp_hover)
+	_xp_label = _label("", 11, Color.WHITE)
+	_xp_label.visible = false
+	_action_bar.add_child(_xp_label)
 
-	# Panneau gauche : fioles 1 et 2, puis menus et nourriture sur deux rangées
-	var left_row := HBoxContainer.new()
-	left_row.position = Vector2(20, 46)
-	left_row.add_theme_constant_override("separation", 8)
-	left_panel.add_child(left_row)
-	_flasks.append(_flask(left_row, "potion_health", "1", Color(0.95, 0.16, 0.12)))
-	_flasks.append(_flask(left_row, "potion_mana", "2", Color(0.22, 0.42, 1.0)))
-	var grid := VBoxContainer.new()
-	grid.add_theme_constant_override("separation", 6)
-	var menus := HBoxContainer.new()
-	menus.add_theme_constant_override("separation", 6)
-	menus.add_child(_menu_button("bag", "Sac (I)", func(): _toggle(_inventory_window)))
-	menus.add_child(_menu_button("hammer", "Ateliers (C)", func(): _toggle(_craft_window)))
-	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
-	menus.add_child(_menu_button("tree", "Table de destinée : métiers et compétences (N)", func(): _toggle(_destiny_window)))
-	grid.add_child(menus)
-	var foods := HBoxContainer.new()
-	foods.add_theme_constant_override("separation", 6)
+	# Fioles 1 et 2
+	for k in 2:
+		var flask := _flask(_action_bar, "potion_health" if k == 0 else "potion_mana", str(k + 1),
+			Color(0.95, 0.16, 0.12) if k == 0 else Color(0.22, 0.42, 1.0))
+		flask.position = Vector2(14 + k * 46, 42)
+		_flasks.append(flask)
+	# Attaque de base (clic gauche) et clic droit
+	_attack_slot = ActionSlot.make(52, "Clic", false)
+	_attack_slot.position = Vector2(124, 52)
+	_attack_slot.mouse_entered.connect(func(): _show_tooltip(_attack_tooltip()))
+	_attack_slot.mouse_exited.connect(_hide_tooltip)
+	_action_bar.add_child(_attack_slot)
+	_skill_slots["rmb"] = _skill_slot(_action_bar, "Droit", "skill", 52.0, Vector2(184, 52))
+	# Q W E : les trois compétences jouables, au centre
+	for i in Player.SKILL_KEYS.size():
+		var key: String = Player.SKILL_KEYS[i]
+		var entry := _skill_slot(_action_bar, key.to_upper(), "skill", 66.0, Vector2(BAR_W * 0.5 - 108 + i * 75, 38))
+		entry["slot"].big = true
+		_skill_slots[key] = entry
+	# Roulade, puis la nourriture
+	_skill_slots["roll"] = _skill_slot(_action_bar, "Espace", "roll", 52.0, Vector2(BAR_W - 240, 52))
+	var fx := BAR_W - 160.0
 	for id in FOODS:
-		var cell := _make_slot(Vector2(42, 42))
+		var cell := _make_slot(Vector2(44, 44))
+		cell.position = Vector2(fx, 56)
 		cell.mouse_filter = Control.MOUSE_FILTER_STOP
 		_fill_slot(cell, id, 0)
 		_attach_item_tooltip(cell)
@@ -1190,84 +1465,35 @@ func _build_bottom_bar() -> void:
 		cell.gui_input.connect(func(event: InputEvent):
 			if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 				player.use_item(food_id))
-		foods.add_child(cell)
+		_action_bar.add_child(cell)
 		_food_slots[id] = cell
-	grid.add_child(foods)
-	left_row.add_child(grid)
+		fx += 48.0
 
-	# Panneau droit : attaque et roulade en haut, compétences Q W E en bas
-	var right_box := VBoxContainer.new()
-	right_box.add_theme_constant_override("separation", 4)
-	right_box.position = Vector2(22, 40)
-	right_box.size = Vector2(PANEL_W - 44, 104)
-	right_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	right_panel.add_child(right_box)
-	var top_row := HBoxContainer.new()
-	top_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	top_row.add_theme_constant_override("separation", 6)
-	right_box.add_child(top_row)
-	_attack_slot = _make_slot(Vector2(42, 42))
-	_attack_slot.mouse_filter = Control.MOUSE_FILTER_STOP
-	var attack_key := _outlined(_label("Clic", 11, GOLD))
-	attack_key.position = Vector2(3, 0)
-	_attack_slot.add_child(attack_key)
-	_attack_slot.mouse_entered.connect(func(): _show_tooltip(_attack_tooltip()))
-	_attack_slot.mouse_exited.connect(_hide_tooltip)
-	top_row.add_child(_attack_slot)
-	_skill_slots["rmb"] = _skill_slot(top_row, "Droit", "skill", 42.0)
-	_skill_slots["roll"] = _skill_slot(top_row, "Espace", "roll", 42.0)
-	var skill_row := HBoxContainer.new()
-	skill_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	skill_row.add_theme_constant_override("separation", 4)
-	right_box.add_child(skill_row)
-	for key in Player.SKILL_KEYS:
-		_skill_slots[key] = _skill_slot(skill_row, key.to_upper(), "skill", 40.0)
-
-	# Globes dans les coins, avec leur cadre sculpté par-dessus
+	# Globes de part et d'autre de la plaque
 	_orbs["health"] = _orb(false, Color(0.95, 0.18, 0.14), Color(0.32, 0.02, 0.03), "Vie")
 	_orbs["mana"] = _orb(true, Color(0.25, 0.45, 1.0), Color(0.03, 0.05, 0.3), "Mana")
 
-	# Barre d'expérience fine, tout en bas entre les deux panneaux
-	var xp_bar := Panel.new()
-	xp_bar.anchor_left = 0.0
-	xp_bar.anchor_right = 1.0
-	xp_bar.anchor_top = 1.0
-	xp_bar.anchor_bottom = 1.0
-	xp_bar.offset_left = PANEL_X + PANEL_W - 22
-	xp_bar.offset_right = -(PANEL_X + PANEL_W - 22)
-	xp_bar.offset_top = -13
-	xp_bar.offset_bottom = -3
-	var xp_style := _flat_style(Color(0.03, 0.028, 0.03, 0.95))
-	xp_style.border_color = OrnateFrame.BRONZE_DARK
-	xp_style.set_border_width_all(2)
-	xp_bar.add_theme_stylebox_override("panel", xp_style)
-	xp_bar.mouse_filter = Control.MOUSE_FILTER_STOP
-	xp_bar.mouse_entered.connect(func(): _show_tooltip("[color=#%s]Expérience · niveau %d[/color]\n%s\nTuer des monstres, récolter, fabriquer et rendre des quêtes fait gagner de l'expérience." % [XP_COLOR.to_html(false), player.level, _xp_label.text]))
-	xp_bar.mouse_exited.connect(_hide_tooltip)
-	root.add_child(xp_bar)
-	_xp_fill = ColorRect.new()
-	_xp_fill.color = Color(0.78, 0.62, 0.36)
-	_xp_fill.anchor_bottom = 1.0
-	_xp_fill.offset_left = 2
-	_xp_fill.offset_top = 2
-	_xp_fill.offset_bottom = -2
-	_xp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	xp_bar.add_child(_xp_fill)
-	var ticks := Control.new()
-	ticks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	ticks.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ticks.draw.connect(func():
-		for i in range(1, 20):
-			var x := ticks.size.x * i / 20.0
-			ticks.draw_line(Vector2(x, 1), Vector2(x, ticks.size.y - 1), Color(0, 0, 0, 0.85), 2.0))
-	xp_bar.add_child(ticks)
-	_xp_label = _outlined(_label("", 11, Color.WHITE))
-	_xp_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	_xp_label.offset_left = -100
-	_xp_label.offset_right = 100
-	_xp_label.offset_top = -18
-	_xp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	xp_bar.add_child(_xp_label)
+	# Menus (sac, ateliers, quêtes, destinée) : petit plateau en bas à droite
+	var tray := PanelContainer.new()
+	var tray_style := _frame_style(6.0)
+	tray_style.bg_color = Color(0.06, 0.055, 0.06, 0.92)
+	tray.add_theme_stylebox_override("panel", tray_style)
+	tray.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	tray.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	tray.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	tray.offset_right = -14
+	tray.offset_bottom = -12
+	var menus := GridContainer.new()
+	menus.columns = 2
+	menus.add_theme_constant_override("h_separation", 5)
+	menus.add_theme_constant_override("v_separation", 5)
+	menus.add_child(_menu_button("bag", "Sac (I)", func(): _toggle(_inventory_window)))
+	menus.add_child(_menu_button("hammer", "Ateliers (C)", func(): _toggle(_craft_window)))
+	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
+	menus.add_child(_menu_button("tree", "Table de destinée : métiers et compétences (N)", func(): _toggle(_destiny_window)))
+	tray.add_child(menus)
+	root.add_child(tray)
+	_build_skill_chooser()
 
 
 ## Cadre en fer forgé ancré en bas à gauche (left = true) ou en bas à droite.
@@ -1287,19 +1513,29 @@ func _ornate(kind: String, mirrored: bool, from: Vector2, to: Vector2, left: boo
 
 ## Globe de vie (à gauche) ou de mana (à droite), dans le coin de l'écran.
 func _orb(right: bool, top: Color, bottom: Color, title: String) -> Dictionary:
-	var r := OrnateFrame.ORB_R
-	var c := OrnateFrame.ORB_C
+	var r := ORB_R
 	var holder := Control.new()
-	holder.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT if right else Control.PRESET_BOTTOM_LEFT)
-	var cx := -c.x if right else c.x
-	holder.offset_left = cx - r
-	holder.offset_right = cx + r
-	holder.offset_top = c.y - ORB_FRAME.y - r
-	holder.offset_bottom = c.y - ORB_FRAME.y + r
+	holder.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	var cx := (BAR_W * 0.5 + r - 6.0) * (1.0 if right else -1.0)
+	holder.offset_left = cx - r - 22
+	holder.offset_right = cx + r + 22
+	holder.offset_top = -ORB_Y - r - 22
+	holder.offset_bottom = -ORB_Y + r + 22
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(holder)
+	var frame := OrbFrame.new()
+	frame.radius = r
+	frame.right = right
+	frame.accent = top
+	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.add_child(frame)
 	var orb := ColorRect.new()
 	orb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	orb.offset_left = 22
+	orb.offset_top = 22
+	orb.offset_right = -22
+	orb.offset_bottom = -22
 	var mat := ShaderMaterial.new()
 	mat.shader = Shader.new()
 	mat.shader.code = ORB_SHADER
@@ -1308,9 +1544,7 @@ func _orb(right: bool, top: Color, bottom: Color, title: String) -> Dictionary:
 	orb.material = mat
 	orb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.add_child(orb)
-	var frame := _ornate("orb", right, Vector2(-ORB_FRAME.x if right else 0.0, -ORB_FRAME.y),
-		Vector2(0.0 if right else ORB_FRAME.x, 0), not right)
-	var title_l := _outlined(_label(title.to_upper(), 12, Color(0.85, 0.75, 0.55)))
+	var title_l := _outlined(_label(title.to_upper(), 12, Color(0.9, 0.8, 0.6)))
 	title_l.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	title_l.offset_left = -60
 	title_l.offset_right = 60
@@ -1318,7 +1552,7 @@ func _orb(right: bool, top: Color, bottom: Color, title: String) -> Dictionary:
 	title_l.offset_bottom = -6
 	title_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	holder.add_child(title_l)
-	var label := _outlined(_label("", 17, Color.WHITE))
+	var label := _outlined(_label("", 18, Color.WHITE))
 	label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	label.offset_left = -80
 	label.offset_right = 80
@@ -1329,6 +1563,10 @@ func _orb(right: bool, top: Color, bottom: Color, title: String) -> Dictionary:
 	# Survol : détail de la vie ou du mana
 	var hover := Control.new()
 	hover.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hover.offset_left = 22
+	hover.offset_top = 22
+	hover.offset_right = -22
+	hover.offset_bottom = -22
 	hover.mouse_filter = Control.MOUSE_FILTER_STOP
 	hover.mouse_entered.connect(func():
 		if right:
@@ -1340,36 +1578,48 @@ func _orb(right: bool, top: Color, bottom: Color, title: String) -> Dictionary:
 	return {"mat": mat, "label": label, "frame": frame}
 
 
-## Fiole dessinée : verre sombre, liquide qui baisse avec le nombre de potions, bouchon.
+## Fiole ronde dessinée : verre sombre, liquide qui baisse avec le nombre de potions, bouchon.
 func _flask(parent: Control, item: String, key: String, color: Color) -> Control:
 	var flask := Control.new()
-	flask.custom_minimum_size = Vector2(40, 90)
+	flask.size = Vector2(40, 72)
 	flask.mouse_filter = Control.MOUSE_FILTER_STOP
 	flask.set_meta("item", item)
 	flask.draw.connect(func():
 		var count := player.inventory.count(item) if player else 0
-		var body := Rect2(4, 22, 32, 54)
-		flask.draw_rect(Rect2(14, 10, 12, 14), Color(0.07, 0.07, 0.09))
-		flask.draw_rect(Rect2(12, 2, 16, 10), Color(0.42, 0.28, 0.16))
-		flask.draw_rect(Rect2(12, 2, 16, 10), Color(0, 0, 0, 0.8), false, 1.5)
-		flask.draw_rect(body, Color(0.04, 0.04, 0.06))
+		var c := Vector2(20, 38)
+		var r := 18.0
+		flask.draw_circle(c + Vector2(0, 3), r + 3, Color(0, 0, 0, 0.5))
+		flask.draw_rect(Rect2(14, 8, 12, 14), Color(0.1, 0.1, 0.13))
+		flask.draw_rect(Rect2(14, 8, 12, 14), ActionBar.GOLD_DARK, false, 1.5)
+		flask.draw_rect(Rect2(12, 1, 16, 9), Color(0.45, 0.3, 0.17))
+		flask.draw_rect(Rect2(12, 1, 16, 3), Color(0.6, 0.42, 0.25))
+		flask.draw_circle(c, r, Color(0.04, 0.04, 0.06))
 		var fill := clampf(count / 5.0, 0.0, 1.0)
 		if count > 0:
-			fill = maxf(fill, 0.3)
-		var liquid := Rect2(body.position.x + 3, body.end.y - 3 - (body.size.y - 6) * fill, body.size.x - 6, (body.size.y - 6) * fill)
-		flask.draw_rect(liquid, color.darkened(0.25))
-		flask.draw_rect(Rect2(liquid.position, Vector2(liquid.size.x, minf(4.0, liquid.size.y))), color.lightened(0.25))
-		flask.draw_rect(Rect2(body.position.x + 6, body.position.y + 5, 3, body.size.y - 12), Color(1, 1, 1, 0.18))
+			fill = maxf(fill, 0.35)
+		if fill > 0.0:
+			var level := c.y + r - 2.0 * r * fill
+			var pts := PackedVector2Array()
+			for i in 25:
+				var a := TAU * i / 24.0
+				var p := c + Vector2(cos(a), sin(a)) * (r - 2.5)
+				pts.append(Vector2(p.x, maxf(p.y, level)))
+			flask.draw_colored_polygon(pts, color.darkened(0.2))
+			flask.draw_line(Vector2(c.x - sqrt(maxf(0.0, (r - 2.5) * (r - 2.5) - pow(level - c.y, 2))), level),
+				Vector2(c.x + sqrt(maxf(0.0, (r - 2.5) * (r - 2.5) - pow(level - c.y, 2))), level), color.lightened(0.35), 2.0)
 		var cooldown := player.potion_cooldown / Player.POTION_COOLDOWN if player else 0.0
 		if cooldown > 0.0:
-			flask.draw_rect(Rect2(body.position, Vector2(body.size.x, body.size.y * cooldown)), Color(0, 0, 0, 0.6))
-		flask.draw_rect(body, OrnateFrame.BRONZE_DARK, false, 2.0)
-		flask.draw_rect(body.grow(-2), Color(0, 0, 0, 0.7), false, 1.0)
+			flask.draw_arc(c, r - 1, -PI / 2, -PI / 2 + TAU * cooldown, 24, Color(0, 0, 0, 0.7), 4.0)
+		flask.draw_arc(c + Vector2(-5, -5), r * 0.55, PI * 1.05, PI * 1.45, 8, Color(1, 1, 1, 0.35), 2.0)
+		flask.draw_arc(c, r, 0, TAU, 32, ActionBar.GOLD_DARK, 2.5, true)
+		flask.draw_arc(c, r + 1, 0, TAU, 32, Color(ActionBar.GOLD, 0.6), 1.0, true)
 		var font := flask.get_theme_default_font()
-		flask.draw_string_outline(font, Vector2(0, 90), key, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, 4, Color.BLACK)
-		flask.draw_string(font, Vector2(0, 90), key, HORIZONTAL_ALIGNMENT_CENTER, 40, 12, GOLD)
-		flask.draw_string_outline(font, Vector2(0, 72), str(count), HORIZONTAL_ALIGNMENT_CENTER, 40, 14, 4, Color.BLACK)
-		flask.draw_string(font, Vector2(0, 72), str(count), HORIZONTAL_ALIGNMENT_CENTER, 40, 14, Color.WHITE))
+		flask.draw_string_outline(font, Vector2(0, 46), str(count), HORIZONTAL_ALIGNMENT_CENTER, 40, 15, 4, Color.BLACK)
+		flask.draw_string(font, Vector2(0, 46), str(count), HORIZONTAL_ALIGNMENT_CENTER, 40, 15, Color.WHITE)
+		var badge := Rect2(Vector2(11, 58), Vector2(18, 14))
+		flask.draw_rect(badge, Color(0.06, 0.05, 0.05))
+		flask.draw_rect(badge, ActionBar.GOLD_DARK.lightened(0.15), false, 1.0)
+		flask.draw_string(font, Vector2(11, 69), key, HORIZONTAL_ALIGNMENT_CENTER, 18, 11, ActionSlot.GOLD_LIGHT))
 	flask.mouse_entered.connect(func(): _show_tooltip(_item_tooltip(item)))
 	flask.mouse_exited.connect(_hide_tooltip)
 	flask.gui_input.connect(func(event: InputEvent):
@@ -1428,69 +1678,107 @@ func _attack_tooltip() -> String:
 		weapon_name, roundi(player.get_damage() * basic["power"]), style["cooldown"] / player.attack_speed(), roundi(style["range"])]
 
 
-func _skill_slot(parent: Control, key_text: String, kind: String, slot_size := SLOT_SIZE) -> Dictionary:
-	var slot := _make_slot(Vector2(slot_size, slot_size))
-	var icon: Control = slot.get_node("Icon")
-	var skill_icon: SkillIcon = null
-	if kind == "skill" or kind == "roll":
-		skill_icon = SkillIcon.new()
-		skill_icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		skill_icon.offset_left = 3
-		skill_icon.offset_top = 3
-		skill_icon.offset_right = -3
-		skill_icon.offset_bottom = -3
-		skill_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		if kind == "roll":
-			skill_icon.setup("roll", Color(0.7, 0.85, 1.0))
-		slot.add_child(skill_icon)
-		slot.move_child(skill_icon, 1)
-	else:
-		(icon as TextureRect).texture = GameData.item_icon(kind)
-	var cool := ColorRect.new()
-	cool.color = Color(0, 0, 0, 0.65)
-	cool.anchor_right = 1.0
-	cool.anchor_bottom = 1.0
-	cool.anchor_top = 1.0
-	cool.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	slot.add_child(cool)
-	var key_l := _outlined(_label(key_text, 12, GOLD))
-	key_l.position = Vector2(4, 1)
-	slot.add_child(key_l)
-	var cd := _outlined(_label("", 22, Color.WHITE))
-	cd.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	cd.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	cd.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	slot.add_child(cd)
-	var count: Label = slot.get_node("Count")
-	slot.move_child(count, slot.get_child_count() - 1)
-	if kind == "skill":
-		count.add_theme_color_override("font_color", Color(0.55, 0.7, 1.0))
-	slot.mouse_filter = Control.MOUSE_FILTER_STOP
+func _skill_slot(parent: Control, key_text: String, kind: String, slot_size: float, at: Vector2) -> Dictionary:
+	var slot := ActionSlot.make(slot_size, key_text)
+	slot.position = at
+	if kind == "roll":
+		(slot.icon as SkillIcon).setup("roll", Color(0.7, 0.85, 1.0))
 	slot.mouse_entered.connect(_on_slot_hover.bind(kind, key_text))
 	slot.mouse_exited.connect(_hide_tooltip)
-	slot.gui_input.connect(_on_slot_input.bind(kind, key_text))
+	slot.pressed.connect(func():
+		if kind == "roll":
+			player.roll(Vector3.ZERO)
+		else:
+			player.use_ability(_slot_key(key_text)))
+	if kind == "skill" and key_text.length() == 1:
+		slot.alt_pressed.connect(_open_skill_chooser.bind(_slot_key(key_text), slot))
 	parent.add_child(slot)
-	return {"cool": cool, "label": cd, "count": count, "icon": skill_icon, "slot": slot}
+	return {"slot": slot, "icon": slot.icon}
+
+
+## Choix de la compétence d'un emplacement (clic droit sur Q, W ou E) : deux compétences au choix.
+func _build_skill_chooser() -> void:
+	_skill_chooser = PanelContainer.new()
+	var style := _frame_style(10.0)
+	style.border_color = GOLD
+	style.bg_color = Color(0.05, 0.045, 0.05, 0.97)
+	_skill_chooser.add_theme_stylebox_override("panel", style)
+	_skill_chooser.visible = false
+	_skill_chooser.z_index = 50
+	root.add_child(_skill_chooser)
+
+
+func _open_skill_chooser(key: String, slot: Control) -> void:
+	_hide_tooltip()
+	_clear(_skill_chooser)
+	var index := Player.SKILL_KEYS.find(key)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.add_child(_label("Compétence %s : choisis-en une" % key.to_upper(), 15, GOLD))
+	var options := ClassData.slot_options(GameData.selected_hero, index)
+	for option in 2:
+		var skill: Dictionary = ClassData.SKILLS[options[option]]
+		var unlock: int = 1 if option == 0 else ClassData.ALT_UNLOCK[index]
+		var chosen: bool = player.skill_choice[index] == option
+		var button := Button.new()
+		button.custom_minimum_size = Vector2(360, 64)
+		var bstyle := _flat_style(Color(0.16, 0.11, 0.06, 0.95) if chosen else Color(0.08, 0.07, 0.07, 0.95))
+		bstyle.border_color = GOLD if chosen else Color(0.3, 0.25, 0.18)
+		bstyle.set_border_width_all(2)
+		button.add_theme_stylebox_override("normal", bstyle)
+		var hover := bstyle.duplicate() as StyleBoxFlat
+		hover.border_color = ActionSlot.GOLD_LIGHT
+		button.add_theme_stylebox_override("hover", hover)
+		button.add_theme_stylebox_override("pressed", hover)
+		var row := HBoxContainer.new()
+		row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		row.offset_left = 8
+		row.offset_right = -8
+		row.add_theme_constant_override("separation", 10)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var icon := SkillIcon.new()
+		icon.custom_minimum_size = Vector2(48, 48)
+		icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		icon.setup(skill["glyph"], skill["color"])
+		icon.set_dimmed(player.level < unlock)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(icon)
+		var text := RichTextLabel.new()
+		text.bbcode_enabled = true
+		text.fit_content = true
+		text.scroll_active = false
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		text.add_theme_font_size_override("normal_font_size", 13)
+		var status := "[color=#9ad070]équipée[/color]" if chosen else ("[color=#e06050]niveau %d[/color]" % unlock if player.level < unlock else "[color=#a8a090]clic pour équiper[/color]")
+		text.text = "[color=#%s][font_size=16]%s[/font_size][/color]  %s\n[color=#c8c0b0]%s[/color]" % [skill["color"].lightened(0.3).to_html(false), skill["name"], status, skill["desc"]]
+		row.add_child(text)
+		button.add_child(row)
+		button.custom_minimum_size.x = 420
+		var pick := option
+		button.pressed.connect(func():
+			if player.choose_skill(index, pick):
+				_skill_chooser.visible = false)
+		box.add_child(button)
+	box.add_child(_label("Clic droit sur Q, W ou E pour changer · la touche lance la compétence", 12, TEXT_DIM))
+	_skill_chooser.add_child(box)
+	_skill_chooser.visible = true
+	_skill_chooser.reset_size()
+	var at := slot.global_position + Vector2(slot.size.x * 0.5, 0)
+	_skill_chooser.position = Vector2(clampf(at.x - _skill_chooser.size.x * 0.5, 8, root.size.x - _skill_chooser.size.x - 8), at.y - _skill_chooser.size.y - 18)
 
 
 func _on_slot_hover(kind: String, key_text: String) -> void:
 	if kind == "skill":
-		_show_tooltip(_skill_tooltip(player.skill_for_key(_slot_key(key_text)), "Clic droit" if key_text == "Droit" else key_text))
+		var text := _skill_tooltip(player.skill_for_key(_slot_key(key_text)), "Clic droit" if key_text == "Droit" else key_text)
+		if key_text.length() == 1:
+			text += "\n[color=#%s]Clic droit : changer de compétence[/color]" % GOLD.to_html(false)
+		_show_tooltip(text)
 	elif kind == "roll":
 		_show_tooltip("[font_size=19][color=#%s]Roulade[/color][/font_size]  [color=#%s](Espace)[/color]\nRoule vers la souris. Tu es invulnérable pendant la roulade : parfait pour éviter un coup quand un monstre prend son élan (zone rouge)." % [GOLD.to_html(false), TEXT_DIM.to_html(false)])
 	else:
 		_show_tooltip(_item_tooltip(kind))
-
-
-func _on_slot_input(event: InputEvent, kind: String, key_text: String) -> void:
-	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
-		return
-	if kind == "roll":
-		player.roll(Vector3.ZERO)
-	elif kind == "skill":
-		player.use_ability(_slot_key(key_text))
-	else:
-		player.use_item(kind)
 
 
 func _build_inventory() -> void:
@@ -1740,6 +2028,12 @@ func _build_destiny() -> void:
 	player.profession_changed.connect(func(_id: String):
 		if _destiny_window.visible:
 			_destiny.refresh())
+	player.skills_changed.connect(func():
+		if _destiny_window.visible:
+			_destiny.refresh())
+	var night := _frame_style(14.0)
+	night.bg_color = Color(0.035, 0.04, 0.07, 0.97)
+	_destiny_window.add_theme_stylebox_override("panel", night)
 
 
 func _window(title: String, size: Vector2, left: bool) -> PanelContainer:

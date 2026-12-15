@@ -238,11 +238,11 @@ func take_damage(amount: float, source: Node = null, crit := false) -> void:
 		return
 	_last_attacker = source
 	var shown := amount * damage_taken_factor()
-	if crit:
-		FloatingText.spawn(self, "-%d !" % roundi(shown), Color(1.0, 0.75, 0.15), 1.5)
-	else:
-		FloatingText.spawn(self, "-%d" % roundi(shown), Color(1.0, 0.92, 0.5))
+	FloatingText.damage(self, shown, crit)
 	_flash()
+	if source is Player:
+		CombatFx.hit(self, shown, crit)
+		(source as Player).hit_landed.emit(shown, crit)
 	if source is Player and not is_in_combat():
 		_target = source
 		state = State.CHASE
@@ -660,10 +660,12 @@ func _on_died() -> void:
 		var carcass := Carcass.create(self, hide_id, loot[hide_id])
 		get_parent().add_child(carcass)
 		carcass.global_position = global_position
-	if killer is Player and not drops.is_empty():
-		(killer as Player).receive_loot(drops)
+	if killer is Player:
+		if not drops.is_empty():
+			(killer as Player).receive_loot(drops)
 		(killer as Player).gain_xp(xp, self)
 		(killer as Player).on_mob_killed(self)
+		CombatFx.kill(self, is_boss() or tier >= 4)
 	_death_puff()
 	model.visible = false
 	bar.visible = false

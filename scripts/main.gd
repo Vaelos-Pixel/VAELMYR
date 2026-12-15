@@ -292,14 +292,17 @@ func zone_tint_white(point: Vector3) -> bool:
 ## Neige qui tombe autour de la caméra : fins flocons nombreux, gros flocons lents au premier plan.
 func _add_snow() -> void:
 	var layers := [
-		["SnowFine", Snow.create(28.0, 3500, 0.06, 2.2, 0.5)],
-		["SnowSoft", Snow.create(18.0, 450, 0.17, 1.2, 1.2)],
+		["SnowFine", Snow.create(42.0, 7000, 0.065, 2.2, 0.5)],
+		["SnowSoft", Snow.create(26.0, 900, 0.17, 1.2, 1.2)],
 	]
 	for layer in layers:
 		var particles: GPUParticles3D = layer[1]
 		particles.name = layer[0]
 		$CameraRig.add_child(particles)
 		particles.top_level = true
+		# La neige suit la caméra : les flocons bougent avec elle, il en tombe donc partout à l'écran,
+		# même quand on court (avant, la zone d'arrivée restait vide le temps que les flocons tombent).
+		particles.local_coords = true
 		_snow_layers.append(particles)
 
 
@@ -310,7 +313,7 @@ func _process(_delta: float) -> void:
 	var gust := 1.0 + (0.8 if c.z < -60.0 else 0.0)
 	var wind := Vector3((0.25 + 0.2 * sin(t * 0.23)) * gust, -1.0, 0.12 * sin(t * 0.17 + 1.0) * gust)
 	for particles in _snow_layers:
-		particles.global_position = Vector3(c.x, 14.0, c.z)
+		particles.global_position = Vector3(c.x, 14.0, c.z - 4.0)
 		(particles.process_material as ParticleProcessMaterial).direction = wind
 
 

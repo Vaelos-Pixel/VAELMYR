@@ -27,6 +27,11 @@ signal level_up(level: int)
 signal zone_changed(zone: Dictionary)
 signal buffs_changed
 signal profession_changed(id: String)
+signal skills_changed
+signal skill_used(key: String)
+signal hit_landed(damage: float, crit: bool) ## pour le compteur de combo
+signal took_hit(amount: float)
+signal killed_mob(mob: Node)
 
 const BASE_DAMAGE := 5.0
 const BASE_MAX_HEALTH := 100.0
@@ -80,6 +85,7 @@ var _target: Node3D = null
 var _gather_elapsed := 0.0
 var _is_gathering := false
 var _gather_family := "" ## ressource en cours de récolte (anim et outil)
+var skill_choice: Array[int] = [0, 0, 0] ## compétence équipée par emplacement Q W E
 var professions := {} ## métier -> {level, xp}
 var tool_visuals := {} ## hatchet / pickaxe / sickle / knife / rod -> maillage dans la main
 var _gather_checked: Node = null
@@ -178,7 +184,8 @@ func roll(direction: Vector3) -> void:
 	_snow_puff(0.6)
 
 
-## Compétences de la classe : 6 (Q W E R T F) + le clic droit. Elles se débloquent avec le niveau.
+## Compétences de la classe : 6 au total, mais 3 jouables à la fois (Q W E) + le clic droit.
+## skill_choice[i] = 0 ou 1 : laquelle des deux compétences de l'emplacement est équipée.
 func skill_set() -> Array:
 	return ClassData.kit(GameData.selected_hero)["skills"]
 
@@ -187,12 +194,28 @@ func skill_for_key(key: String) -> String:
 	if key == "rmb":
 		return ClassData.kit(GameData.selected_hero)["rmb"]
 	var index := SKILL_KEYS.find(key)
-	return skill_set()[index] if index >= 0 else ""
+	if index < 0:
+		return ""
+	return ClassData.slot_options(GameData.selected_hero, index)[skill_choice[index]]
 
 
 func skill_unlock_level(key: String) -> int:
 	var index := SKILL_KEYS.find(key)
-	return ClassData.UNLOCK_LEVELS[index] if index >= 0 else 1
+	if index < 0 or skill_choice[index] == 0:
+		return 1
+	return ClassData.ALT_UNLOCK[index]
+
+
+## Équipe l'une des deux compétences d'un emplacement (comme le choix de sort d'Albion).
+func choose_skill(slot: int, option: int) -> bool:
+	if slot < 0 or slot > 2 or option < 0 or option > 1:
+		return false
+	if option == 1 and level < ClassData.ALT_UNLOCK[slot]:
+		message.emit("Se débloque au niveau %d." % ClassData.ALT_UNLOCK[slot])
+		return false
+	skill_choice[slot] = option
+	skills_changed.emit()
+	return true
 
 
 func skill_cooldown(skill_id: String) -> float:
@@ -238,6 +261,8 @@ func use_ability(key: String, point: Variant = null, picked: Mob = null) -> bool
 		_break_camouflage()
 	if picked and _target == null and skill["kind"] in ["strike", "shot", "shadowstrike", "mark", "taunt", "charge"]:
 		_target = picked
+	skill_used.emit(key)
+	CombatFx.cast_flash(self, skill["color"])
 	return true
 
 
@@ -828,6 +853,7 @@ func _finish_quest(quest_id: String) -> void:
 
 func on_mob_killed(mob: Node) -> void:
 	_count_step("kill", mob.get("mob_id"), 1)
+	killed_mob.emit(mob)
 	# Enchaîne sur un autre monstre qui nous attaque
 	if _target == mob or _target == null:
 		var next := _nearest_attacker(7.0)
@@ -950,7 +976,8 @@ func gather_problem(node: ResourceNode) -> String:
 ## État à sauvegarder.
 func to_save() -> Dictionary:
 	return {"inventory": inventory.items.duplicate(), "equipment": equipment.duplicate(), "quests": quests.duplicate(true),
-		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true)}
+		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true),
+		"skill_choice": skill_choice.duplicate()}
 
 
 func load_save(data: Dictionary) -> void:
@@ -968,6 +995,9 @@ func load_save(data: Dictionary) -> void:
 			equipment[slot] = gear[slot]
 	level = clampi(int(data.get("level", 1)), 1, GameData.MAX_LEVEL)
 	xp = int(data.get("xp", 0))
+	var choice: Array = data.get("skill_choice", [0, 0, 0])
+	for i in mini(3, choice.size()):
+		skill_choice[i] = clampi(int(choice[i]), 0, 1)
 	var saved_prof: Dictionary = data.get("professions", {})
 	for id in saved_prof:
 		if Professions.LIST.has(id):
@@ -1049,6 +1079,7 @@ func take_damage(amount: float, source: Node = null) -> void:
 	health.damage(amount)
 	FloatingText.spawn(self, "-%d" % roundi(amount), Color(1.0, 0.35, 0.3))
 	_shake_camera(0.18)
+	took_hit.emit(amount)
 	if source is Node3D and not buffs.get("bastion", {}).get("cc_immune", false):
 		var away := global_position - (source as Node3D).global_position
 		away.y = 0.0
@@ -1493,6 +1524,7 @@ func _update_pending_hit(delta: float) -> void:
 	if _flat_distance(mob.global_position) > _reach(mob) + 0.8:
 		return  # la cible s'est éloignée : coup dans le vide
 	effects["knockback"] = style.get("knockback", 3.0) * (1.8 if power else 1.0)
+	CombatFx.swing(self, mob.global_position - global_position, Color(1.0, 0.8, 0.45) if power else Color(1.0, 0.95, 0.85), power)
 	apply_hit(mob, damage, effects, global_position)
 	_shake_camera(0.1 if not power else 0.22)
 	if power:

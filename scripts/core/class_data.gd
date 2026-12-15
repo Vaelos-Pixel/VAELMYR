@@ -12,8 +12,18 @@ extends RefCounted
 ## et la Menace sert à attirer et garder les monstres sur soi.
 
 const HEAL_POWER := 1.5
-const SKILL_KEYS := ["q", "w", "e", "r", "t", "f"]
-const UNLOCK_LEVELS := [1, 1, 1, 3, 5, 8] ## niveau requis pour chaque emplacement de compétence
+## Trois compétences jouables à la fois (Q W E), comme dans Albion : chaque emplacement propose
+## deux compétences au choix. La 1re est connue d'emblée, la 2de se débloque au niveau ALT_UNLOCK.
+const SKILL_KEYS := ["q", "w", "e"]
+const ALL_SKILL_LABELS := ["Q", "W", "E", "Q", "W", "E"] ## emplacement de chacune des 6 compétences du kit
+const UNLOCK_LEVELS := [1, 1, 1, 3, 5, 8] ## niveau requis pour chacune des 6 compétences du kit
+const ALT_UNLOCK := [3, 5, 8]
+
+
+## Les deux compétences au choix pour l'emplacement slot (0 = Q, 1 = W, 2 = E).
+static func slot_options(hero: String, slot: int) -> Array:
+	var skills: Array = kit(hero)["skills"]
+	return [skills[slot], skills[slot + 3]]
 
 ## Attaque de base (clic gauche) : cadence, portée, puissance, projectile.
 const BASIC := {

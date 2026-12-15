@@ -15,6 +15,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	CombatFx.hitstop_enabled = false
 	await physics_frame
 	player = main.get_node("Player")
 	_check(GameData.ITEMS.has("hatchet_4") and GameData.ITEMS.has("plank_3") and GameData.ITEMS.has("fish_4"), "objets par tiers générés")
@@ -142,8 +143,17 @@ func _run() -> void:
 	_check(player.is_dashing(), "Charge du Rempart")
 	await _wait_until(func() -> bool: return not player.is_dashing(), 2.0)
 	player.mana = player.max_mana
-	player.use_ability("t")
+	_check(Player.SKILL_KEYS.size() == 3, "3 compétences jouables (Q W E)")
+	_check(player.choose_skill(1, 1) and player.skill_for_key("w") == "g_egide", "Égide choisie à la place de Bastion sur W")
+	player.use_ability("w")
 	_check(player.shield > 0.0, "Égide Protectrice : bouclier")
+	_check(player.to_save()["skill_choice"] == [0, 1, 0], "choix des compétences sauvegardé")
+	var hud_node: Node = main.get_node_or_null("HUD")
+	if hud_node == null:
+		for child in main.get_children():
+			if child.get("_combo") != null:
+				hud_node = child
+	_check(hud_node != null and int(hud_node.get("_combo_best")) > 0, "compteur de combo")
 	# Toutes les classes : chaque kit a 6 compétences et 3 passifs valides
 	var kits_ok := true
 	for hero_id in ClassData.KITS:
