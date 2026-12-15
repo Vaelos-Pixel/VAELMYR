@@ -1,0 +1,5 @@
+# Godot
+.godot/
+export_presets.cfg
+/build/
+.DS_Store
