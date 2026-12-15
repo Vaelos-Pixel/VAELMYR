@@ -642,6 +642,105 @@ def anim_select(arm):
         })
 
 
+def anim_roll(arm):
+    """Roulade avant : le corps se met en boule et tourne d'un tour complet (0,6 s)."""
+    new_action(arm, "roll")
+    n = 18
+    for f in range(0, n + 1):
+        t = f / n
+        tuck = math.sin(t * math.pi)  # 0 -> 1 -> 0
+        spin = -360.0 * min(1.0, max(0.0, (t - 0.08) / 0.84))
+        pose(arm, f, {
+            "hips": [(X, spin)],
+            "spine": [(X, -45 * tuck)],
+            "head": [(X, -35 * tuck)],
+            "thigh.L": [(X, 110 * tuck)],
+            "thigh.R": [(X, 100 * tuck)],
+            "shin.L": [(X, -130 * tuck)],
+            "shin.R": [(X, -125 * tuck)],
+            "upper_arm.L": [(X, 70 * tuck), (Y, -10)],
+            "upper_arm.R": [(X, 70 * tuck), (Y, 10)],
+            "forearm.L": [(X, 20 + 90 * tuck)],
+            "forearm.R": [(X, 20 + 90 * tuck)],
+            "cape": [(X, -20 - 40 * tuck)],
+        }, hips_z=-0.42 * tuck)
+
+
+def _attack_keys(arm, name, keys, legs=True):
+    new_action(arm, name)
+    for f, rots, hz in keys:
+        if legs:
+            rots.setdefault("thigh.L", [(X, 22)])
+            rots.setdefault("thigh.R", [(X, -14)])
+            rots.setdefault("shin.L", [(X, -18)])
+            rots.setdefault("shin.R", [(X, -6)])
+        pose(arm, f, rots, hips_z=hz)
+
+
+def anim_attacks(arm, style):
+    """Deux attaques de base enchaînables (attack1, attack2), selon le style de la classe."""
+    if style == "melee":  # coup diagonal puis coup horizontal
+        _attack_keys(arm, "attack1", [
+            (0, {"upper_arm.R": [(X, 20)], "forearm.R": [(X, 20)], "spine": [(Z, 0)]}, 0.0),
+            (5, {"upper_arm.R": [(X, 170), (Y, 25)], "forearm.R": [(X, 35)], "spine": [(Z, 25), (X, 6)],
+                 "upper_arm.L": [(X, 30)], "forearm.L": [(X, 40)], "cape": [(X, -10)]}, -0.02),
+            (9, {"upper_arm.R": [(X, 40), (Y, -20)], "forearm.R": [(X, 10)], "spine": [(Z, -25), (X, -14)],
+                 "upper_arm.L": [(X, -10)], "forearm.L": [(X, 30)], "cape": [(X, -25)]}, -0.07),
+            (14, {"upper_arm.R": [(X, 30), (Y, -10)], "forearm.R": [(X, 20)], "spine": [(Z, -18), (X, -10)],
+                  "cape": [(X, -18)]}, -0.06),
+            (20, {"upper_arm.R": [(X, 20)], "forearm.R": [(X, 20)]}, 0.0),
+        ])
+        _attack_keys(arm, "attack2", [
+            (0, {"upper_arm.R": [(X, 20)], "forearm.R": [(X, 20)]}, 0.0),
+            (5, {"upper_arm.R": [(X, 95), (Z, -70)], "forearm.R": [(X, 30)], "spine": [(Z, -35)],
+                 "upper_arm.L": [(X, 40)], "forearm.L": [(X, 50)]}, -0.03),
+            (9, {"upper_arm.R": [(X, 95), (Z, 70)], "forearm.R": [(X, 5)], "spine": [(Z, 40), (X, -10)],
+                 "upper_arm.L": [(X, -10)], "cape": [(X, -22)]}, -0.07),
+            (14, {"upper_arm.R": [(X, 70), (Z, 50)], "forearm.R": [(X, 15)], "spine": [(Z, 28), (X, -8)]}, -0.05),
+            (20, {"upper_arm.R": [(X, 20)], "forearm.R": [(X, 20)]}, 0.0),
+        ])
+    elif style == "dual":  # deux estocs rapides, une main puis l'autre
+        for name, side, other in (("attack1", "R", "L"), ("attack2", "L", "R")):
+            sgn = 1 if side == "R" else -1
+            _attack_keys(arm, name, [
+                (0, {f"upper_arm.{side}": [(X, 25)], f"forearm.{side}": [(X, 40)]}, 0.0),
+                (4, {f"upper_arm.{side}": [(X, 40), (Y, 10 * sgn)], f"forearm.{side}": [(X, 110)],
+                     "spine": [(Z, 20 * sgn)], f"upper_arm.{other}": [(X, 30)], f"forearm.{other}": [(X, 70)]}, -0.03),
+                (7, {f"upper_arm.{side}": [(X, 100)], f"forearm.{side}": [(X, 0)], "spine": [(Z, -22 * sgn), (X, -16)],
+                     f"upper_arm.{other}": [(X, -15)], f"forearm.{other}": [(X, 60)], "cape": [(X, -25)]}, -0.08),
+                (11, {f"upper_arm.{side}": [(X, 80)], f"forearm.{side}": [(X, 10)], "spine": [(Z, -14 * sgn), (X, -10)]}, -0.06),
+                (16, {f"upper_arm.{side}": [(X, 25)], f"forearm.{side}": [(X, 40)]}, 0.0),
+            ])
+    elif style == "bow":  # bras gauche tendu avec l'arc, main droite qui tire la corde
+        for name, pull in (("attack1", 1.0), ("attack2", 1.15)):
+            _attack_keys(arm, name, [
+                (0, {"upper_arm.L": [(X, 10)], "forearm.L": [(X, 14)]}, 0.0),
+                (5, {"upper_arm.L": [(X, 82), (Z, 12)], "forearm.L": [(X, -70)], "spine": [(Z, 30)], "head": [(Z, -25)],
+                     "upper_arm.R": [(X, 85), (Z, -20)], "forearm.R": [(X, 60)]}, -0.02),
+                (11, {"upper_arm.L": [(X, 84), (Z, 12)], "forearm.L": [(X, -72)], "spine": [(Z, 32), (X, 4)], "head": [(Z, -28)],
+                      "upper_arm.R": [(X, 80), (Z, -55 * pull)], "forearm.R": [(X, 130)]}, -0.03),
+                (13, {"upper_arm.L": [(X, 84), (Z, 12)], "forearm.L": [(X, -72)], "spine": [(Z, 30), (X, 8)], "head": [(Z, -26)],
+                      "upper_arm.R": [(X, 70), (Z, -75)], "forearm.R": [(X, 40)], "cape": [(X, -14)]}, -0.02),
+                (22, {"upper_arm.L": [(X, 10)], "forearm.L": [(X, 14)]}, 0.0),
+            ])
+    else:  # "cast" : bâton levé puis pointé vers la cible
+        for name, lift in (("attack1", 1.0), ("attack2", 0.8)):
+            _attack_keys(arm, name, [
+                (0, {"upper_arm.R": [(Y, 4), (X, 12)], "forearm.R": [(X, 22)]}, 0.0),
+                (6, {"upper_arm.R": [(X, 150 * lift), (Y, 15)], "forearm.R": [(X, 30)], "spine": [(X, 10), (Z, 15)],
+                     "head": [(X, -10)], "upper_arm.L": [(X, 60)], "forearm.L": [(X, 70)], "cape": [(X, -6)]}, 0.0),
+                (10, {"upper_arm.R": [(X, 75)], "forearm.R": [(X, 5)], "spine": [(X, -16), (Z, -10)],
+                      "upper_arm.L": [(X, 85), (Z, 20)], "forearm.L": [(X, 10)], "cape": [(X, -26)]}, -0.06),
+                (16, {"upper_arm.R": [(X, 65)], "forearm.R": [(X, 10)], "spine": [(X, -10)],
+                      "upper_arm.L": [(X, 60), (Z, 15)], "forearm.L": [(X, 20)]}, -0.04),
+                (24, {"upper_arm.R": [(Y, 4), (X, 12)], "forearm.R": [(X, 22)]}, 0.0),
+            ])
+
+
+ATTACK_STYLE = {"gardien": "melee", "berserker": "melee", "assassin": "dual", "archer": "bow",
+                "mage": "cast", "pretre": "cast", "garde": "melee"}
+
+
 def build_class(name, bake=True):
     out_dir = OUT_DIR
     builder = BUILDERS.get(name)
@@ -663,6 +762,8 @@ def build_class(name, bake=True):
     anim_run(arm)
     anim_work(arm)
     anim_select(arm)
+    anim_roll(arm)
+    anim_attacks(arm, ATTACK_STYLE.get(name, "melee"))
     if bake:
         vlib.painted_bake(objs, f"hero_{name}", size=1024, height=2.0, rest_armature=arm)
     arm.animation_data.action = bpy.data.actions["idle"]
@@ -692,4 +793,5 @@ def main():
         bpy.ops.render.render(write_still=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

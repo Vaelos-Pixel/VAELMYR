@@ -53,6 +53,28 @@ func _run() -> void:
 	var before := player.health.current
 	player.use_item("potion_health")
 	_check(player.health.current > before and player.inventory.count("potion_health") == 0, "potion bue")
+	# Roulade : invulnérable pendant la roulade
+	var hp := player.health.current
+	player.roll(Vector3(1, 0, 0))
+	_check(player.is_rolling(), "roulade lancée")
+	player.take_damage(10.0)
+	_check(player.health.current == hp, "invulnérable pendant la roulade")
+	await _wait_until(func() -> bool: return not player.is_rolling(), 2.0)
+
+	# Quête de classe (Gardien) : pierres, 3 loups, puis forger la lame chez Brann
+	_check(player.quest.get("id", "") == "gardien" and player.quest_status().get("type", "") == "gather", "quête de classe donnée")
+	player.inventory.add("stone", 8)
+	_check(player.quest_status().get("type", "") == "kill", "étape « vaincre des loups »")
+	for i in 3:
+		player.on_mob_killed(_nearest("wolf"))
+	_check(player.quest_status().get("type", "") == "craft", "étape « forger l'arme »")
+	player.inventory.add("plank", 2)
+	player.inventory.add("wolf_fang", 3)
+	player.interact(artisan)
+	await _wait_until(func() -> bool: return player.is_near_crafting_station(), 20.0)
+	_check(player.craft("lame_gardien"), "lame du Gardien forgée")
+	_check(player.quest["done"] and player.equipment["weapon"] == "lame_gardien", "quête terminée, arme équipée")
+	_check(not player.can_craft("arc_chasseur"), "arme d'une autre classe refusée")
 	_check(SaveData.validate_name("Ab") != "" and SaveData.validate_name("Héros_01") == "", "validation du nom")
 
 	print("Inventaire final : ", player.inventory.items, "  vie : ", player.health.current)

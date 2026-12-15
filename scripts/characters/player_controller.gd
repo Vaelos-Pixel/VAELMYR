@@ -3,6 +3,7 @@ extends Node
 ## Transforme la souris et le clavier en commandes pour le Player.
 ## Clic gauche : se déplacer, récolter, attaquer ou utiliser l'établi.
 ## Garder le clic enfoncé sur le sol : le personnage suit la souris.
+## Espace : roulade vers la souris.
 
 const CLICK_MASK := 1 | 4 | 8 ## couches : monde, monstres, interactifs
 
@@ -25,6 +26,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		player.use_item("potion_health")
 	elif event.is_action_pressed("potion_mana"):
 		player.use_item("potion_mana")
+	elif event.is_action_pressed("roll"):
+		_follow_mouse = false
+		var hit := _raycast(player.get_viewport().get_mouse_position())
+		var direction := Vector3.ZERO
+		if not hit.is_empty():
+			direction = hit["position"] - player.global_position
+		player.roll(direction)
 
 
 func _physics_process(_delta: float) -> void:

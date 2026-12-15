@@ -57,35 +57,52 @@ def ring(bm, r_in, r_out, h, segs=8, z=0.0, color="stone", top_color=None):
 # --- Ressources et établi ----------------------------------------------------
 
 def make_tree(mat, seed=7):
+    """Sapin enneigé : tronc, étages d'aiguilles dentelés, neige posée sur chaque étage."""
     rng = random.Random(seed)
     bm = bmesh.new()
-    segs, rings_n, height = 6, 4, 1.7
-    rings_v = []
-    for r in range(rings_n + 1):
-        t = r / rings_n
-        radius = 0.26 - 0.12 * t + (0.08 if r == 0 else 0.0)
-        off = Vector((0.06 * math.sin(t * 2.2), 0.04 * t, t * height))
-        rings_v.append([bm.verts.new(off + Vector((math.cos(a) * radius, math.sin(a) * radius, 0)))
-                        for a in (s / segs * math.tau + (0.2 if r % 2 else 0.0) for s in range(segs))])
-    trunk = []
-    for r in range(rings_n):
-        a, b = rings_v[r], rings_v[r + 1]
-        for s in range(segs):
-            trunk.append(bm.faces.new((a[s], a[(s + 1) % segs], b[(s + 1) % segs], b[s])))
-    for i, f in enumerate(trunk):
-        paint(bm, [f], "bark_dark" if (i + i // segs) % 3 == 0 else "bark")
-    for center, radius, squash in [
-        (Vector((0.05, 0.0, 2.15)), 1.15, 0.8),
-        (Vector((0.55, 0.25, 2.45)), 0.7, 0.85),
-        (Vector((-0.5, -0.2, 2.55)), 0.72, 0.85),
-        (Vector((0.0, 0.05, 3.05)), 0.8, 0.9),
-    ]:
-        verts = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=radius)["verts"]
-        jitter(verts, radius * 0.08, rng)
-        for v in verts:
-            v.co.z *= squash
-            v.co += center
-        shade_by_normal(bm, faces_of(verts), "leaf_light", "leaf", "leaf_dark", rng, up=0.55, down=-0.1)
+    cyl(bm, 0.2, 0.14, 0.9, 6, (0, 0, 0), "bark_dark")
+    tiers = [(0.55, 1.45, 1.35), (1.35, 1.15, 1.2), (2.1, 0.85, 1.05), (2.75, 0.55, 0.95)]
+    segs = 9
+    for i, (z, r, h) in enumerate(tiers):
+        ring = []
+        for k in range(segs):
+            a = k / segs * math.tau + i * 0.35
+            rr = r * rng.uniform(0.86, 1.08)
+            ring.append(bm.verts.new((math.cos(a) * rr, math.sin(a) * rr, z - rng.uniform(0.0, 0.18))))
+        # pointes entre les sommets du bord (aiguilles qui retombent)
+        tips = []
+        for k in range(segs):
+            a = (k + 0.5) / segs * math.tau + i * 0.35
+            rr = r * 0.78
+            tips.append(bm.verts.new((math.cos(a) * rr, math.sin(a) * rr, z + 0.12)))
+        top = bm.verts.new((0, 0, z + h))
+        mid = bm.verts.new((0, 0, z + 0.1))
+        for k in range(segs):
+            n = (k + 1) % segs
+            f1 = bm.faces.new((ring[k], tips[k], top))
+            f2 = bm.faces.new((tips[k], ring[n], top))
+            f3 = bm.faces.new((ring[k], mid, ring[n], tips[k]))
+            for f in (f1, f2):
+                f.normal_update()
+                paint(bm, [f], rng.choice(("pine", "pine", "pine_light")))
+            paint(bm, [f3], "pine_dark")
+        # neige : une calotte irrégulière sur le haut de l'étage
+        cap = []
+        cz = z + h * 0.55
+        cr = r * 0.52
+        for k in range(segs):
+            a = k / segs * math.tau + i * 0.35 + 0.17
+            rr = cr * rng.uniform(0.85, 1.12)
+            cap.append(bm.verts.new((math.cos(a) * rr, math.sin(a) * rr, cz - rng.uniform(0.0, 0.12))))
+        ctop = bm.verts.new((0, 0, z + h + 0.03))
+        for k in range(segs):
+            f = bm.faces.new((cap[k], cap[(k + 1) % segs], ctop))
+            paint(bm, [f], "snow")
+        # rebord de neige sur les pointes basses
+        for k in range(0, segs, 2):
+            v = tips[k].co
+            box(bm, (0.22, 0.22, 0.06), (v.x * 1.05, v.y * 1.05, v.z + 0.02), "snow", rot=(0, 0, rng.uniform(0, 3)))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return vlib.new_object("Tree", bm, mat)
 
 
@@ -299,6 +316,94 @@ def limb_c(bm, a, b, r, color):
     return vlib.limb(bm, a, b, r, r, 5, color)
 
 
+WALL_RADIUS = 20.9
+GATE_ANGLES = (0, 180, 270)  # est, ouest, sud (comme les routes)
+GATE_HALF_GAP = 2.7          # demi-ouverture d'une porte, en mètres
+
+
+def _in_gate(angle_deg, radius):
+    for g in GATE_ANGLES:
+        diff = (angle_deg - g + 180) % 360 - 180
+        if abs(math.radians(diff) * radius) < GATE_HALF_GAP:
+            return True
+    return False
+
+
+def make_palisade(mat, seed=31):
+    """Palissade de pieux autour de la ville, poutres, tours de guet aux coins et congères."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    R = WALL_RADIUS
+    n = int(math.tau * R / 0.42)
+    for k in range(n):
+        ang = k / n * 360.0
+        if _in_gate(ang, R):
+            continue
+        a = math.radians(ang)
+        x, y = math.cos(a) * R, math.sin(a) * R
+        h = rng.uniform(2.3, 2.75)
+        cyl(bm, 0.17, 0.16, h, 6, (x, y, 0), rng.choice(("timber", "plank_dark", "timber")))
+        cyl(bm, 0.16, 0.0, 0.35, 6, (x, y, h), "plank_dark")
+        if rng.random() < 0.55:
+            cyl(bm, 0.12, 0.0, 0.2, 6, (x, y, h + 0.08), "snow")
+    # Poutres horizontales (côté intérieur), par tronçons
+    step = 6
+    for k in range(0, 360, step):
+        a0, a1 = math.radians(k), math.radians(k + step)
+        mid = math.radians(k + step / 2)
+        if _in_gate(k, R) or _in_gate(k + step, R) or _in_gate(k + step / 2, R):
+            continue
+        length = 2 * (R - 0.25) * math.sin((a1 - a0) / 2) + 0.05
+        for z in (0.75, 1.9):
+            c = Vector((math.cos(mid), math.sin(mid), 0)) * (R - 0.25)
+            box(bm, (0.12, length, 0.14), (c.x, c.y, z), "timber", rot=(0, 0, mid))
+            box(bm, (0.14, length, 0.05), (c.x, c.y, z + 0.09), "snow", rot=(0, 0, mid))
+    # Tours de guet
+    for ang in (45, 135, 225, 315):
+        a = math.radians(ang)
+        cx, cy = math.cos(a) * R, math.sin(a) * R
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                box(bm, (0.28, 0.28, 4.4), (cx + sx * 1.05, cy + sy * 1.05, 2.2), "timber")
+        box(bm, (2.7, 2.7, 0.18), (cx, cy, 3.4), "plank", rot=(0, 0, 0))
+        for sx in (-1, 1):
+            box(bm, (2.7, 0.1, 0.8), (cx, cy + sx * 1.3, 3.85), "plank_dark")
+            box(bm, (0.1, 2.7, 0.8), (cx + sx * 1.3, cy, 3.85), "plank_dark")
+        verts, _ = cyl(bm, 2.25, 0.0, 1.5, 4, (cx, cy, 4.4), "snow", rot=(0, 0, math.pi / 4))
+        cyl(bm, 2.3, 2.3, 0.12, 4, (cx, cy, 4.36), "roof_red_dark", rot=(0, 0, math.pi / 4))
+        box(bm, (0.1, 0.1, 1.1), (cx, cy, 6.3), "metal_dark")
+        box(bm, (0.04, 0.7, 0.45), (cx, cy + 0.36, 6.6), "cloth", rot=(0, 0, 0))
+    # Congères au pied de la palissade (côté intérieur et extérieur)
+    for k in range(70):
+        ang = rng.uniform(0, 360)
+        if _in_gate(ang, R):
+            continue
+        a = math.radians(ang)
+        side = rng.choice((-0.7, 0.7))
+        c = Vector((math.cos(a), math.sin(a), 0)) * (R + side)
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)["verts"]
+        sx, sy, sz = rng.uniform(0.9, 1.8), rng.uniform(0.5, 0.8), rng.uniform(0.25, 0.45)
+        for v in verts:
+            v.co = Vector((v.co.x * sy, v.co.y * sx, max(v.co.z * sz, -0.02)))
+            v.co.rotate(Matrix.Rotation(a, 3, "Z"))
+            v.co += c
+        paint(bm, faces_of(verts), "snow")
+    return vlib.new_object("Palisade", bm, mat)
+
+
+def make_drift(mat, seed=40):
+    """Petite congère (posée contre les murs, les bancs...)."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    for k in range(3):
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1.0)["verts"]
+        sx, sy, sz = rng.uniform(0.6, 1.1), rng.uniform(0.4, 0.7), rng.uniform(0.22, 0.35)
+        for v in verts:
+            v.co = Vector((v.co.x * sx + (k - 1) * 0.6, v.co.y * sy, max(v.co.z * sz, -0.02)))
+        paint(bm, faces_of(verts), "snow")
+    return vlib.new_object("Drift", bm, mat)
+
+
 def make_house(mat, name, w, d, h, roof, roof_dark, seed):
     rng = random.Random(seed)
     bm = bmesh.new()
@@ -475,35 +580,66 @@ def make_woodpile(mat):
 
 
 def make_plaza(mat, seed=5):
-    """Pavés de la place (octogone) et routes en terre."""
+    """Place pavée : vrais pavés en anneaux (joints, pavés usés, neige sur les bords) et routes."""
     rng = random.Random(seed)
     bm = bmesh.new()
-    rings_r = [2.2, 4.5, 7.0, 9.0, 11.0]
-    segs = [8, 16, 24, 32, 32]
-    for k in range(len(rings_r) - 1):
-        r0, r1, n = rings_r[k], rings_r[k + 1], segs[k + 1]
-        for i in range(n):
-            a0, a1 = i / n * math.tau, (i + 1) / n * math.tau
-            p = [Vector((math.cos(a) * r, math.sin(a) * r, 0.03)) for a, r in
-                 ((a0, r0), (a1, r0), (a1, r1), (a0, r1))]
-            f = bm.faces.new([bm.verts.new(c) for c in p])
-            paint(bm, [f], rng.choice(("stone",) * 5 + ("stone_light", "stone_light", "stone_dark")))
-    # Sous-couche pleine : bouche les joints entre les anneaux de pavés.
-    base = [bm.verts.new((math.cos(i / 32 * math.tau) * 11.05, math.sin(i / 32 * math.tau) * 11.05, 0.015))
-            for i in range(32)]
+    # Sous-couche sombre : les joints entre les pavés
+    base = [bm.verts.new((math.cos(i / 48 * math.tau) * 11.1, math.sin(i / 48 * math.tau) * 11.1, 0.012))
+            for i in range(48)]
     paint(bm, [bm.faces.new(base)], "stone_dark")
-    ring(bm, 11.0, 11.4, 0.08, 32, 0, "stone_dark")
-    for ang in (0, 180, 270):  # routes : est, ouest, sud
+    r = 2.25
+    row = 0
+    while r < 10.9:
+        depth = 0.55 if r < 9.6 else 0.5
+        n = max(8, int(math.tau * (r + depth / 2) / 0.62))
+        off = rng.uniform(0, 1) / n * math.tau
+        for i in range(n):
+            a0 = i / n * math.tau + off + 0.012
+            a1 = (i + 1) / n * math.tau + off - 0.012
+            r0, r1 = r + 0.03, r + depth - 0.03
+            h = rng.uniform(0.04, 0.075)
+            pts = [(a0, r0), (a1, r0), (a1, r1), (a0, r1)]
+            top = [bm.verts.new((math.cos(aa) * rr, math.sin(aa) * rr, h)) for aa, rr in pts]
+            bot = [bm.verts.new((math.cos(aa) * rr, math.sin(aa) * rr, 0.012)) for aa, rr in pts]
+            faces = [bm.faces.new(top)]
+            for k in range(4):
+                faces.append(bm.faces.new((bot[k], bot[(k + 1) % 4], top[(k + 1) % 4], top[k])))
+            # neige en plaques douces (champ de bruit), surtout vers le bord de la place
+            am = (a0 + a1) / 2
+            rm = r + depth / 2
+            px, py = math.cos(am) * rm, math.sin(am) * rm
+            field = (math.sin(px * 0.55 + 1.3) + math.sin(py * 0.47 - 0.7) + math.sin((px + py) * 0.31 + 2.1)) / 3
+            field += max(0.0, (rm - 8.5) / 2.5) * 0.9 - 0.25
+            if field > 0.55:
+                color = "snow"
+            elif field > 0.42:
+                color = "snow_shade"
+            else:
+                color = rng.choice(("stone",) * 8 + ("stone_light",) * 2 + ("stone_dark",))
+            paint(bm, faces[:1], color)
+            paint(bm, faces[1:], "stone_dark")
+        r += depth
+        row += 1
+    ring(bm, 11.0, 11.45, 0.12, 48, 0, "stone_dark")
+    ring(bm, 11.05, 11.4, 0.14, 48, 0.12, "snow")
+    for ang in (0, 180, 270):  # routes : est, ouest, sud (terre tassée, bords enneigés)
         a = math.radians(ang)
-        d, n = Vector((math.cos(a), math.sin(a), 0)), Vector((-math.sin(a), math.cos(a), 0))
+        d, nrm = Vector((math.cos(a), math.sin(a), 0)), Vector((-math.sin(a), math.cos(a), 0))
         for i in range(10):
             s0, s1 = 11.2 + i * 2.2, 11.2 + (i + 1) * 2.2
             wob = rng.uniform(-0.2, 0.2)
-            quad = [d * s0 - n * (1.7 + wob), d * s1 - n * 1.7, d * s1 + n * 1.7, d * s0 + n * (1.7 - wob)]
+            quad = [d * s0 - nrm * (1.7 + wob), d * s1 - nrm * 1.7, d * s1 + nrm * 1.7, d * s0 + nrm * (1.7 - wob)]
             f = bm.faces.new([bm.verts.new((q.x, q.y, 0.02)) for q in quad])
             paint(bm, [f], "path")
+            for side in (-1, 1):  # bourrelets de neige le long de la route
+                c = d * (s0 + s1) / 2 + nrm * side * 2.0
+                verts = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)["verts"]
+                for v in verts:
+                    v.co = Vector((v.co.x * 1.45, v.co.y * 0.55, max(v.co.z * 0.16, -0.02)))
+                    v.co.rotate(Matrix.Rotation(a, 3, "Z"))
+                    v.co += Vector((c.x, c.y, 0.0))
+                paint(bm, faces_of(verts), "snow")
     return vlib.new_object("Plaza", bm, mat)
-
 
 def collider(name, size, loc, rot_z=0.0, coll=None):
     """Boîte invisible : le suffixe -colonly crée un StaticBody3D à l'import Godot."""
@@ -563,6 +699,7 @@ def build_hub(mat, tree):
     planter, woodpile = proto(make_planter(mat)), proto(make_woodpile(mat))
     plaza = proto(make_plaza(mat))
     xmas, snowman, gate = proto(make_xmas_tree(mat)), proto(make_snowman(mat)), proto(make_gate(mat))
+    drift = proto(make_drift(mat))
     tree_proto = tree
 
     objs = [place(plaza, "Plaza", (0, 0), 0, coll), place(fountain, "Fountain", (0, 0), 0, coll)]
@@ -612,6 +749,37 @@ def build_hub(mat, tree):
         p = Vector((math.cos(a), math.sin(a))) * 20.5
         objs.append(place(gate, f"Gate{k}", (p.x, p.y), facing_center(p.x, p.y), coll))
 
+    # Palissade et tours de guet (un seul objet, déjà à sa place) + collisions
+    palisade = make_palisade(mat)
+    bpy.context.scene.collection.objects.unlink(palisade)
+    coll.objects.link(palisade)
+    objs.append(palisade)
+    step = 8
+    for k in range(0, 360, step):
+        mid = k + step / 2
+        if _in_gate(k, WALL_RADIUS) or _in_gate(k + step, WALL_RADIUS) or _in_gate(mid, WALL_RADIUS):
+            # tronçon partiel près d'une porte : petits blocs
+            for sub in range(4):
+                ang = k + (sub + 0.5) * step / 4
+                if _in_gate(ang, WALL_RADIUS):
+                    continue
+                a = math.radians(ang)
+                objs.append(collider(f"WallCol{k}_{sub}", (0.6, 2 * WALL_RADIUS * math.sin(math.radians(step / 8)) + 0.1, 3.0),
+                                     (math.cos(a) * WALL_RADIUS, math.sin(a) * WALL_RADIUS, 1.5), a, coll))
+            continue
+        a = math.radians(mid)
+        length = 2 * WALL_RADIUS * math.sin(math.radians(step / 2)) + 0.1
+        objs.append(collider(f"WallCol{k}", (0.6, length, 3.0), (math.cos(a) * WALL_RADIUS, math.sin(a) * WALL_RADIUS, 1.5), a, coll))
+    for ang in (45, 135, 225, 315):
+        a = math.radians(ang)
+        objs.append(collider(f"TowerCol{ang}", (2.7, 2.7, 4.0), (math.cos(a) * WALL_RADIUS, math.sin(a) * WALL_RADIUS, 2.0), 0, coll))
+    # Congères contre les maisons et sous les bancs
+    rng = random.Random(77)
+    for i, (ang, kind) in enumerate(house_spots):
+        a = math.radians(ang + rng.choice((-1, 1)) * rng.uniform(9, 13))
+        r = 15.2
+        objs.append(place(drift, f"HouseDrift{i}", (math.cos(a) * r, math.sin(a) * r), a + math.pi / 2, coll))
+
     # Lampadaires, bancs, jardinières, bannières d'entrée
     for k in range(8):
         a = math.radians(22.5 + k * 45)
@@ -639,6 +807,7 @@ def build_hub(mat, tree):
 def bake_hub():
     """Cuit tous les éléments de la ville (sauf la place pavée) dans un atlas commun."""
     protos = [o for o in bpy.data.collections["Protos"].objects if o.name not in ("Plaza", "Tree")]
+    hub_objs = [o for o in bpy.data.collections["Hub"].objects if o.name != "Palisade"]
     for o in bpy.data.collections["Hub"].objects:
         o.hide_render = True
     for o in ("Tree", "Rock", "Workbench", "Bush"):
@@ -650,6 +819,22 @@ def bake_hub():
     for o in protos:
         o.location = (0, 0, 0)
     for o in bpy.data.collections["Hub"].objects:
+        o.hide_render = False
+    # Place et palissade : cuites en place, pour recevoir l'ombre douce (occlusion) des
+    # fontaine, bancs, étals, maisons... Les prototypes (à l'origine) sont cachés.
+    for o in bpy.data.collections["Protos"].objects:
+        o.hide_render = True
+    plaza = bpy.data.objects["Plaza"]
+    plaza_instance = next((o for o in bpy.data.collections["Hub"].objects if o.data == plaza.data and o != plaza), None)
+    if plaza_instance:
+        plaza_instance.hide_render = True
+    plaza.hide_render = False
+    vlib.painted_bake([plaza], "plaza_paint", size=2048, height=1.0, ao_dist=1.6, samples=24)
+    if plaza_instance:
+        plaza_instance.hide_render = False
+    plaza.hide_render = True
+    vlib.painted_bake([bpy.data.objects["Palisade"]], "palisade_paint", size=2048, height=4.0, ao_dist=1.0, samples=16)
+    for o in bpy.data.collections["Protos"].objects:
         o.hide_render = False
     for o in ("Tree", "Rock", "Workbench", "Bush"):
         if o in bpy.data.objects:

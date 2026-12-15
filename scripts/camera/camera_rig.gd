@@ -9,6 +9,7 @@ extends Node3D
 @export var follow_speed := 8.0
 
 var _target: Node3D
+var _trauma := 0.0 ## secousse de la caméra (coups donnés et reçus)
 
 @onready var camera: Camera3D = $Camera3D
 
@@ -25,6 +26,15 @@ func _process(delta: float) -> void:
 	if _target:
 		global_position = global_position.lerp(_target.global_position, minf(1.0, delta * follow_speed))
 	camera.position.z = lerpf(camera.position.z, distance, minf(1.0, delta * 10.0))
+	_trauma = maxf(0.0, _trauma - delta * 1.8)
+	var shake := _trauma * _trauma
+	var t := Time.get_ticks_msec() * 0.001
+	camera.position.x = sin(t * 47.0) * 0.35 * shake
+	camera.position.y = sin(t * 61.0 + 1.3) * 0.35 * shake
+
+
+func shake(amount: float) -> void:
+	_trauma = minf(1.0, _trauma + amount)
 
 
 func _unhandled_input(event: InputEvent) -> void:

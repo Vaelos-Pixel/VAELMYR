@@ -13,6 +13,7 @@ var anim: AnimationPlayer
 var _line := 0
 var _look_target: Node3D
 var _base_yaw := 0.0
+var _marker: Label3D ## « ! » au-dessus de l'artisan quand une arme de quête attend d'être forgée
 
 
 func _ready() -> void:
@@ -48,11 +49,25 @@ func _ready() -> void:
 	_base_yaw = rotation.y
 	if npc_id == "artisan":
 		add_to_group("crafting_stations")
+		_marker = Label3D.new()
+		_marker.text = "!"
+		_marker.font_size = 96
+		_marker.pixel_size = 0.008
+		_marker.outline_size = 18
+		_marker.modulate = Color(1.0, 0.82, 0.25)
+		_marker.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_marker.no_depth_test = true
+		_marker.position.y = 2.95
+		add_child(_marker)
 
 
 func talk(player: Node) -> void:
 	_look_target = player
 	if npc_id == "artisan":
+		if player.quest_status().get("type", "") == "craft":
+			player.message.emit("%s : « Tu as tout ? Montre-moi ça, je vais forger ton arme ! »" % display_name)
+			player.station_opened.emit(self)
+			return
 		player.message.emit("%s : « Montre-moi ce que tu as, je vais t'apprendre à le travailler. »" % display_name)
 		player.station_opened.emit(self)
 		return
@@ -72,3 +87,10 @@ func _process(delta: float) -> void:
 		else:
 			_look_target = null
 	rotation.y = lerp_angle(rotation.y, yaw, minf(1.0, delta * 4.0))
+	if _marker:
+		var show := false
+		for player in get_tree().get_nodes_in_group("players"):
+			var status: Dictionary = player.quest_status()
+			show = show or status.get("type", "") == "craft"
+		_marker.visible = show
+		_marker.position.y = 2.95 + sin(Time.get_ticks_msec() * 0.004) * 0.08

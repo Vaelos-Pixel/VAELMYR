@@ -15,7 +15,8 @@ enum State { IDLE, WANDER, CHASE, RETURN, DEAD }
 @export var attack_cooldown := 1.6
 @export var respawn_time := 20.0
 @export var wander_radius := 4.0
-@export var loot := {"hide": 2}
+@export var loot := {"hide": 2, "wolf_fang": 1}
+@export var mob_id := "wolf" ## utilisé par les quêtes
 @export var interact_range := 1.9 ## distance à laquelle le joueur peut le frapper
 
 var state := State.IDLE
@@ -26,6 +27,8 @@ var _last_attacker: Node = null
 var _wander_point := Vector3.ZERO
 var _idle_timer := 0.0
 var _attack_timer := 0.0
+var _knockback := Vector3.ZERO
+var _stagger := 0.0 ## court étourdissement après un coup puissant
 
 @onready var health: Health = $Health
 @onready var model: Node3D = $Model
@@ -51,10 +54,37 @@ func take_damage(amount: float, source: Node = null) -> void:
 		return
 	_last_attacker = source
 	FloatingText.spawn(self, "-%d" % roundi(amount), Color(1.0, 0.9, 0.4))
+	_flash()
 	if source is Player and state != State.CHASE:
 		_target = source
 		state = State.CHASE
 	health.damage(amount)
+
+
+## Repousse le monstre (coups au corps à corps, flèches).
+func knockback(direction: Vector3, force: float) -> void:
+	if is_dead():
+		return
+	direction.y = 0.0
+	_knockback += direction.normalized() * force
+	_stagger = maxf(_stagger, 0.25)
+
+
+func _flash() -> void:
+	# Petit écrasement + éclat blanc quand il est touché
+	var tween := create_tween()
+	tween.tween_property(model, "scale", Vector3(1.15, 0.85, 1.15), 0.05)
+	tween.tween_property(model, "scale", Vector3.ONE, 0.12)
+	for mesh in model.find_children("*", "MeshInstance3D", true, false):
+		var mi := mesh as MeshInstance3D
+		var overlay := StandardMaterial3D.new()
+		overlay.albedo_color = Color(1, 1, 1, 0.75)
+		overlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		overlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mi.material_overlay = overlay
+		get_tree().create_timer(0.08).timeout.connect(func():
+			if is_instance_valid(mi):
+				mi.material_overlay = null)
 
 
 func _physics_process(delta: float) -> void:
@@ -62,6 +92,12 @@ func _physics_process(delta: float) -> void:
 		return
 	_attack_timer = maxf(0.0, _attack_timer - delta)
 	velocity = Vector3.ZERO
+	if _stagger > 0.0 or _knockback.length() > 0.05:
+		_stagger = maxf(0.0, _stagger - delta)
+		velocity = _knockback
+		_knockback = _knockback.move_toward(Vector3.ZERO, 30.0 * delta)
+		move_and_slide()
+		return
 	match state:
 		State.IDLE:
 			_idle_timer -= delta
@@ -139,10 +175,41 @@ func _on_died() -> void:
 	velocity = Vector3.ZERO
 	if _last_attacker is Player:
 		(_last_attacker as Player).receive_loot(loot)
+		(_last_attacker as Player).on_mob_killed(self)
+	_death_puff()
 	model.visible = false
 	bar.visible = false
 	collision.set_deferred("disabled", true)
 	get_tree().create_timer(respawn_time).timeout.connect(_respawn)
+
+
+func _death_puff() -> void:
+	# Petit nuage de neige quand le monstre tombe
+	var puff := CPUParticles3D.new()
+	puff.one_shot = true
+	puff.emitting = true
+	puff.amount = 24
+	puff.lifetime = 0.8
+	puff.explosiveness = 1.0
+	puff.direction = Vector3.UP
+	puff.spread = 70.0
+	puff.initial_velocity_min = 1.5
+	puff.initial_velocity_max = 3.5
+	puff.gravity = Vector3(0, -4, 0)
+	puff.scale_amount_min = 0.6
+	puff.scale_amount_max = 1.4
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.08
+	mesh.height = 0.16
+	mesh.radial_segments = 6
+	mesh.rings = 3
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.95, 0.97, 1.0)
+	mesh.material = mat
+	puff.mesh = mesh
+	get_parent().add_child(puff)
+	puff.global_position = global_position + Vector3(0, 0.4, 0)
+	get_tree().create_timer(1.5).timeout.connect(puff.queue_free)
 
 
 func _respawn() -> void:

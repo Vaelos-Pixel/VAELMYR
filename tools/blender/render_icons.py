@@ -11,7 +11,7 @@ import sys
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(__file__))
 import vlib  # noqa: E402
@@ -141,12 +141,43 @@ def potion(bm, liquid):
     box(bm, (0.3, 0.05, 0.25), (0, 0.48, -0.3), "cloth_white")
 
 
+def wolf_fang(bm):
+    v, _ = cyl(bm, 0.22, 0.02, 1.1, 6, (0, 0, -0.5), "bauble_silver")
+    for vert in v:
+        t = (vert.co.z + 0.5) / 1.1
+        vert.co.x += 0.35 * t * t
+    paint(bm, vlib.faces_of(v), "cloth_white")
+    cyl(bm, 0.24, 0.24, 0.16, 6, (0, 0, -0.6), "leather")
+    box(bm, (0.04, 0.04, 0.5), (0, 0, -0.85), "rope")
+
+
 ITEMS = {
+    "wolf_fang": wolf_fang,
     "wood": wood, "stone": stone, "hide": hide, "berries": berries, "plank": plank, "leather": leather,
     "stone_sword": stone_sword, "leather_armor": leather_armor, "leather_cap": leather_cap,
     "leather_boots": leather_boots, "wooden_shield": wooden_shield,
     "potion_health": lambda bm: potion(bm, "bauble_red"), "potion_mana": lambda bm: potion(bm, "bauble_blue"),
 }
+
+
+# Armes de classe : on reprend l'arme du modèle de héros (build_character.py).
+CLASS_WEAPONS = {"lame_gardien": "gardien", "baton_sacre": "pretre", "arc_chasseur": "archer",
+                 "baton_givre": "mage", "hache_nord": "berserker", "dagues_ombre": "assassin"}
+
+
+def class_weapon_bm(item):
+    import build_character as bc
+    body, weapon, offhand = bc.Skinned(), bc.Skinned(), bc.Skinned()
+    bc.BUILDERS[CLASS_WEAPONS[item]](body, weapon, offhand)
+    body.bm.free()
+    offhand.bm.free()
+    bm = weapon.bm
+    # Les lames tenues à l'horizontale (le long de Y) sont redressées pour l'icône.
+    ys = [v.co.y for v in bm.verts]
+    zs = [v.co.z for v in bm.verts]
+    if max(ys) - min(ys) > max(zs) - min(zs):
+        bmesh.ops.rotate(bm, verts=bm.verts, cent=(0, 0, 0), matrix=Matrix.Rotation(math.radians(-90), 3, "X"))
+    return bm
 
 
 def main():
@@ -175,12 +206,17 @@ def main():
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.5
     scene.world = world
     os.makedirs(OUT, exist_ok=True)
-    wanted = vlib.cli_args() or list(ITEMS)
+    wanted = vlib.cli_args() or list(ITEMS) + list(CLASS_WEAPONS)
     for name in wanted:
-        bm = bmesh.new()
-        ITEMS[name](bm)
+        if name in CLASS_WEAPONS:
+            bm = class_weapon_bm(name)
+        else:
+            bm = bmesh.new()
+            ITEMS[name](bm)
         obj = vlib.new_object(name, bm, mat)
-        if name == "stone_sword":
+        if name in CLASS_WEAPONS:
+            obj.rotation_euler = (0, math.radians(-40), math.radians(35 if name != "arc_chasseur" else -58))
+        elif name == "stone_sword":
             obj.rotation_euler = (0, math.radians(-45), math.radians(20))
         elif name == "wooden_shield":
             obj.rotation_euler = (math.radians(-20), 0, math.radians(32))

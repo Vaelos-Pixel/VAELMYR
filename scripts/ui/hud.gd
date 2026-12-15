@@ -83,6 +83,8 @@ func setup(target: Player) -> void:
 	player.gather_progress.connect(_on_progress.bind("Récolte"))
 	player.craft_progress.connect(_on_progress.bind("Fabrication"))
 	player.station_opened.connect(_on_station_opened)
+	player.quest_changed.connect(_refresh_quest)
+	player.quest_completed.connect(_on_quest_completed)
 	_on_health_changed(player.health.current, player.health.max_health)
 	_on_mana_changed(player.mana, player.max_mana)
 	_refresh_panels()
@@ -115,6 +117,8 @@ func _process(delta: float) -> void:
 		var usable: bool = (ability["requires"] == "" or player.equipment[ability["requires"]] != "") and player.mana >= ability["mana"]
 		slot["icon"].modulate = (Color.WHITE if key != "w" else Color(0.6, 1.0, 0.6)) if usable else Color(0.4, 0.4, 0.45)
 		slot["label"].text = "%.0f" % ceilf(player.cooldowns[key]) if player.cooldowns[key] > 0.0 else ""
+	var roll_ratio: float = player.roll_cooldown / (Player.ROLL_COOLDOWN + Player.ROLL_TIME)
+	_skill_slots["roll"]["cool"].anchor_top = 1.0 - roll_ratio
 	for key in ["1", "2"]:
 		_skill_slots[key]["cool"].anchor_top = 1.0 - player.potion_cooldown / Player.POTION_COOLDOWN
 	# L'artisanat dépend de la distance à l'artisan : on rafraîchit de temps en temps.
@@ -161,6 +165,10 @@ func _set_orb(orb: String, current: float, maximum: float) -> void:
 
 
 func _on_station_opened(_station: Node) -> void:
+	var status := player.quest_status()
+	if status.get("type", "") == "craft":
+		_selected_recipe = player.quest_data()["steps"][player.quest["step"]]["recipe"]
+		_craft_amount = 1
 	_craft_window.visible = true
 	_refresh_panels()
 
@@ -174,6 +182,7 @@ func _on_progress(ratio: float, what: String) -> void:
 
 func _refresh_panels() -> void:
 	_refresh_skill_counts()
+	_refresh_quest()
 	if _inventory_window.visible:
 		_refresh_inventory()
 	if _craft_window.visible:
@@ -261,6 +270,8 @@ func _refresh_craft() -> void:
 	_clear(_recipe_list)
 	var category := ""
 	for recipe in GameData.RECIPES:
+		if recipe.has("class") and recipe["class"] != GameData.selected_hero:
+			continue  # les armes des autres classes ne sont pas proposées
 		if recipe["category"] != category:
 			category = recipe["category"]
 			_recipe_list.add_child(_label(category.to_upper(), 13, GOLD))
@@ -393,6 +404,133 @@ func _refresh_craft_detail() -> void:
 	_craft_detail.add_child(craft_button)
 
 
+# --- Quête de classe --------------------------------------------------------------
+
+var _quest_panel: PanelContainer
+var _quest_title: Label
+var _quest_steps: VBoxContainer
+
+
+func _build_quest_tracker(root: Control) -> void:
+	_quest_panel = PanelContainer.new()
+	var style := _frame_style(12.0)
+	style.bg_color = Color(0.07, 0.06, 0.05, 0.78)
+	_quest_panel.add_theme_stylebox_override("panel", style)
+	_quest_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_quest_panel.offset_left = -340
+	_quest_panel.offset_right = -16
+	_quest_panel.offset_top = 84
+	_quest_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_quest_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 5)
+	box.add_child(_label("QUÊTE DE CLASSE", 12, TEXT_DIM))
+	_quest_title = _label("", 18, GOLD)
+	box.add_child(_quest_title)
+	_quest_steps = VBoxContainer.new()
+	_quest_steps.add_theme_constant_override("separation", 3)
+	box.add_child(_quest_steps)
+	_quest_panel.add_child(box)
+	_quest_panel.visible = false
+	root.add_child(_quest_panel)
+
+
+func _refresh_quest() -> void:
+	if _quest_panel == null or player.quest.is_empty():
+		return
+	var data := player.quest_data()
+	_quest_panel.visible = true
+	_quest_title.text = data["title"]
+	_clear(_quest_steps)
+	var steps: Array = data["steps"]
+	var status := player.quest_status()
+	for i in steps.size():
+		var done: bool = player.quest["done"] or i < player.quest["step"]
+		var current: bool = not done and i == player.quest["step"]
+		var text := GameData.quest_step_text(steps[i])
+		if current and status.get("target", 1) > 1:
+			text += "  %d/%d" % [status["current"], status["target"]]
+		var row := _label(("✔  " if done else "▸  " if current else "·  ") + text, 14,
+			GOOD if done else TEXT if current else TEXT_DIM)
+		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.custom_minimum_size.x = 296
+		_quest_steps.add_child(row)
+	if player.quest["done"]:
+		_quest_steps.add_child(_label("Récompense obtenue : %s" % GameData.item_name(data["weapon"]), 14, GOLD))
+	else:
+		var reward := HBoxContainer.new()
+		reward.add_theme_constant_override("separation", 8)
+		var icon := TextureRect.new()
+		icon.texture = GameData.item_icon(data["weapon"])
+		icon.custom_minimum_size = Vector2(32, 32)
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		reward.add_child(icon)
+		var reward_label := _label("Récompense : %s" % GameData.item_name(data["weapon"]), 14, GameData.TIER_COLORS[3])
+		reward_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		reward.add_child(reward_label)
+		_quest_steps.add_child(reward)
+
+
+## Fenêtre d'introduction de la quête (au premier lancement du personnage).
+func show_quest_intro() -> void:
+	var data := player.quest_data()
+	if data.is_empty():
+		return
+	var popup := _story_popup(data["title"], "Brann l'artisan", data["intro"], data["weapon"], "Accepter la quête")
+	popup.name = "QuestIntro"
+
+
+func _on_quest_completed(weapon_id: String) -> void:
+	_story_popup("Quête terminée !", "Brann l'artisan",
+		"Voilà ton arme, forgée pour toi seul. Elle est déjà dans ta main : va montrer aux loups de quoi tu es capable !",
+		weapon_id, "Merci, Brann !")
+
+
+func _story_popup(title: String, speaker: String, text: String, item_id: String, button_text: String) -> PanelContainer:
+	var root: Control = get_child(0)
+	var panel := PanelContainer.new()
+	var style := _frame_style(22.0)
+	style.border_color = GOLD
+	panel.add_theme_stylebox_override("panel", style)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	panel.offset_left = -300
+	panel.offset_right = 300
+	panel.offset_top = -190
+	panel.offset_bottom = 150
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	panel.add_child(box)
+	var head := _label(title, 26, GOLD)
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(head)
+	box.add_child(_separator())
+	box.add_child(_label(speaker, 15, TEXT_DIM))
+	var body := _label("« %s »" % text, 16, TEXT)
+	body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.custom_minimum_size.x = 550
+	box.add_child(body)
+	var reward := HBoxContainer.new()
+	reward.alignment = BoxContainer.ALIGNMENT_CENTER
+	reward.add_theme_constant_override("separation", 12)
+	var slot := _make_slot(Vector2(64, 64))
+	_fill_slot(slot, item_id, 0)
+	reward.add_child(slot)
+	var info := VBoxContainer.new()
+	info.add_child(_label(GameData.item_name(item_id), 19, GameData.TIER_COLORS[3]))
+	info.add_child(_label("+%d dégâts · arme de %s" % [GameData.ITEMS[item_id].get("damage", 0), GameData.hero_name(GameData.selected_hero)], 14, GOOD))
+	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	reward.add_child(info)
+	box.add_child(reward)
+	var ok := _button(button_text, func(): panel.queue_free(), Vector2(240, 46), true)
+	ok.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	box.add_child(ok)
+	root.add_child(panel)
+	panel.modulate.a = 0.0
+	panel.create_tween().tween_property(panel, "modulate:a", 1.0, 0.35)
+	return panel
+
+
 # --- Construction de l'interface -----------------------------------------------
 
 func _build() -> void:
@@ -412,7 +550,7 @@ func _build() -> void:
 	root.add_child(name_panel)
 
 	# Aide (haut droite)
-	var help := _label("Clic : bouger, récolter, attaquer, parler\nQ W : compétences · 1 2 : potions\nI : inventaire · C : artisan · Molette : zoom", 13, TEXT)
+	var help := _label("Clic : bouger, récolter, attaquer, parler\nEspace : roulade · Q W : compétences · 1 2 : potions\nI : inventaire · C : artisan · Molette : zoom", 13, TEXT)
 	help.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	help.offset_left = -400
@@ -460,6 +598,7 @@ func _build() -> void:
 
 	_build_inventory(root)
 	_build_craft(root)
+	_build_quest_tracker(root)
 	_show_details("")
 
 
@@ -467,8 +606,8 @@ func _build_bottom_bar(root: Control) -> void:
 	# Bandeau entre les deux globes
 	var bar := PanelContainer.new()
 	bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
-	bar.offset_left = -330
-	bar.offset_right = 330
+	bar.offset_left = -360
+	bar.offset_right = 360
 	bar.offset_top = -92
 	bar.offset_bottom = -12
 	bar.add_theme_stylebox_override("panel", _frame_style(10.0))
@@ -483,7 +622,8 @@ func _build_bottom_bar(root: Control) -> void:
 	slots.add_child(_spacer(18))
 	_skill_slots["1"] = _skill_slot(slots, "1", GameData.item_icon("potion_health"), {"name": "Potion de soin", "desc": "Rend 45 points de vie."})
 	_skill_slots["2"] = _skill_slot(slots, "2", GameData.item_icon("potion_mana"), {"name": "Potion de mana", "desc": "Rend 45 points de mana."})
-	slots.add_child(_spacer(18))
+	_skill_slots["roll"] = _skill_slot(slots, "Espace", GameData.item_icon("leather_boots"), {"name": "Roulade", "desc": "Roule vers la souris. Tu es invulnérable pendant la roulade."})
+	slots.add_child(_spacer(12))
 	slots.add_child(_button("Sac (I)", func():
 		_inventory_window.visible = not _inventory_window.visible
 		_refresh_panels(), Vector2(100, 56)))
@@ -593,7 +733,9 @@ func _skill_slot(parent: Control, key_text: String, icon_tex: Texture2D, info: D
 	slot.mouse_filter = Control.MOUSE_FILTER_STOP
 	slot.gui_input.connect(func(event: InputEvent):
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-			if key_text in ["1", "2"]:
+			if key_text == "Espace":
+				player.roll(Vector3.ZERO)
+			elif key_text in ["1", "2"]:
 				player.use_item("potion_health" if key_text == "1" else "potion_mana")
 			else:
 				player.use_ability(key_text.to_lower()))
