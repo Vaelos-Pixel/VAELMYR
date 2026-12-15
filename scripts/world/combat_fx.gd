@@ -10,6 +10,7 @@ extends RefCounted
 static var enabled := true
 static var hitstop_enabled := true ## coupé par les tests automatiques
 static var _stop_until := 0
+static var _generation := 0
 
 
 ## Ralentit tout le jeu un court instant : le coup « pèse ».
@@ -20,10 +21,19 @@ static func hitstop(tree: SceneTree, duration: float, scale := 0.06) -> void:
 	if until <= _stop_until:
 		return
 	_stop_until = until
+	_generation += 1
+	var generation := _generation
 	Engine.time_scale = scale
+	# Toujours revenir à la vitesse normale : le dernier gel lancé rétablit le temps.
 	tree.create_timer(duration, true, false, true).timeout.connect(func():
-		if Time.get_ticks_msec() >= _stop_until - 5:
+		if generation == _generation:
 			Engine.time_scale = 1.0)
+
+
+## Filet de sécurité appelé à chaque image : si un gel a duré trop longtemps, on rétablit le temps.
+static func watchdog() -> void:
+	if Engine.time_scale < 1.0 and Time.get_ticks_msec() > _stop_until + 150:
+		Engine.time_scale = 1.0
 
 
 ## Impact d'un coup du joueur sur un monstre.

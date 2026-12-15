@@ -60,6 +60,7 @@ var _beam: MeshInstance3D
 
 
 func _ready() -> void:
+	Engine.time_scale = 1.0
 	_build_world()
 	_build_heroes()
 	_build_ui()
@@ -858,7 +859,7 @@ func _select(index: int, animate := true) -> void:
 	for k in _skill_icons.size():
 		var skill: Dictionary = ClassData.SKILLS[ids[k]]
 		_skill_icons[k].setup(skill["glyph"], skill["color"])
-		_skill_icons[k].tooltip_text = "%s (%s)\n%s" % [skill["name"], "clic droit" if k == 0 else ClassData.SKILL_KEYS[k - 1].to_upper(), skill["desc"]]
+		_skill_icons[k].tooltip_text = "%s (%s)\n%s" % [skill["name"], "clic droit" if k == 0 else ClassData.ALL_SKILL_LABELS[k - 1], skill["desc"]]
 	var passive_lines: PackedStringArray = []
 	for passive in ClassData.PASSIVES[data["id"]]:
 		passive_lines.append("[color=#e0b060]✦ %s[/color]  [color=#a8a090]%s[/color]" % [passive["name"], passive["desc"]])

@@ -307,6 +307,7 @@ func _add_snow() -> void:
 
 
 func _process(_delta: float) -> void:
+	CombatFx.watchdog()
 	var c: Vector3 = $CameraRig.global_position
 	var t := Time.get_ticks_msec() * 0.001
 	# Le vent tourne doucement et souffle par rafales (plus fort dans les Crocs du Nord)

@@ -1080,10 +1080,6 @@ func take_damage(amount: float, source: Node = null) -> void:
 	FloatingText.spawn(self, "-%d" % roundi(amount), Color(1.0, 0.35, 0.3))
 	_shake_camera(0.18)
 	took_hit.emit(amount)
-	if source is Node3D and not buffs.get("bastion", {}).get("cc_immune", false):
-		var away := global_position - (source as Node3D).global_position
-		away.y = 0.0
-		_push = away.normalized() * 3.5
 	if source is Mob and _target == null and _move_target == null and not is_crafting():
 		interact(source)
 	# Petit sursaut du modèle
