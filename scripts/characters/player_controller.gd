@@ -16,6 +16,15 @@ var _pad_facing := Vector3.FORWARD
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.shift_pressed:
+		var aim: Variant = _mouse_point()
+		if aim is Vector3:
+			player.attack_at(aim)
+		return
+	if event.is_action_pressed("attack_here"):
+		var aim2: Variant = _mouse_point()
+		player.attack_at(aim2 if aim2 is Vector3 else player.global_position - player.model.global_basis.z * 3.0)
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_follow_mouse = _click(event.position)
@@ -66,6 +75,8 @@ func _pad_input(event: InputEvent) -> void:
 		var target := _nearest_interactable()
 		if target:
 			player.interact(target)
+		else:
+			player.attack_at(player.global_position + _pad_facing * 4.0)
 	elif event.is_action_pressed("potion_health"):
 		player.use_item(_best_potion("health"))
 	elif event.is_action_pressed("potion_mana"):

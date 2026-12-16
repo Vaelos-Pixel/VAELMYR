@@ -430,10 +430,64 @@ func _run() -> void:
 			player.use_ability(key, player.global_position + Vector3(0, 0, -4))
 	_check(not player.is_immune(), "attaquer met fin à l'immunité")
 	_check(main.get_node_or_null("Player") == player, "la zone reste chargée à la mort")
+
+	# --- VIP : 12 niveaux, points gagnés en dépensant de l'or ---
+	_check(Content.VIP_LEVELS.size() == 12, "12 niveaux de VIP")
+	player.vip_points = 0
+	player.premium_until = 0
+	player.gold = 100000
+	_check(player.vip_level() == 0, "pas VIP au départ")
+	player.buy_premium(Content.PREMIUM_DAYS)
+	_check(player.is_premium() and player.vip_level() >= 1 and player.vip_points > 0, "acheter du VIP donne des points VIP")
+	player.add_vip_points(Content.VIP_LEVELS[11]["points"])
+	_check(player.vip_level() == 12 and player.vip_next_points() < 0, "VIP 12 au maximum")
+	_check(player.vip_bonus("xp") > 0.0 and player.down_duration() < Player.DOWN_TIME, "bonus VIP actifs")
+	# --- Équipement de classe : noms et icônes propres à la classe ---
+	GameData.apply_class_gear("mage")
+	_check(GameData.item_name("sword_1").contains("Bâton") and GameData.item_name("shield_1").contains("Orbe"), "le mage porte bâton et orbe")
+	GameData.apply_class_gear(GameData.selected_hero)
+	# --- Forger les armes des autres classes ---
+	var other := ""
+	for r in GameData.RECIPES:
+		if r.has("class") and r["class"] != GameData.selected_hero:
+			other = r["id"]
+			break
+	for k in GameData.get_recipe(other)["inputs"]:
+		player.inventory.add(k, int(GameData.get_recipe(other)["inputs"][k]))
+	_check(other != "" and player.inventory.has_all(GameData.get_recipe(other)["inputs"]), "recette d'une autre classe accessible")
+	# --- Attaquer n'importe où, sans cible ---
+	player.skill_cooldowns.clear()
+	player.attack_at(player.global_position + Vector3(0, 0, -3))
+	await create_timer(0.8).timeout
+	_check(player._target == null and player.is_inside_tree(), "attaque dans le vide sans cible")
+	# --- Hôtel des ventes ---
+	player.auction = {}
+	var offers := Auction.market(player)
+	_check(offers.size() >= 30, "annonces des marchands")
+	_check(Auction.filter(offers, "", "resource", 0, "price_up").all(func(l): return Auction.category_of(l["id"]) == "resource"), "filtre par catégorie")
+	var cheap: Dictionary = Auction.filter(offers, "", "all", 0, "price_up")[0]
+	player.silver = 1000000
+	var bag_before := player.inventory.count(cheap["id"])
+	_check(Auction.buy(player, cheap) and player.inventory.count(cheap["id"]) == bag_before + int(cheap["amount"]), "acheter un lot")
+	_check(not Auction.market(player).any(func(l): return l["key"] == cheap["key"]), "le lot acheté disparaît")
+	player.inventory.add("wood_1", 10)
+	_check(Auction.post(player, "wood_1", 10, Auction.market_price("wood_1"), 2), "mettre en vente")
+	var listing: Dictionary = Auction.state_of(player)["mine"][0]
+	listing["sell_at"] = Auction.now() - 1
+	Auction.tick(player)
+	_check(Auction.state_of(player)["mine"].is_empty() and int(Auction.state_of(player)["earnings"]) > 0, "un acheteur passe")
+	var s0 := player.silver
+	_check(Auction.collect(player) > 0 and player.silver > s0, "récupérer les recettes")
+	_check(main.find_child("Npc_Octave", true, false) != null, "Octave tient l'hôtel des ventes")
+	_check(to_save_has_auction(player), "hôtel des ventes sauvegardé")
 	player.level = 1
 	player.god_mode = false
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
+
+
+func to_save_has_auction(p: Node) -> bool:
+	return (p.to_save() as Dictionary).has("auction")
 
 
 func _wait_until(condition: Callable, timeout_seconds: float) -> void:

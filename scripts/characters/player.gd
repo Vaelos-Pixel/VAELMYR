@@ -34,6 +34,8 @@ signal took_hit(amount: float)
 signal killed_mob(mob: Node)
 signal silver_changed(amount: int)
 signal stable_opened
+signal auction_opened
+signal auction_changed
 signal loot_received(loot: Dictionary)
 signal weapon_progress(id: String) ## expérience ou niveau d'une arme de classe
 signal downed(seconds: float) ## à terre : se relève tout seul après DOWN_TIME
@@ -135,6 +137,7 @@ var _repath_timer := 0.0
 
 @onready var health: Health = $Health
 @onready var inventory: Inventory = $Inventory
+var auction := {} ## hôtel des ventes (voir Auction)
 @onready var model: Node3D = $Model
 var bank: Inventory
 ## Le héros (assets/models/characters/<id>.glb) est chargé dans Model au démarrage.
@@ -146,7 +149,8 @@ var mounted: Mount = null ## monture sur laquelle on est assis
 var advent_opened: Array = [] ## cases du calendrier de l'Avent déjà ouvertes (1 à 24)
 var gold := 0 ## pièces d'or (monnaie premium)
 var bank_chests := 1 ## coffres de banque achetés (1 à 6)
-var premium_until := 0 ## fin du premium (secondes Unix, 0 = jamais eu)
+var premium_until := 0 ## fin du VIP (secondes Unix, 0 = jamais eu)
+var vip_points := 0 ## points VIP : 1 par pièce d'or dépensée (le niveau VIP reste acquis)
 var island_level := 0 ## 0 = pas encore d'île, puis 1 à 6
 var garden_day := "" ## dernière récolte du potager (AAAA-MM-JJ)
 ## Parcelles de l'île : {"b": "" | "house" | "farm", "chests", "beds", "workers": [{"trade", "day"}], "crop", "planted"}
@@ -172,6 +176,7 @@ var weapon_levels := {} ## arme de classe -> {"level": 1..100, "xp": n}
 var _weapon_default := {} ## modèle d'origine des armes du héros : nom du nœud -> [mesh, skin]
 var _weapon_scenes := {}
 var _down_time := 0.0
+var _down_total := DOWN_TIME
 var _immune := 0.0
 var _getup_time := 0.0
 var _regen_shown := 0.0
@@ -703,6 +708,8 @@ func carry_capacity() -> float:
 	var total := Content.BASE_CARRY + Content.CARRY_PER_LEVEL * (level - 1)
 	if mount_id != "":
 		total += float(Content.MOUNTS[mount_id]["carry"])
+	if is_premium():
+		total += 100.0 if vip_level() >= 10 else (50.0 if vip_level() >= 7 else 0.0)
 	return total
 
 
@@ -731,6 +738,8 @@ func load_speed_factor() -> float:
 func add_silver(amount: int, show := true) -> void:
 	if amount == 0:
 		return
+	if show and amount > 0:
+		amount = roundi(amount * (1.0 + vip_bonus("silver")))
 	silver = maxi(0, silver + amount)
 	silver_changed.emit(silver)
 	if show and amount > 0:
@@ -862,6 +871,47 @@ func open_advent(day: int, date: Dictionary = {}) -> bool:
 func add_gold(amount: int) -> void:
 	gold = maxi(0, gold + amount)
 	gold_changed.emit(gold)
+	if amount < 0:
+		add_vip_points(-amount)
+
+
+## Niveau VIP (1 à 12), 0 si jamais VIP. Il dépend des points, même quand le VIP a expiré.
+func vip_level() -> int:
+	if premium_until <= 0 and vip_points <= 0:
+		return 0
+	var lvl := 1
+	for i in Content.VIP_LEVELS.size():
+		if vip_points >= int(Content.VIP_LEVELS[i]["points"]):
+			lvl = i + 1
+	return lvl
+
+
+## Bonus VIP (0.15 = +15 %), seulement tant que le VIP est actif.
+func vip_bonus(stat: String) -> float:
+	if not is_premium():
+		return 0.0
+	return float(Content.VIP_LEVELS[maxi(1, vip_level()) - 1].get(stat, 0.0))
+
+
+func vip_next_points() -> int:
+	var lvl := vip_level()
+	if lvl >= Content.VIP_LEVELS.size():
+		return -1
+	return int(Content.VIP_LEVELS[maxi(1, lvl)]["points"])
+
+
+func add_vip_points(amount: int) -> void:
+	var before := vip_level()
+	vip_points += amount
+	var after := vip_level()
+	for l in range(maxi(before, 1) + 1, after + 1):
+		var info: Dictionary = Content.VIP_LEVELS[l - 1]
+		message.emit("VIP niveau %d ! %s." % [l, info["perk"]])
+		if info.has("title"):
+			give_title(info["title"])
+		_celebrate_small(Content.VIP_COLORS[l - 1])
+	if after != before:
+		premium_changed.emit()
 
 
 func is_premium() -> bool:
@@ -879,7 +929,7 @@ func buy_premium(days := Content.PREMIUM_DAYS) -> bool:
 		if int(offer["days"]) == days:
 			price = int(offer["gold"])
 	if gold < price:
-		message.emit("Il te faut %d pièces d'or pour %d jours de premium (tu en as %d)." % [price, days, gold])
+		message.emit("Il te faut %d pièces d'or pour %d jours de VIP (tu en as %d)." % [price, days, gold])
 		return false
 	add_gold(-price)
 	grant_premium(days)
@@ -897,7 +947,7 @@ func grant_premium(days: float) -> void:
 	premium_until = maxi(premium_until, now) + int(days * 86400.0)
 	if island_level == 0:
 		island_level = 1
-	message.emit("Premium actif : encore %.0f jours. Ton île est à toi pour toujours (parle à Maren, la passeuse)." % premium_days_left())
+	message.emit("VIP %d actif : encore %.0f jours. Ton île est à toi pour toujours (parle à Maren, la passeuse)." % [maxi(1, vip_level()), premium_days_left()])
 	premium_changed.emit()
 
 
@@ -1209,8 +1259,7 @@ func wear_skin(id: String) -> void:
 				if anim.has_animation(anim_name):
 					anim.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR
 			anim.play("ride" if is_instance_valid(mounted) and anim.has_animation("ride") else "idle")
-		for node in weapon_visuals:
-			node.visible = equipment["weapon"] != ""
+		_refresh_weapon_visibility()
 		_apply_weapon_model()
 	collection_changed.emit()
 
@@ -1514,9 +1563,6 @@ func craft(recipe_id: String) -> bool:
 	var recipe := GameData.get_recipe(recipe_id)
 	if recipe.is_empty() or _dead:
 		return false
-	if recipe.has("class") and recipe["class"] != GameData.selected_hero:
-		message.emit("Seul un %s peut faire forger cette arme." % GameData.hero_name(recipe["class"]))
-		return false
 	if level < int(recipe.get("level", 1)):
 		message.emit("Il faut être niveau %d pour forger %s." % [recipe["level"], GameData.item_name(recipe["output"])])
 		return false
@@ -1698,7 +1744,8 @@ func xp_needed() -> int:
 
 
 func gain_xp(amount: int, from: Node = null) -> void:
-	gain_weapon_xp(amount)
+	amount = roundi(amount * (1.0 + vip_bonus("xp")))
+	gain_weapon_xp(roundi(amount * (1.0 + vip_bonus("weapon_xp"))))
 	if amount <= 0 or level >= GameData.MAX_LEVEL:
 		return
 	xp += amount
@@ -2024,7 +2071,7 @@ func _update_quests() -> void:
 
 func can_craft(recipe_id: String) -> bool:
 	var recipe := GameData.get_recipe(recipe_id)
-	if recipe.is_empty() or (recipe.has("class") and recipe["class"] != GameData.selected_hero):
+	if recipe.is_empty():
 		return false
 	if level < int(recipe.get("level", 1)):
 		return false
@@ -2082,14 +2129,15 @@ func to_save() -> Dictionary:
 		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true),
 		"skill_choice": skill_choice.duplicate(), "silver": silver, "bank_chests": bank_chests, "mounts": mounts.duplicate(), "mount_id": mount_id,
 		"advent": advent_opened.duplicate(), "skins": skins.duplicate(true), "active_skin": active_skin,
-		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until,
+		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until, "vip_points": vip_points,
 		"island_level": island_level, "garden_day": garden_day,
 		"island_plots": island_plots.duplicate(true), "island_store": island_store.items.duplicate(),
 		"gems": gems.duplicate(true), "gem_sockets": gem_sockets.duplicate(true), "tower_cleared": tower_cleared.duplicate(),
-		"bought_packs": bought_packs.duplicate(), "weapon_levels": weapon_levels.duplicate(true)}
+		"bought_packs": bought_packs.duplicate(), "weapon_levels": weapon_levels.duplicate(true), "auction": auction.duplicate(true)}
 
 
 func load_save(data: Dictionary) -> void:
+	auction = (data.get("auction", {}) as Dictionary).duplicate(true)
 	var items: Dictionary = data.get("inventory", {})
 	for id in items:
 		if GameData.ITEMS.has(id):
@@ -2113,6 +2161,7 @@ func load_save(data: Dictionary) -> void:
 	gold = maxi(0, int(data.get("gold", 0)))
 	bank_chests = clampi(int(data.get("bank_chests", 1)), 1, Content.BANK_CHEST_COSTS.size())
 	premium_until = int(data.get("premium_until", 0))
+	vip_points = int(data.get("vip_points", 0))
 	island_level = clampi(int(data.get("island_level", 0)), 0, Content.ISLAND_LEVELS.size())
 	garden_day = str(data.get("garden_day", ""))
 	island_plots = []
@@ -2278,6 +2327,11 @@ func is_immune() -> bool:
 
 func down_time_left() -> float:
 	return _down_time
+
+
+## Durée au sol : 5 s, 3 s avec le VIP niveau 6.
+func down_duration() -> float:
+	return 3.0 if is_premium() and vip_level() >= 6 else DOWN_TIME
 
 
 func take_damage(amount: float, source: Node = null) -> void:
@@ -2595,7 +2649,18 @@ func _reach(target: Node3D) -> float:
 	return target.interact_range
 
 
+## L'arme s'affiche si une arme est équipée ; la pièce de main gauche (bouclier, orbe de mana,
+## reliquaire, carquois, brassard) si un objet est équipé en main gauche. Tout se range pendant la récolte.
+func _refresh_weapon_visibility() -> void:
+	for node in weapon_visuals:
+		var shown: bool = equipment["weapon"] != ""
+		if node.name == "Offhand":
+			shown = equipment["offhand"] != "" or (GameData.selected_hero == "assassin" and equipment["weapon"] != "")
+		node.visible = shown and _gather_family == ""
+
+
 func _load_hero(id: String) -> void:
+	GameData.apply_class_gear(id)
 	var scene := load(GameData.hero_model_path(id)) as PackedScene
 	if scene == null:
 		scene = load(GameData.hero_model_path("gardien"))
@@ -2675,6 +2740,7 @@ func _update_animation(delta: float) -> void:
 	if is_instance_valid(mounted):
 		hero.rotation.x = 0.0
 		mounted.animate(ratio, delta)
+		hero.position = mounted.rider_offset()
 		if anim.current_animation != "ride" and anim.has_animation("ride"):
 			anim.play("ride", 0.15)
 		anim.speed_scale = 1.0 + ratio * 0.6
@@ -2730,7 +2796,7 @@ func _gather(node: ResourceNode, delta: float) -> void:
 	var speed: float = GameData.ITEMS[tool]["gather_speed"] if tool != "" else 1.0
 	var prof := Professions.for_family(node.family)
 	var prof_level := profession_level(prof, node.tier) if prof != "" else 1
-	var duration := node.gather_time * (1.0 + 0.25 * (node.tier - 1)) / speed / Professions.speed_bonus(prof_level)
+	var duration := node.gather_time * (1.0 + 0.25 * (node.tier - 1)) / speed / Professions.speed_bonus(prof_level) / (1.0 + vip_bonus("gather"))
 	if not _is_gathering:
 		_set_gather_family(node.family if node.family != "" else "berries")
 	_is_gathering = true
@@ -2751,8 +2817,61 @@ func _gather(node: ResourceNode, delta: float) -> void:
 			message.emit("%s épuisé." % node.display_name)
 
 
+## Attaque de base sans cible (Maj + clic, touche X, ou A à la manette) : vers le point visé.
+## S'il y a un monstre tout près du point, on l'attaque normalement.
+func attack_at(point: Vector3) -> void:
+	if _dead or is_dashing() or _getup_time > 0.0 or _attack_timer > 0.0 or not _pending_hit.is_empty():
+		return
+	dismount()
+	cancel_craft()
+	_stop_gathering()
+	var style := attack_style()
+	var best: Mob = null
+	var best_d := 2.2
+	for m in _mobs_in_radius(point, 2.2):
+		var d: float = _flat_distance(m.global_position) if style["projectile"] == "" else (m.global_position - point).length()
+		if style["projectile"] == "" and d > _reach(m) + 1.0:
+			continue
+		if d < best_d or style["projectile"] != "":
+			best_d = d
+			best = m
+	if best:
+		_target = best
+		_attack(best)
+		return
+	_move_target = null
+	velocity = Vector3.ZERO
+	face_now(point)
+	_attack(null, point)
+
+
+## Monstres vivants devant le héros (dans un cône vers le point), à portée.
+func mobs_in_front(point: Vector3, reach: float) -> Array:
+	var dir := point - global_position
+	dir.y = 0.0
+	if dir.length() < 0.1:
+		dir = -model.global_basis.z
+	dir = dir.normalized()
+	var out := []
+	for m in _mobs_in_radius(global_position, reach):
+		var to: Vector3 = m.global_position - global_position
+		to.y = 0.0
+		if to.length() < 0.6 or to.normalized().dot(dir) > 0.35:
+			out.append(m)
+	return out
+
+
+## Coup d'arme dans le vide (traînée) vers le point visé.
+func swing_free(point: Vector3, _reach_len: float, color: Color, power: bool) -> void:
+	var dir := point - global_position
+	dir.y = 0.0
+	if dir.length() < 0.1:
+		dir = -model.global_basis.z
+	CombatFx.swing(self, dir.normalized() * 1.5, color, power)
+
+
 ## Lance une attaque de base : animation, puis le coup (ou le projectile) part un peu après.
-func _attack(mob: Mob) -> void:
+func _attack(mob: Mob, free_point: Variant = null) -> void:
 	var style := attack_style()
 	_combo = (_combo + 1) % 3 if _since_last_hit < COMBO_WINDOW else 0
 	var power := _combo == 2  # 3e coup de l'enchaînement : plus fort
@@ -2766,7 +2885,8 @@ func _attack(mob: Mob) -> void:
 	_break_camouflage()
 	_end_immunity()
 	_attack_timer = style["cooldown"] * 0.85 / attack_speed()  # rythme plus vif
-	_pending_hit = {"target": mob, "time": style["hit_delay"], "damage": damage, "power": power, "effects": effects}
+	_pending_hit = {"target": mob, "time": style["hit_delay"], "damage": damage, "power": power, "effects": effects,
+		"point": free_point}
 	_play_attack_anim("attack1" if _combo != 1 else "attack2")
 	if style["projectile"] == "":
 		# Petit pas en avant pendant le coup
@@ -2793,8 +2913,12 @@ func _update_pending_hit(delta: float) -> void:
 	var damage: float = _pending_hit["damage"]
 	var power: bool = _pending_hit["power"]
 	var effects: Dictionary = _pending_hit["effects"]
+	var free_point: Variant = _pending_hit.get("point")
 	_pending_hit = {}
 	_since_last_hit = 0.0
+	if mob == null and free_point is Vector3:
+		_free_hit(free_point, damage, power, effects)
+		return
 	if not is_instance_valid(mob) or mob.is_dead():
 		return
 	var style := attack_style()
@@ -2810,6 +2934,29 @@ func _update_pending_hit(delta: float) -> void:
 	_shake_camera(0.1 if not power else 0.22)
 	if power:
 		FloatingText.spawn(mob, "Coup puissant !", Color(1.0, 0.6, 0.2), 0.8)
+
+
+## Coup de base dans le vide : projectile tout droit, ou coup en arc qui touche ce qui est devant.
+func _free_hit(point: Vector3, damage: float, power: bool, effects: Dictionary) -> void:
+	var style := attack_style()
+	if style["projectile"] != "":
+		var dir := point - global_position
+		dir.y = 0.0
+		if dir.length() < 0.5:
+			dir = -model.global_basis.z
+		var dest := global_position + dir.normalized() * float(style["range"])
+		var hand := global_position + Vector3(0, 1.3, 0) - model.global_basis.z * 0.5
+		Projectile.launch_free(get_parent(), hand, dest, self, damage, style["projectile"], effects)
+		return
+	var reach := 2.6
+	effects["knockback"] = maxf(float(effects.get("knockback", 0.0)), style.get("knockback", 3.0)) * (1.8 if power else 1.0)
+	swing_free(point, reach, Color(1.0, 0.8, 0.45) if power else Color(1.0, 0.95, 0.85), power)
+	var touched := false
+	for m in mobs_in_front(point, reach):
+		apply_hit(m, damage, effects.duplicate(), global_position)
+		touched = true
+	if touched:
+		_shake_camera(0.1 if not power else 0.22)
 
 
 func _update_dash(delta: float) -> Vector3:
@@ -2890,8 +3037,7 @@ func _set_gather_family(family: String) -> void:
 	var tool_name: String = {"wood": "hatchet", "stone": "pickaxe", "fiber": "sickle", "hide": "knife", "fish": "rod"}.get(family, "")
 	for key in tool_visuals:
 		tool_visuals[key].visible = key == tool_name
-	for node in weapon_visuals:
-		node.visible = family == "" and equipment["weapon"] != ""
+	_refresh_weapon_visibility()
 
 
 ## Animation de récolte selon la ressource.
@@ -3108,8 +3254,7 @@ func _refresh_equipment() -> void:
 		mount_id = new_mount
 		mounts_changed.emit()
 	load_changed.emit()
-	for node in weapon_visuals:
-		node.visible = equipment["weapon"] != ""
+	_refresh_weapon_visibility()
 	_apply_weapon_model()
 	equipment_changed.emit()
 
@@ -3128,10 +3273,11 @@ func _on_died() -> void:
 	cancel_craft()
 	_stop_gathering()
 	_end_immunity()
-	_down_time = DOWN_TIME
+	_down_total = down_duration()
+	_down_time = _down_total
 	_play_fall()
-	message.emit("Tu es à terre... tu te relèves dans %d secondes." % roundi(DOWN_TIME))
-	downed.emit(DOWN_TIME)
+	message.emit("Tu es à terre... tu te relèves dans %d secondes." % roundi(_down_total))
+	downed.emit(_down_total)
 
 
 ## À terre : la vie remonte doucement, puis on se relève sur place.
@@ -3139,7 +3285,7 @@ func _update_down(delta: float) -> void:
 	if _down_time <= 0.0:
 		return
 	_down_time -= delta
-	var t := clampf(1.0 - _down_time / DOWN_TIME, 0.0, 1.0)
+	var t := clampf(1.0 - _down_time / _down_total, 0.0, 1.0)
 	health.current = maxf(health.current, health.max_health * t * t)
 	health.changed.emit(health.current, health.max_health)
 	if _down_time <= 0.0:
@@ -3228,6 +3374,8 @@ func _update_regen(delta: float) -> void:
 		_regen_shown = 0.0
 		return
 	var rate := 0.03 + 0.05 * clampf((calm - REGEN_DELAY) / 4.0, 0.0, 1.0)  # 3 % puis 8 % de la vie par seconde
+	if is_premium() and vip_level() >= 3:
+		rate *= 1.5
 	var amount := health.max_health * rate * delta
 	health.heal(amount)
 	_regen_shown += amount

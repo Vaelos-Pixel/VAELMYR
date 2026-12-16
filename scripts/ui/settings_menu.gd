@@ -10,10 +10,10 @@ const GOLD_LIGHT := Color(1.0, 0.88, 0.58)
 const TEXT := Color(0.93, 0.89, 0.80)
 const TEXT_DIM := Color(0.62, 0.58, 0.50)
 const REBINDABLE := [["ability_q", "Compétence Q"], ["ability_w", "Compétence W"], ["ability_e", "Compétence E"],
-	["roll", "Roulade"], ["potion_health", "Potion de vie"], ["potion_mana", "Potion de mana"],
+	["roll", "Roulade"], ["attack_here", "Attaquer devant (sans cible)"], ["potion_health", "Potion de vie"], ["potion_mana", "Potion de mana"],
 	["toggle_inventory", "Sac"], ["toggle_craft", "Ateliers"], ["toggle_quests", "Quêtes"],
 	["toggle_destiny", "Panneau du destin"], ["toggle_map", "Carte"], ["toggle_mount", "Monture"],
-	["toggle_calendar", "Calendrier de l'Avent"], ["toggle_shop", "Boutique"]]
+	["toggle_calendar", "Calendrier de l'Avent"], ["toggle_shop", "Boutique"], ["toggle_auction", "Hôtel des ventes"]]
 
 var _tabs: TabContainer
 var _waiting_action := ""

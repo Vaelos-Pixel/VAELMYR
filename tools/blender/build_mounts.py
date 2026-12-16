@@ -31,14 +31,24 @@ class Parts:
         self.objs = []
         self.saddle = None
 
-    def add(self, name, pivot, build):
+    def add(self, name, pivot, build, parent=None):
         bm = bmesh.new()
         build(bm)
         bmesh.ops.translate(bm, verts=bm.verts, vec=-Vector(pivot))
         obj = vlib.new_object(name, bm, self.mat)
         obj.location = pivot
+        if parent is not None:  # articulation emboîtée (genou dans la cuisse, sabot dans le canon...)
+            bpy.context.view_layer.update()
+            obj.parent = parent
+            obj.matrix_parent_inverse = parent.matrix_world.inverted()
         self.objs.append(obj)
         return obj
+
+    def find(self, name):
+        for o in self.objs:
+            if o.name == name:
+                return o
+        return None
 
     def mark_saddle(self, loc):
         empty = bpy.data.objects.new("Saddle", None)
@@ -85,86 +95,136 @@ class Spec:
         self.ears = 0.16
         self.tail = "tuft"
         self.feathers = False  # poils au-dessus des sabots (cheval de trait)
+        self.paws = False  # loup : pattes à coussinets au lieu de sabots
         self.__dict__.update(kw)
 
 
 def equine(p, s, rng):
+    """Équidé (ou renne, ou loup) en pièces articulées : Body, Neck, Head (+ EarL/EarR), Tail (+ TailTip),
+    et pour chaque patte trois segments emboîtés : LegXX (épaule/hanche) > ShinXX (genou/jarret) > HoofXX (boulet).
+    Godot plie ces articulations par code pour un pas, un trot et un galop réalistes."""
     hip = s.leg_len
     top = hip + s.body_h
     hy = s.body_len * 0.36
 
     def body(bm):
-        # tronc : un barillet arrondi, plus large au poitrail, croupe ronde
-        v = rounded_box(bm, (s.body_w, s.body_len, s.body_h), (0, 0, hip + s.body_h * 0.5), s.coat, roundness=0.5)[0]
+        # tronc : barillet arrondi, poitrail bombé, croupe ronde, ventre qui remonte vers les flancs
+        v = rounded_box(bm, (s.body_w, s.body_len * 0.92, s.body_h * 0.92), (0, 0, hip + s.body_h * 0.52), s.coat,
+                        roundness=0.55)[0]
         shade(bm, v, s.coat, s.coat, s.belly, up=0.6, down=-0.45)
-        v = ico(bm, s.body_h * 0.56, (0, s.body_len * 0.36, hip + s.body_h * 0.56), s.coat, 2,
-                (s.body_w / s.body_h * 0.95, 0.9, 1.0))
+        v = ico(bm, s.body_h * 0.58, (0, s.body_len * 0.36, hip + s.body_h * 0.55), s.coat, 2,
+                (s.body_w / s.body_h * 0.92, 0.95, 1.0))
         shade(bm, v, s.coat, s.coat, s.belly, up=0.6, down=-0.45)
-        v = ico(bm, s.body_h * 0.55, (0, -s.body_len * 0.34, hip + s.body_h * 0.6), s.coat, 2,
-                (s.body_w / s.body_h * 1.0, 0.95, 0.95))
+        v = ico(bm, s.body_h * 0.6, (0, -s.body_len * 0.33, hip + s.body_h * 0.6), s.coat, 2,
+                (s.body_w / s.body_h * 0.98, 0.95, 0.95))
         shade(bm, v, s.coat, s.coat, s.coat_dark, up=0.6, down=-0.45)
-        # haut des cuisses (épaules et hanches) pour casser la silhouette boîte
+        # garrot (bosse au-dessus des épaules) et muscles des épaules et des cuisses
+        ico(bm, s.body_h * 0.3, (0, s.body_len * 0.38, top - 0.02), s.coat, 2, (s.body_w / s.body_h * 1.4, 1.2, 0.6))
         for side in (1, -1):
-            ico(bm, s.body_h * 0.32, (side * s.body_w * 0.42, hy, hip + s.body_h * 0.25), s.coat, 1, (0.6, 1.0, 1.3))
-            ico(bm, s.body_h * 0.38, (side * s.body_w * 0.42, -hy, hip + s.body_h * 0.32), s.coat, 1, (0.6, 1.1, 1.3))
+            ico(bm, s.body_h * 0.36, (side * s.body_w * 0.4, hy + 0.04, hip + s.body_h * 0.3), s.coat, 2, (0.55, 1.0, 1.4))
+            v = ico(bm, s.body_h * 0.44, (side * s.body_w * 0.4, -hy, hip + s.body_h * 0.36), s.coat, 2, (0.6, 1.15, 1.3))
+            shade(bm, v, s.coat, s.coat, s.coat_dark, up=0.7, down=-0.5)
     p.add("Body", (0, 0, hip), body)
 
-    for name, x, y in (("LegFL", 1, 1), ("LegFR", -1, 1), ("LegBL", 1, -1), ("LegBR", -1, -1)):
+    # Pattes : épaule ou hanche -> genou (jarret à l'arrière, plié vers l'arrière) -> boulet -> sabot
+    for name, x, y in (("FL", 1, 1), ("FR", -1, 1), ("BL", 1, -1), ("BR", -1, -1)):
+        back = y < 0
         px, py = x * s.body_w * 0.3, y * hy
-        def leg(bm, px=px, py=py, back=y < 0):
-            knee = (px, py + (-0.06 if back else 0.03), hip * 0.48)
-            limb(bm, (px, py, hip + 0.08), knee, s.leg_r * 1.5, s.leg_r * 1.0, 6, s.coat)
-            limb(bm, knee, (px, py + 0.02, 0.12), s.leg_r * 0.95, s.leg_r * 0.85, 6, s.coat_dark if back else s.coat)
-            ico(bm, s.leg_r * 1.05, knee, s.coat, 1)
-            if s.feathers:
-                cyl(bm, s.leg_r * 1.9, s.leg_r * 1.3, 0.16, 7, (px, py + 0.02, 0.08), s.belly)
-            cyl(bm, s.leg_r * 1.25, s.leg_r * 1.45, 0.12, 7, (px, py + 0.03, 0.0), s.hoof)
-        p.add(name, (px, py, hip), leg)
+        top_j = Vector((px, py, hip + 0.1))
+        knee = Vector((px, py + (-0.1 if back else 0.03), hip * 0.5))
+        fet = Vector((px, py + (0.0 if back else 0.02), hip * 0.13))
 
-    # Cou : du garrot vers l'avant et le haut
+        def upper(bm, top_j=top_j, knee=knee, back=back):
+            limb(bm, tuple(top_j), tuple(knee), s.leg_r * (1.9 if back else 1.6), s.leg_r * 1.05, 10, s.coat)
+            ico(bm, s.leg_r * 1.15, tuple(knee), s.coat, 2)
+        def lower(bm, knee=knee, fet=fet, back=back):
+            limb(bm, tuple(knee), tuple(fet), s.leg_r * 0.95, s.leg_r * 0.78, 10, s.coat_dark if back else s.coat)
+            ico(bm, s.leg_r * 0.95, tuple(fet), s.coat_dark, 2, (1.0, 1.1, 0.9))
+        def foot(bm, fet=fet):
+            low = Vector((fet.x, fet.y + 0.03, 0.06))
+            limb(bm, tuple(fet), tuple(low), s.leg_r * 0.85, s.leg_r * 1.0, 10, s.coat_dark)
+            if s.feathers:  # fanons du cheval de trait
+                cyl(bm, s.leg_r * 2.0, s.leg_r * 1.35, 0.18, 12, (low.x, low.y, 0.07), s.belly)
+            if s.paws:  # loup : patte ronde à coussinets
+                rounded_box(bm, (s.leg_r * 2.4, s.leg_r * 2.8, 0.1), (low.x, low.y + 0.04, 0.05), s.coat_dark, roundness=0.6)
+                for k in (-1, 0, 1):
+                    ico(bm, s.leg_r * 0.4, (low.x + k * s.leg_r * 0.7, low.y + s.leg_r * 1.4, 0.04), s.belly, 1)
+            else:
+                v = cyl(bm, s.leg_r * 1.2, s.leg_r * 1.5, 0.12, 12, (low.x, low.y + 0.02, 0.0), s.hoof)[0]
+                for vert in v:  # sabot un peu plus long devant
+                    if vert.co.y > low.y + 0.02:
+                        vert.co.y += 0.025
+        leg = p.add("Leg" + name, tuple(top_j), upper)
+        shin = p.add("Shin" + name, tuple(knee), lower, parent=leg)
+        p.add("Hoof" + name, tuple(fet), foot, parent=shin)
+
+    # Cou : du garrot vers l'avant et le haut, crinière en mèches
     root = Vector((0, s.body_len * 0.42, top - s.body_h * 0.22))
     neck_dir = Vector((0, 1.0 - s.neck_up, s.neck_up)).normalized()
     head_at = root + neck_dir * s.neck_len
 
     def neck(bm):
-        limb(bm, tuple(root), tuple(head_at), s.body_w * 0.36, s.body_w * 0.26, 8, s.coat)
-        # crinière en mèches
-        n = 7
+        limb(bm, tuple(root), tuple(head_at), s.body_w * 0.38, s.body_w * 0.25, 12, s.coat)
+        v = ico(bm, s.body_w * 0.3, tuple(root.lerp(head_at, 0.3) + Vector((0, 0.05, -0.04))), s.coat, 2, (1.0, 1.2, 1.3))
+        shade(bm, v, s.coat, s.coat, s.belly, up=0.5, down=-0.4)
+        n = 11
         for k in range(n):
             t = k / (n - 1)
-            at = root.lerp(head_at, t) + Vector((0, -0.08, 0.14))
-            box(bm, (0.08, 0.16, 0.2 + 0.05 * math.sin(k)), tuple(at), s.mane, rot=(-0.5 + 0.2 * rng.uniform(-1, 1), 0, 0))
+            at = root.lerp(head_at, t) + Vector((0, -0.07, 0.13))
+            box(bm, (0.07, 0.12, 0.2 + 0.06 * math.sin(k * 1.7)), tuple(at), s.mane,
+                rot=(-0.55 + 0.2 * rng.uniform(-1, 1), rng.uniform(-0.15, 0.15), 0))
     p.add("Neck", tuple(root), neck)
 
     def head(bm):
         h = head_at
         fwd = s.head_len
-        rounded_box(bm, (s.body_w * 0.44, 0.34, 0.36), (h.x, h.y + 0.08, h.z + 0.04), s.coat, roundness=0.45)
+        rounded_box(bm, (s.body_w * 0.44, 0.34, 0.36), (h.x, h.y + 0.08, h.z + 0.04), s.coat, roundness=0.5)
         rounded_box(bm, (s.body_w * 0.36, fwd * 0.62, 0.26), (h.x, h.y + fwd * 0.52, h.z - 0.1), s.coat,
-                    roundness=0.45, rot=(0.35, 0, 0))
-        rounded_box(bm, (s.body_w * 0.38, 0.2, 0.2), (h.x, h.y + fwd * 0.9, h.z - 0.22), s.muzzle, roundness=0.5)
+                    roundness=0.5, rot=(0.35, 0, 0))
+        rounded_box(bm, (s.body_w * 0.38, 0.2, 0.2), (h.x, h.y + fwd * 0.9, h.z - 0.22), s.muzzle, roundness=0.55)
         for side in (1, -1):
-            box(bm, (0.035, 0.03, 0.03), (h.x + 0.06 * side, h.y + fwd * 1.0, h.z - 0.2), "shadow")  # naseaux
-            box(bm, (0.05, 0.04, 0.05), (h.x + s.body_w * 0.22 * side, h.y + 0.18, h.z + 0.1), "eye")
-            box(bm, (0.02, 0.02, 0.02), (h.x + s.body_w * 0.23 * side, h.y + 0.2, h.z + 0.12), "cloth_white")
-            cyl(bm, 0.05, 0.0, s.ears, 4, (h.x + 0.1 * side, h.y - 0.02, h.z + 0.2), s.coat_dark,
-                rot=(-0.2, 0.3 * side, 0))
-        # toupet
-        box(bm, (0.14, 0.1, 0.12), (h.x, h.y + 0.12, h.z + 0.24), s.mane, rot=(0.5, 0, 0))
-    p.add("Head", tuple(head_at), head)
+            ico(bm, 0.028, (h.x + 0.065 * side, h.y + fwd * 1.0, h.z - 0.19), "shadow", 1, (1.0, 0.6, 1.3))  # naseaux
+            ico(bm, 0.045, (h.x + s.body_w * 0.215 * side, h.y + 0.18, h.z + 0.1), "eye", 1)  # œil
+            ico(bm, 0.015, (h.x + s.body_w * 0.235 * side, h.y + 0.21, h.z + 0.12), "cloth_white", 1)  # reflet
+            ico(bm, 0.06, (h.x + s.body_w * 0.2 * side, h.y + 0.02, h.z - 0.06), s.coat, 1, (0.6, 1.0, 1.2))  # joue
+        box(bm, (0.14, 0.1, 0.12), (h.x, h.y + 0.12, h.z + 0.24), s.mane, rot=(0.5, 0, 0))  # toupet
+    p.add("Head", tuple(head_at), head, parent=p.find("Neck"))
+    head_obj = p.objs[-1]
+    for side, nm in ((1, "EarL"), (-1, "EarR")):
+        base = Vector((head_at.x + 0.1 * side, head_at.y - 0.02, head_at.z + 0.2))
+        def ear(bm, base=base, side=side):
+            v = cyl(bm, 0.055, 0.0, s.ears, 6, tuple(base), s.coat_dark, rot=(-0.2, 0.3 * side, 0))[0]
+            for vert in v:  # oreille aplatie, creusée devant
+                vert.co.y = base.y + (vert.co.y - base.y) * 0.55
+            cyl(bm, 0.03, 0.0, s.ears * 0.7, 5, tuple(base + Vector((0, 0.02, 0.02))), s.belly, rot=(-0.2, 0.3 * side, 0))
+        p.add(nm, tuple(base), ear, parent=head_obj)
 
-    troot = (0, -s.body_len * 0.52, top - 0.12)
-    def tail(bm):
-        if s.tail == "tuft":  # queue d'âne : fine avec un pompon
-            limb(bm, troot, (0, troot[1] - 0.12, troot[2] - 0.5), 0.04, 0.03, 5, s.coat_dark)
-            ico(bm, 0.09, (0, troot[1] - 0.13, troot[2] - 0.56), s.mane, 1, (0.8, 0.8, 1.5))
-        elif s.tail == "flow":  # queue de cheval : longue et fournie
+    troot = Vector((0, -s.body_len * 0.52, top - 0.12))
+    if s.tail == "tuft":  # queue d'âne : fine avec un pompon
+        mid = troot + Vector((0, -0.08, -0.3))
+        p.add("Tail", tuple(troot), lambda bm: limb(bm, tuple(troot), tuple(mid), 0.045, 0.035, 8, s.coat_dark))
+        tail_obj = p.objs[-1]
+        def tip(bm):
+            limb(bm, tuple(mid), tuple(mid + Vector((0, -0.04, -0.24))), 0.035, 0.03, 8, s.coat_dark)
+            ico(bm, 0.09, tuple(mid + Vector((0, -0.05, -0.3))), s.mane, 2, (0.8, 0.8, 1.5))
+        p.add("TailTip", tuple(mid), tip, parent=tail_obj)
+    elif s.tail == "flow":  # queue de cheval ou de loup : longue et fournie, en deux segments
+        mid = troot + Vector((0, -0.2, -0.3))
+        def t1(bm):
             for k in range(5):
-                a = (k - 2) * 0.12
-                limb(bm, troot, (a * 0.4, troot[1] - 0.22, troot[2] - 0.72 - 0.05 * abs(k - 2)), 0.08, 0.04, 5, s.mane)
-        else:  # renne : petite queue blanche relevée
-            ico(bm, 0.11, (0, troot[1] - 0.04, troot[2] + 0.02), "cloth_white", 1, (1, 0.8, 1.3))
-    p.add("Tail", troot, tail)
+                a = (k - 2) * 0.05
+                limb(bm, tuple(troot), tuple(mid + Vector((a, 0, 0))), 0.085, 0.07, 8, s.mane)
+        p.add("Tail", tuple(troot), t1)
+        tail_obj = p.objs[-1]
+        def t2(bm):
+            for k in range(5):
+                a = (k - 2) * 0.09
+                limb(bm, tuple(mid + Vector((a * 0.3, 0, 0))), tuple(mid + Vector((a, -0.1, -0.5 - 0.05 * abs(k - 2)))),
+                     0.07, 0.03, 8, s.mane)
+        p.add("TailTip", tuple(mid), t2, parent=tail_obj)
+    else:  # renne : petite queue blanche relevée
+        p.add("Tail", tuple(troot), lambda bm: ico(bm, 0.11, tuple(troot + Vector((0, -0.04, 0.02))), "cloth_white", 2,
+                                                    (1, 0.8, 1.3)))
     return hip, top, root, head_at
 
 
@@ -186,7 +246,6 @@ def build_ane(p):
              head_len=0.6, coat="rock", coat_dark="rock_dark", belly="cloth_white", mane="hair_dark",
              muzzle="cloth_white", ears=0.36, tail="tuft")
     hip, top, _, head_at = equine(p, s, rng)
-    p.objs[-1]  # (queue)
 
     def pack(bm):
         y = -0.02
@@ -218,7 +277,7 @@ def build_ane(p):
             box(bm, (0.03, 0.4, 0.04), (h.x + 0.15 * side, h.y + 0.25, h.z + 0.04), "cloth", rot=(0.35, 0, 0))
         cyl(bm, 0.035, 0.035, 0.04, 6, (h.x, h.y + 0.56, h.z - 0.14), "gold")
         box(bm, (0.04, 0.04, 0.04), (h.x, h.y + 0.5, h.z - 0.3), "gold")  # clochette
-    p.add("Halter", tuple(head_at), halter)
+    p.add("Halter", tuple(head_at), halter, parent=p.find("Head"))
     p.mark_saddle((0, -0.02, top + 0.2))
 
 
@@ -243,7 +302,7 @@ def build_cheval(p):
         for side in (1, -1):
             box(bm, (0.03, 0.46, 0.04), (h.x + 0.16 * side, h.y + 0.28, h.z + 0.04), "belt", rot=(0.35, 0, 0))
             cyl(bm, 0.04, 0.04, 0.03, 6, (h.x + 0.17 * side, h.y + 0.62, h.z - 0.18), "metal", rot=(0, math.pi / 2, 0))
-    p.add("Bridle", tuple(head_at), bridle)
+    p.add("Bridle", tuple(head_at), bridle, parent=p.find("Head"))
     p.mark_saddle((0, 0.05, top + 0.18))
 
 
@@ -266,7 +325,7 @@ def build_renne(p):
                 limb(bm, tuple(at), tuple(at + Vector((0.08 * side, 0.12 + 0.03 * k, 0.16))), 0.025, 0.012, 4, "horn")
             limb(bm, tuple(tip), tuple(tip + Vector((0.1 * side, -0.1, 0.1))), 0.022, 0.01, 4, "horn")
         box(bm, (0.08, 0.08, 0.08), (h.x, h.y + s.head_len * 0.95, h.z - 0.2), "bauble_red")  # nez rouge
-    p.add("Antlers", tuple(head_at), antlers)
+    p.add("Antlers", tuple(head_at), antlers, parent=p.find("Head"))
 
     def tack(bm):
         saddle(bm, 0.0, top, s.body_w, "cloth", "cloth_green")
@@ -290,7 +349,7 @@ def build_loup(p):
     rng = random.Random(11)
     s = Spec(body_len=1.5, body_h=0.68, body_w=0.62, leg_len=0.72, leg_r=0.1, neck_len=0.32, neck_up=0.35,
              head_len=0.6, coat="snow", coat_dark="snow_shade", belly="cloth_white", mane="rock_light",
-             muzzle="rock_light", ears=0.24, tail="flow")
+             muzzle="rock_light", ears=0.24, tail="flow", paws=True)
     hip, top, _, head_at = equine(p, s, rng)
 
     def fur(bm):
@@ -306,7 +365,7 @@ def build_loup(p):
             cyl(bm, 0.025, 0.0, 0.08, 4, (h.x + 0.08 * side, h.y + s.head_len * 0.85, h.z - 0.32), "cloth_white",
                 rot=(math.pi, 0, 0))
             box(bm, (0.06, 0.03, 0.04), (h.x + 0.12 * side, h.y + 0.2, h.z + 0.12), "crystal")
-    p.add("Fangs", tuple(head_at), fangs)
+    p.add("Fangs", tuple(head_at), fangs, parent=p.find("Head"))
     p.mark_saddle((0, 0.05, top + 0.2))
 
 
@@ -318,7 +377,7 @@ def lineup(path):
     for i, name in enumerate(MOUNTS):
         p = Parts(mat)
         MOUNTS[name](p)
-        for o in p.objs + [p.saddle]:
+        for o in [o for o in p.objs if o.parent is None] + [p.saddle]:
             o.location.rotate(Euler((0, 0, math.radians(125))))
             o.rotation_euler.z = math.radians(125)
             o.location.x += (i - 1.5) * 2.6

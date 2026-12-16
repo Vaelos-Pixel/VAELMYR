@@ -82,6 +82,7 @@ func _build_portal_square() -> void:
 	paving.position = at + Vector3(0, 0.03, 0)
 	add_child(paving)
 	_build_jeweler_stall(at)
+	_build_auction_house(at)
 	# Écurie : un enclos de barrières, du foin et le cheval de trait de Rurik
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.45, 0.3, 0.18)
@@ -191,6 +192,132 @@ func _build_jeweler_stall(portal_at: Vector3) -> void:
 	sign.position = Vector3(0, 4.3, -0.4)
 	sign.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	stall.add_child(sign)
+
+
+## L'hôtel des ventes d'Octave, sur la grande place : un grand comptoir sous un auvent bleu et or,
+## un tableau d'annonces couvert d'affiches, des caisses, des sacs et une balance.
+func _build_auction_house(_portal_at: Vector3) -> void:
+	# Sur la grande place, côté est : Octave regarde la fontaine.
+	var spot := Vector3(8.5, 0, -3.5)
+	var npc := Npc.create("Octave")
+	npc.position = spot
+	var d := Vector3.ZERO - spot
+	npc.rotation.y = atan2(-d.x, -d.z)
+	add_child(npc)
+	_placed.append(spot)
+	var hall := Node3D.new()
+	hall.name = "AuctionHouse"
+	hall.position = spot
+	hall.rotation.y = npc.rotation.y
+	add_child(hall)
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.4, 0.26, 0.15)
+	var dark := StandardMaterial3D.new()
+	dark.albedo_color = Color(0.25, 0.16, 0.1)
+	var cloth := StandardMaterial3D.new()
+	cloth.albedo_color = Color(0.16, 0.26, 0.5)
+	var cloth2 := StandardMaterial3D.new()
+	cloth2.albedo_color = Color(0.9, 0.78, 0.45)
+	var paper := StandardMaterial3D.new()
+	paper.albedo_color = Color(0.93, 0.88, 0.74)
+	var trim := StandardMaterial3D.new()
+	trim.albedo_color = Color(0.95, 0.78, 0.36)
+	trim.metallic = 0.7
+	trim.roughness = 0.35
+	var sack := StandardMaterial3D.new()
+	sack.albedo_color = Color(0.7, 0.6, 0.42)
+	# Grand comptoir en L devant Octave (le modèle regarde vers -Z), plateau doré
+	_add_box(Vector3(3.2, 1.0, 0.75), Vector3(0, 0.5, -1.15), wood, hall)
+	_add_box(Vector3(3.3, 0.06, 0.85), Vector3(0, 1.02, -1.15), dark, hall)
+	_add_box(Vector3(3.3, 0.08, 0.06), Vector3(0, 0.98, -1.58), trim, hall)
+	_add_box(Vector3(0.75, 1.0, 1.6), Vector3(1.6, 0.5, -0.2), wood, hall)
+	for k in 3:  # panneaux sculptés sur la façade du comptoir
+		_add_box(Vector3(0.8, 0.6, 0.04), Vector3(-1.05 + k * 1.05, 0.5, -1.54), dark, hall)
+	# Poteaux et auvent rayé bleu et or
+	for x in [-1.7, 1.7]:
+		for z in [-1.6, 1.0]:
+			_add_box(Vector3(0.14, 3.0, 0.14), Vector3(x, 1.5, z), dark, hall)
+	for k in 7:
+		var stripe := MeshInstance3D.new()
+		var b := BoxMesh.new()
+		b.size = Vector3(0.52, 0.06, 3.1)
+		stripe.mesh = b
+		stripe.material_override = cloth if k % 2 == 0 else cloth2
+		stripe.position = Vector3(-1.56 + k * 0.52, 3.05 + 0.0, -0.3)
+		stripe.rotation.x = -0.22
+		hall.add_child(stripe)
+	# Tableau d'annonces derrière Octave, couvert d'affiches
+	_add_box(Vector3(2.6, 1.5, 0.1), Vector3(0, 2.0, 0.95), dark, hall)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	for k in 9:
+		var poster := MeshInstance3D.new()
+		var q := BoxMesh.new()
+		q.size = Vector3(rng.randf_range(0.3, 0.45), rng.randf_range(0.35, 0.5), 0.02)
+		poster.mesh = q
+		poster.material_override = paper
+		poster.position = Vector3(-0.95 + (k % 3) * 0.95 + rng.randf_range(-0.1, 0.1), 1.55 + (k / 3) * 0.42, 0.89)
+		poster.rotation.z = rng.randf_range(-0.12, 0.12)
+		hall.add_child(poster)
+	# Balance de marchand sur le comptoir, petites piles de pièces
+	var beam := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.6, 0.03, 0.03)
+	beam.mesh = bm
+	beam.material_override = trim
+	beam.position = Vector3(-0.9, 1.45, -1.15)
+	hall.add_child(beam)
+	_add_box(Vector3(0.04, 0.4, 0.04), Vector3(-0.9, 1.25, -1.15), trim, hall)
+	for side in [-1.0, 1.0]:
+		var pan := MeshInstance3D.new()
+		var c := CylinderMesh.new()
+		c.top_radius = 0.12
+		c.bottom_radius = 0.08
+		c.height = 0.04
+		pan.mesh = c
+		pan.material_override = trim
+		pan.position = Vector3(-0.9 + side * 0.28, 1.22, -1.15)
+		hall.add_child(pan)
+	for k in 4:
+		var coins := MeshInstance3D.new()
+		var c := CylinderMesh.new()
+		c.top_radius = 0.06
+		c.bottom_radius = 0.06
+		c.height = 0.03 + k * 0.025
+		coins.mesh = c
+		coins.material_override = trim
+		coins.position = Vector3(0.5 + k * 0.16, 1.06 + c.height * 0.5, -1.2 + (k % 2) * 0.12)
+		hall.add_child(coins)
+	# Caisses et sacs de marchandises
+	_add_box(Vector3(0.7, 0.7, 0.7), Vector3(-2.3, 0.35, 0.4), wood, hall)
+	_add_box(Vector3(0.55, 0.55, 0.55), Vector3(-2.25, 0.98, 0.35), dark, hall)
+	_add_box(Vector3(0.7, 0.6, 0.7), Vector3(-2.4, 0.3, -0.5), wood, hall)
+	for k in 3:
+		var bag := MeshInstance3D.new()
+		var sp := SphereMesh.new()
+		sp.radius = 0.28
+		sp.height = 0.62
+		sp.radial_segments = 10
+		sp.rings = 6
+		bag.mesh = sp
+		bag.material_override = sack
+		bag.position = Vector3(2.4, 0.3, -1.0 + k * 0.55)
+		hall.add_child(bag)
+	var lamp := OmniLight3D.new()
+	lamp.light_color = Color(1.0, 0.85, 0.6)
+	lamp.light_energy = 1.4
+	lamp.omni_range = 5.0
+	lamp.position = Vector3(0, 2.4, -1.0)
+	hall.add_child(lamp)
+	var sign := Label3D.new()
+	sign.text = "⚖ Hôtel des ventes ⚖"
+	sign.font_size = 60
+	sign.pixel_size = 0.006
+	sign.outline_size = 10
+	sign.modulate = Color(1.0, 0.88, 0.55)
+	sign.position = Vector3(0, 4.0, -0.4)
+	sign.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	hall.add_child(sign)
 
 
 func _add_box(size: Vector3, at: Vector3, mat: Material, parent: Node = null) -> void:

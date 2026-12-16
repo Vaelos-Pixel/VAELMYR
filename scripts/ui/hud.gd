@@ -154,6 +154,9 @@ var _weapons_view: Control
 var _weapons_list: VBoxContainer
 var _inv_title: Label
 var _portrait_title: Label
+var _portrait: PortraitPlate
+var _portrait_bust: CharacterPreview
+var _portrait_vip: Label
 
 var _craft_window: PanelContainer
 var _craft_tabs: HBoxContainer
@@ -203,9 +206,14 @@ func setup(target: Player) -> void:
 	player.gold_changed.connect(func(_amount: int): _silver_label.text = _silver_text(player.silver))
 	player.premium_changed.connect(func():
 		_silver_label.text = _silver_text(player.silver)
+		_refresh_portrait_vip()
 		_refresh_admin())
 	player.island_npc.connect(_on_island_npc)
 	player.jeweler_opened.connect(open_gems)
+	player.auction_opened.connect(open_auction)
+	player.auction_changed.connect(func():
+		if _auction_window and _auction_window.visible:
+			_refresh_auction())
 	player.stable_opened.connect(func():
 		_refresh_stable()
 		_stable_window.visible = true
@@ -216,6 +224,7 @@ func setup(target: Player) -> void:
 	_on_collection_changed()
 	_refresh_weight()
 	_silver_label.text = _silver_text(player.silver)
+	_refresh_portrait_vip()
 	player.took_hit.connect(func(amount: float):
 		_hurt_amount = clampf(_hurt_amount + 0.35 + amount / maxf(1.0, player.health.max_health) * 3.0, 0.0, 1.0))
 	player.skill_used.connect(func(key: String):
@@ -262,6 +271,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			_inventory_window.visible = false
 		else:
 			open_inventory_tab("gems")
+	elif event.is_action_pressed("toggle_auction"):
+		if _auction_window.visible:
+			_auction_window.visible = false
+		else:
+			open_auction()
 	elif event.is_action_pressed("toggle_calendar"):
 		if _calendar_window.visible:
 			_calendar_window.visible = false
@@ -360,7 +374,7 @@ func _build_pause_menu() -> void:
 func _silver_text(amount: int) -> String:
 	var text := "◉ %s argent   ✦ %s or" % [_thousands(amount), _thousands(player.gold if player else 0)]
 	if player and player.is_premium():
-		text += "   ★ Premium"
+		text += "   ★ VIP %d" % player.vip_level()
 	return text
 
 
@@ -694,6 +708,10 @@ func _process(delta: float) -> void:
 	if player == null:
 		return
 	_update_down_overlay()
+	_auction_timer -= delta
+	if _auction_timer <= 0.0:
+		_auction_timer = 5.0
+		Auction.tick(player)
 	# Compétences : recharge, mana suffisant
 	for key in SLOT_KEYS:
 		var slot: Dictionary = _skill_slots[key]
@@ -782,6 +800,8 @@ func _on_xp_changed(xp: int, needed: int, level: int) -> void:
 	_xp_label.text = "%d / %d XP" % [xp, needed]
 	_level_label.text = str(level)
 	_portrait_level.text = "%s · Niveau %d" % [GameData.hero_name(GameData.selected_hero), level]
+	if _portrait:
+		_portrait.xp_ratio = float(xp) / maxf(1.0, needed)
 
 
 func _on_level_up(level: int) -> void:
@@ -865,7 +885,7 @@ func _select_quest_recipe() -> void:
 				return
 	if GameData.get_recipe(_selected_recipe).get("station", "") != _station:
 		for recipe in GameData.RECIPES:
-			if recipe["station"] == _station and (not recipe.has("class") or recipe["class"] == GameData.selected_hero):
+			if recipe["station"] == _station:
 				_selected_recipe = recipe["id"]
 				break
 
@@ -1023,7 +1043,7 @@ func _refresh_stats() -> void:
 			used += 1
 	_bag_count.text = "%d / %d emplacements" % [used, BAG_SLOTS]
 	if _preview:
-		_preview.show_weapon(player.equipment["weapon"] != "")
+		_preview.show_weapon(player.equipment["weapon"] != "", player.equipment["offhand"] != "" or (GameData.selected_hero == "assassin" and player.equipment["weapon"] != ""))
 		_preview.set_weapon(player.active_weapon())
 	_refresh_inv_weapon_card()
 
@@ -1447,13 +1467,24 @@ func _refresh_craft() -> void:
 	_craft_hint.add_theme_color_override("font_color", GOOD if near else BAD)
 	_clear(_recipe_list)
 	var category := ""
+	# Les armes de ta classe d'abord, puis celles des autres classes (à forger pour les vendre ou les offrir)
+	var ordered: Array = []
+	var others: Array = []
 	for recipe in GameData.RECIPES:
 		if recipe["station"] != _station:
 			continue
 		if recipe.has("class") and recipe["class"] != GameData.selected_hero:
-			continue  # les armes des autres classes ne sont pas proposées
-		if recipe["category"] != category:
-			category = recipe["category"]
+			others.append(recipe)
+		else:
+			ordered.append(recipe)
+	others.sort_custom(func(a, b): return Arsenal.HERO_ORDER.find(a["class"]) < Arsenal.HERO_ORDER.find(b["class"]))
+	ordered.append_array(others)
+	for recipe in ordered:
+		var cat: String = recipe["category"]
+		if recipe.has("class"):
+			cat = "Armes du %s" % GameData.hero_name(recipe["class"]) if recipe["class"] != GameData.selected_hero else "Armes de ta classe"
+		if cat != category:
+			category = cat
 			_recipe_list.add_child(_label(category.to_upper(), 13, GOLD))
 		_recipe_list.add_child(_recipe_row(recipe))
 	if GameData.get_recipe(_selected_recipe).get("station", "") != _station:
@@ -1956,6 +1987,7 @@ func _build() -> void:
 	_build_stable()
 	_build_admin()
 	_build_shop()
+	_build_auction()
 	_build_gems()
 	_build_character_sheet()
 	_build_plot()
@@ -2109,38 +2141,65 @@ func _update_combo(delta: float) -> void:
 
 
 func _build_portrait() -> void:
-	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _frame_style(10.0))
-	panel.position = Vector2(16, 14)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	# Médaillon du niveau
-	var badge := Panel.new()
-	badge.custom_minimum_size = Vector2(52, 52)
-	var badge_style := StyleBoxFlat.new()
-	badge_style.bg_color = Color(0.2, 0.12, 0.3)
-	badge_style.border_color = GOLD
-	badge_style.set_border_width_all(2)
-	badge_style.set_corner_radius_all(26)
-	badge.add_theme_stylebox_override("panel", badge_style)
-	_level_label = _outlined(_label("1", 24, Color.WHITE))
-	_level_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# Plaque dessinée (PortraitPlate) : médaillon rond avec le buste 3D du héros, anneau d'expérience,
+	# écu du niveau, puis nom, titre, classe, monnaies et badge VIP.
+	_portrait = PortraitPlate.new()
+	_portrait.accent = _hero_color()
+	_portrait.position = Vector2(8, 6)
+	_portrait.size = Vector2(390, 136)
+	_portrait.custom_minimum_size = _portrait.size
+	_portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_portrait)
+	var bust := CharacterPreview.new()
+	bust.position = PortraitPlate.MEDAL_C - Vector2.ONE * PortraitPlate.MEDAL_R
+	bust.size = Vector2.ONE * PortraitPlate.MEDAL_R * 2
+	bust.custom_minimum_size = bust.size
+	bust.setup(GameData.selected_hero)
+	bust.bust_mode()
+	var mask := ShaderMaterial.new()
+	var shader := Shader.new()
+	shader.code = "shader_type canvas_item;\nvoid fragment() {\n\tvec4 c = texture(TEXTURE, UV);\n\tc.a *= smoothstep(0.5, 0.47, distance(UV, vec2(0.5)));\n\tCOLOR = c;\n}"
+	mask.shader = shader
+	bust.material = mask
+	_portrait.add_child(bust)
+	_portrait_bust = bust
+	_level_label = _outlined(_label("1", 17, Color(1.0, 0.92, 0.7)))
+	_level_label.position = PortraitPlate.MEDAL_C + Vector2(-20, PortraitPlate.MEDAL_R - 8)
+	_level_label.size = Vector2(40, 22)
 	_level_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_level_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	badge.add_child(_level_label)
-	row.add_child(badge)
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 0)
-	box.add_child(_label(GameData.player_name, 20, GOLD))
-	_portrait_title = _label("", 13, Color(0.95, 0.8, 0.55))
-	box.add_child(_portrait_title)
-	_portrait_level = _label("", 14, TEXT_DIM)
-	box.add_child(_portrait_level)
-	_silver_label = _label("", 15, Color(0.85, 0.9, 1.0))
-	box.add_child(_silver_label)
-	row.add_child(box)
-	panel.add_child(row)
-	root.add_child(panel)
+	_portrait.add_child(_level_label)
+	_portrait_vip = _outlined(_label("", 11, Color.WHITE))
+	_portrait_vip.position = Vector2(PortraitPlate.MEDAL_C.x + PortraitPlate.MEDAL_R - 15, PortraitPlate.MEDAL_C.y - PortraitPlate.MEDAL_R - 4)
+	_portrait_vip.size = Vector2(26, 16)
+	_portrait_vip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_portrait.add_child(_portrait_vip)
+	var name_label := _outlined(_label(GameData.player_name, 22, Color(0.99, 0.87, 0.6)))
+	name_label.position = Vector2(122, 16)
+	_portrait.add_child(name_label)
+	_portrait_title = _label("", 12, Color(0.95, 0.78, 0.5))
+	_portrait_title.position = Vector2(124, 48)
+	_portrait.add_child(_portrait_title)
+	_portrait_level = _label("", 13, TEXT_DIM)
+	_portrait_level.position = Vector2(124, 66)
+	_portrait.add_child(_portrait_level)
+	_silver_label = _label("", 14, Color(0.85, 0.9, 1.0))
+	_silver_label.position = Vector2(124, 90)
+	_portrait.add_child(_silver_label)
+
+
+func _refresh_portrait_vip() -> void:
+	if _portrait == null or player == null:
+		return
+	var lvl := player.vip_level()
+	_portrait.vip_level = lvl
+	if lvl > 0:
+		var c: Color = Content.VIP_COLORS[lvl - 1]
+		_portrait.vip_color = c if player.is_premium() else Color(0.45, 0.43, 0.4)
+		_portrait_vip.text = "V%d" % lvl
+		_portrait_vip.add_theme_color_override("font_color", _portrait.vip_color.lightened(0.2))
+	else:
+		_portrait_vip.text = ""
+	_portrait.queue_redraw()
 
 
 func _build_minimap() -> void:
@@ -2390,7 +2449,7 @@ func _build_bottom_bar() -> void:
 	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
 	menus.add_child(_menu_button("tree", "Panneau du destin : métiers et compétences (N)", func(): _toggle(_destiny_window)))
 	menus.add_child(_menu_button("horse", "Monture : monter / descendre (A)", func(): player.toggle_mount()))
-	menus.add_child(_menu_button("coin", "Boutique : pièces d'or et premium (B)", func():
+	menus.add_child(_menu_button("coin", "Boutique : pièces d'or et VIP (B)", func():
 		_toggle(_shop_window)
 		_refresh_shop()))
 	menus.add_child(_menu_button("skills", "Personnage et compétences (P)", toggle_character_sheet))
@@ -3073,7 +3132,7 @@ func _on_collection_changed() -> void:
 	if _preview and _preview.hero and GameData.selected_skin != str(_preview.get_meta("skin", "")):
 		_preview.setup(GameData.selected_hero)
 		_preview.set_meta("skin", GameData.selected_skin)
-		_preview.show_weapon(player.equipment["weapon"] != "")
+		_preview.show_weapon(player.equipment["weapon"] != "", player.equipment["offhand"] != "" or (GameData.selected_hero == "assassin" and player.equipment["weapon"] != ""))
 	if _collection_view and _collection_view.visible:
 		_refresh_collection()
 
@@ -3512,15 +3571,15 @@ func _on_island_npc(npc: Node) -> void:
 				"Ton île est à toi pour toujours. Je t'y emmène ? (%s, niveau %d, %d parcelles)" % [lvl["name"], player.island_level, player.island_plot_count()],
 				"", [["Embarquer", func(): main.travel("island")], ["Plus tard", Callable()]])
 		else:
-			var text := "Ton île t'attend au large. Il suffit d'avoir été premium une seule fois : ensuite elle est à toi pour toujours. Le premium dure %d jours et coûte %s pièces d'or : tu en as %s." % [
+			var text := "Ton île t'attend au large. Il suffit d'avoir été VIP une seule fois : ensuite elle est à toi pour toujours. Le VIP dure %d jours et coûte %s pièces d'or : tu en as %s." % [
 				Content.PREMIUM_DAYS, _thousands(Content.PREMIUM_GOLD), _thousands(player.gold)]
-			text += " La boutique (touche B) vend aussi le premium."
+			text += " La boutique (touche B) vend aussi le VIP."
 			var buttons := [["Plus tard", Callable()]]
 			if player.gold >= Content.PREMIUM_GOLD:
-				buttons.push_front(["Premium 7 jours (%s or)" % _thousands(Content.PREMIUM_GOLD), func():
+				buttons.push_front(["VIP 7 jours (%s or)" % _thousands(Content.PREMIUM_GOLD), func():
 					if player.buy_premium():
 						_on_island_npc(npc)])
-			_story_popup("Île personnelle · Premium", speaker, text, "", buttons)
+			_story_popup("Île personnelle · VIP", speaker, text, "", buttons)
 		return
 	# Hedda, l'intendante de l'île
 	var level := player.island_level
@@ -3576,7 +3635,7 @@ func _build_admin() -> void:
 	body.add_child(_admin_status)
 	var sections := [
 		["Monnaies", [["+1 000 or", "gold"], ["+10 000 argent", "silver"], ["+250 000 argent", "silver_big"]]],
-		["Premium et île", [["Premium 7 jours", "premium"], ["Retirer le premium", "premium_off"], ["Île +1 niveau", "island_up"], ["Aller sur l'île", "island_go"]]],
+		["VIP et île", [["VIP 7 jours", "premium"], ["Retirer le VIP", "premium_off"], ["VIP +1 niveau", "vip_up"], ["VIP niveau 0", "vip_reset"], ["Île +1 niveau", "island_up"], ["Aller sur l'île", "island_go"]]],
 		["Personnage", [["+5 niveaux", "level5"], ["Niveau max", "level_max"], ["Soins complets", "heal"], ["Invincible", "god"]]],
 		["Objets", [["Équipement T6", "gear6"], ["Outils T6", "tools6"], ["Ressources T6 ×50", "res6"], ["Montures, skins, titres", "unlock"]]],
 		["Tour de l'Ombre", [["Poussières ×200", "dust"], ["4 gemmes", "gems"], ["Ouvrir les 4 étages", "tower_open"], ["Aller au hall", "tower_go"]]],
@@ -3596,7 +3655,7 @@ func _build_admin() -> void:
 	_admin_zones.custom_minimum_size = Vector2(380, 34)
 	_admin_zone_ids = ["town", "island"]
 	_admin_zones.add_item("Ville de Vaelmyr")
-	_admin_zones.add_item("Ton île (premium)")
+	_admin_zones.add_item("Ton île (VIP)")
 	var ids: Array = WorldMap.zones.keys()
 	ids.sort_custom(func(a, b):
 		var za: Dictionary = WorldMap.zones[a]
@@ -3627,6 +3686,13 @@ func _admin_action(action: String) -> void:
 			player.add_silver(250000)
 		"premium":
 			player.grant_premium(Content.PREMIUM_DAYS)
+		"vip_up":
+			var nxt := player.vip_next_points()
+			if nxt > 0:
+				player.add_vip_points(nxt - player.vip_points)
+		"vip_reset":
+			player.vip_points = 0
+			player.premium_changed.emit()
 		"premium_off":
 			player.premium_until = 0
 			player.premium_changed.emit()
@@ -3693,8 +3759,8 @@ func _admin_action(action: String) -> void:
 func _refresh_admin() -> void:
 	if _admin_status == null or player == null:
 		return
-	var premium := "non" if not player.is_premium() else "oui (%s)" % _days_text(player.premium_days_left())
-	_admin_status.text = "Or %s · Argent %s · Premium %s · Île niveau %d · Niveau %d · Invincible %s · Zone : %s" % [
+	var premium := ("niveau %d, " % player.vip_level()) + ("inactif" if not player.is_premium() else "actif (%s)" % _days_text(player.premium_days_left()))
+	_admin_status.text = "Or %s · Argent %s · VIP %s · Île niveau %d · Niveau %d · Invincible %s · Zone : %s" % [
 		_thousands(player.gold), _thousands(player.silver), premium, player.island_level, player.level,
 		"oui" if player.god_mode else "non", WorldMap.zone(WorldMap.active).get("name", "?")]
 
@@ -3702,11 +3768,415 @@ func _refresh_admin() -> void:
 # --- Boutique : pièces d'or et premium ------------------------------------------------
 
 var _shop_window: PanelContainer
+# Hôtel des ventes
+const AUCTION_TABS := [["buy", "Acheter"], ["sell", "Vendre"], ["mine", "Mes annonces"], ["history", "Historique"]]
+var _auction_window: PanelContainer
+var _auction_tab := "buy"
+var _auction_tab_buttons := {}
+var _auction_status: HBoxContainer
+var _auction_filters: HBoxContainer
+var _auction_list: VBoxContainer
+var _auction_query := ""
+var _auction_cat := "all"
+var _auction_tier := 0
+var _auction_sort := "price_up"
+var _auction_sel := ""
+var _auction_amount := 1
+var _auction_price := 1
+var _auction_hours := 8
+var _auction_preview: Label
+var _auction_timer := 5.0
 var _shop_status: HBoxContainer
 var _shop_offers: VBoxContainer
 var _shop_tab := "featured"
 var _shop_tab_buttons := {}
-const SHOP_TABS := [["featured", "À la une"], ["skins", "Skins"], ["packs", "Packs"], ["premium", "Premium"], ["gold", "Pièces d'or"]]
+const SHOP_TABS := [["featured", "À la une"], ["skins", "Skins"], ["packs", "Packs"], ["premium", "VIP"], ["gold", "Pièces d'or"]]
+
+
+func _build_auction() -> void:
+	_auction_window = _center_window("Hôtel des ventes d'Octave", Vector2(1060, 640))
+	_auction_window.z_index = 55
+	_extra_windows.append(_auction_window)
+	var body: VBoxContainer = _auction_window.get_node("Body")
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 4)
+	for entry in AUCTION_TABS:
+		var id: String = entry[0]
+		var b := _button(entry[1], func():
+			_auction_tab = id
+			_refresh_auction(), Vector2(130, 34))
+		_auction_tab_buttons[id] = b
+		top.add_child(b)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(spacer)
+	_auction_status = HBoxContainer.new()
+	_auction_status.add_theme_constant_override("separation", 8)
+	top.add_child(_auction_status)
+	body.add_child(top)
+	# Barre de recherche (onglet Acheter)
+	_auction_filters = HBoxContainer.new()
+	_auction_filters.add_theme_constant_override("separation", 8)
+	var search := LineEdit.new()
+	search.placeholder_text = "Rechercher un objet…"
+	search.custom_minimum_size = Vector2(260, 32)
+	search.clear_button_enabled = true
+	search.text_changed.connect(func(t: String):
+		_auction_query = t
+		_refresh_auction_list())
+	_auction_filters.add_child(search)
+	var cat := OptionButton.new()
+	for c in Auction.CATEGORIES:
+		cat.add_item(c[1])
+	cat.item_selected.connect(func(i: int):
+		_auction_cat = Auction.CATEGORIES[i][0]
+		_refresh_auction_list())
+	_auction_filters.add_child(cat)
+	var tier := OptionButton.new()
+	tier.add_item("Tous les tiers")
+	for t in range(1, GameData.MAX_TIER + 1):
+		tier.add_item("Tier %d" % t)
+	tier.item_selected.connect(func(i: int):
+		_auction_tier = i
+		_refresh_auction_list())
+	_auction_filters.add_child(tier)
+	var sort := OptionButton.new()
+	for c in Auction.SORTS:
+		sort.add_item(c[1])
+	sort.item_selected.connect(func(i: int):
+		_auction_sort = Auction.SORTS[i][0]
+		_refresh_auction_list())
+	_auction_filters.add_child(sort)
+	body.add_child(_auction_filters)
+	body.add_child(_separator())
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size.y = 470
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_auction_list = VBoxContainer.new()
+	_auction_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_auction_list.add_theme_constant_override("separation", 6)
+	scroll.add_child(_auction_list)
+	body.add_child(scroll)
+	var note := _label("Vaelmyr se joue en solo : les vendeurs et les acheteurs de l'hôtel sont des marchands du royaume. Nouvelles annonces chaque heure.", 11, TEXT_DIM)
+	body.add_child(note)
+
+
+func open_auction() -> void:
+	_auction_window.visible = true
+	Auction.tick(player)
+	_refresh_auction()
+	Sfx.play("open")
+
+
+func _refresh_auction() -> void:
+	if _auction_list == null or player == null:
+		return
+	for id in _auction_tab_buttons:
+		(_auction_tab_buttons[id] as Button).modulate = Color.WHITE if id == _auction_tab else Color(0.62, 0.62, 0.62)
+	var mine: Array = Auction.state_of(player)["mine"]
+	(_auction_tab_buttons["mine"] as Button).text = "Mes annonces (%d)" % mine.size()
+	_clear(_auction_status)
+	_auction_status.add_child(_pill("◉ %s argent" % _thousands(player.silver), Color(0.85, 0.9, 1.0)))
+	var earnings := int(Auction.state_of(player)["earnings"])
+	if earnings > 0:
+		_auction_status.add_child(_button("Récupérer %s" % _thousands(earnings), func():
+			var got := Auction.collect(player)
+			if got > 0:
+				Sfx.play("coin")
+				_show_banner("Ventes encaissées", "+%s pièces d'argent" % _thousands(got), GOLD), Vector2(0, 32), true))
+	_auction_filters.visible = _auction_tab == "buy"
+	_refresh_auction_list()
+
+
+func _refresh_auction_list() -> void:
+	_clear(_auction_list)
+	match _auction_tab:
+		"buy":
+			_auction_buy_tab()
+		"sell":
+			_auction_sell_tab()
+		"mine":
+			_auction_mine_tab()
+		"history":
+			_auction_history_tab()
+
+
+## Une ligne d'annonce : icône, nom coloré au tier, quantité, prix, puis ce qu'on veut à droite.
+func _auction_row(id: String, amount: int, lines: Array, right: Array, highlight := false) -> PanelContainer:
+	var row := PanelContainer.new()
+	var tier := GameData.item_tier(id)
+	var tc: Color = GameData.TIER_COLORS.get(tier, TEXT)
+	var st := _flat_style(Color(0.11, 0.095, 0.08, 0.96) if not highlight else Color(0.16, 0.13, 0.08, 0.98), 7.0)
+	st.border_color = Color(tc, 0.55) if highlight else Color(0.26, 0.22, 0.17)
+	st.set_border_width_all(1)
+	st.border_width_left = 4
+	st.set_corner_radius_all(4)
+	row.add_theme_stylebox_override("panel", st)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	var slot := Panel.new()
+	slot.custom_minimum_size = Vector2(46, 46)
+	slot.add_theme_stylebox_override("panel", _slot_style(tc, true))
+	var icon := TextureRect.new()
+	icon.texture = GameData.item_icon(id)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	icon.offset_left = 4
+	icon.offset_top = 4
+	icon.offset_right = -4
+	icon.offset_bottom = -4
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	slot.add_child(icon)
+	if amount > 1:
+		var n := _outlined(_label(str(amount), 12, Color.WHITE))
+		n.position = Vector2(24, 28)
+		slot.add_child(n)
+	slot.mouse_entered.connect(func(): _show_tooltip(_item_tooltip(id)))
+	slot.mouse_exited.connect(_hide_tooltip)
+	h.add_child(slot)
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 0)
+	col.add_child(_label("%s%s" % [GameData.item_name(id), "  ×%d" % amount if amount > 1 else ""], 16, tc))
+	for l in lines:
+		col.add_child(_label(l, 12, TEXT_DIM))
+	h.add_child(col)
+	for r in right:
+		h.add_child(r)
+	row.add_child(h)
+	return row
+
+
+func _auction_price_box(unit: int, amount: int) -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.custom_minimum_size.x = 150
+	box.add_theme_constant_override("separation", 0)
+	var total := _label("%s ◉" % _thousands(unit * amount), 17, Color(0.85, 0.9, 1.0))
+	total.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	box.add_child(total)
+	if amount > 1:
+		var each := _label("%s l'unité" % _thousands(unit), 11, TEXT_DIM)
+		each.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		box.add_child(each)
+	return box
+
+
+static func _time_left(seconds: int) -> String:
+	if seconds >= 3600:
+		return "%d h %02d" % [seconds / 3600, (seconds % 3600) / 60]
+	return "%d min" % maxi(1, seconds / 60)
+
+
+func _auction_buy_tab() -> void:
+	var listings := Auction.filter(Auction.market(player), _auction_query, _auction_cat, _auction_tier, _auction_sort)
+	var t := Auction.now()
+	var head := HBoxContainer.new()
+	head.add_child(_label("%d annonces" % listings.size(), 13, TEXT))
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(sp)
+	head.add_child(_label("Nouvelles annonces dans %s" % _time_left(3600 - t % 3600), 12, TEXT_DIM))
+	_auction_list.add_child(head)
+	if listings.is_empty():
+		_auction_list.add_child(_label("Aucune annonce ne correspond. Essaie une autre catégorie ou un autre tier.", 13, TEXT_DIM))
+		return
+	for l in listings:
+		var id: String = l["id"]
+		var amount := int(l["amount"])
+		var unit := int(l["price"])
+		var market := Auction.market_price(id)
+		var diff := float(unit) / float(market) - 1.0
+		var deal := "bonne affaire" if diff < -0.08 else ("cher" if diff > 0.18 else "prix du marché")
+		var info := "Tier %d · %s · vendu par %s · %s" % [GameData.item_tier(id), GameData.ITEMS[id].get("type", ""), l["seller"],
+			_time_left(maxi(60, int(l["ends"]) - t))]
+		var tag := _label(deal, 11, GOOD if diff < -0.08 else (BAD if diff > 0.18 else TEXT_DIM))
+		tag.custom_minimum_size.x = 100
+		tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		var copy: Dictionary = l
+		var buy := _button("Acheter", func():
+			if Auction.buy(player, copy):
+				Sfx.play("coin")
+				_refresh_auction(), Vector2(100, 36), true)
+		buy.disabled = player.silver < unit * amount
+		_auction_list.add_child(_auction_row(id, amount, [info], [tag, _auction_price_box(unit, amount), buy]))
+
+
+func _auction_sell_tab() -> void:
+	var split := HBoxContainer.new()
+	split.add_theme_constant_override("separation", 14)
+	# Le sac : ce qui peut se vendre
+	var left := VBoxContainer.new()
+	left.custom_minimum_size.x = 470
+	left.add_child(_section_title("Ton sac"))
+	var grid := GridContainer.new()
+	grid.columns = 8
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	var ids: Array = []
+	for id in player.inventory.items:
+		if Auction.tradeable(id) and int(player.inventory.items[id]) > 0:
+			ids.append(id)
+	ids.sort_custom(func(a, b): return GameData.item_tier(a) > GameData.item_tier(b) if GameData.item_tier(a) != GameData.item_tier(b) else GameData.item_name(a) < GameData.item_name(b))
+	if not ids.has(_auction_sel):
+		_auction_sel = ids[0] if not ids.is_empty() else ""
+		_auction_reset_form()
+	for id in ids:
+		var tc: Color = GameData.TIER_COLORS.get(GameData.item_tier(id), TEXT)
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(52, 52)
+		b.icon = GameData.item_icon(id)
+		b.expand_icon = true
+		b.add_theme_stylebox_override("normal", _slot_style(GOLD if id == _auction_sel else tc, id == _auction_sel))
+		b.add_theme_stylebox_override("hover", _slot_style(GOLD, true))
+		b.add_theme_stylebox_override("pressed", _slot_style(GOLD, true))
+		var n := _outlined(_label(str(player.inventory.count(id)), 11, Color.WHITE))
+		n.position = Vector2(30, 34)
+		n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(n)
+		var copy: String = id
+		b.pressed.connect(func():
+			_auction_sel = copy
+			_auction_reset_form()
+			_refresh_auction_list())
+		b.mouse_entered.connect(func(): _show_tooltip(_item_tooltip(copy)))
+		b.mouse_exited.connect(_hide_tooltip)
+		grid.add_child(b)
+	left.add_child(grid)
+	if ids.is_empty():
+		left.add_child(_label("Ton sac ne contient rien à vendre.", 13, TEXT_DIM))
+	split.add_child(left)
+	# Le formulaire de mise en vente
+	var right := PanelContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var rs := _flat_style(Color(0.1, 0.085, 0.07, 0.97), 14.0)
+	rs.border_color = GOLD_DARK
+	rs.set_border_width_all(1)
+	rs.set_corner_radius_all(6)
+	right.add_theme_stylebox_override("panel", rs)
+	var form := VBoxContainer.new()
+	form.add_theme_constant_override("separation", 8)
+	right.add_child(form)
+	split.add_child(right)
+	_auction_list.add_child(split)
+	if _auction_sel == "":
+		form.add_child(_label("Choisis un objet dans ton sac.", 14, TEXT_DIM))
+		return
+	var id := _auction_sel
+	var market := Auction.market_price(id)
+	var lowest := Auction.lowest_price(player, id)
+	form.add_child(_auction_row(id, 1, ["Tier %d · %s" % [GameData.item_tier(id), GameData.ITEMS[id].get("type", "")],
+		"Prix du marché : %s ◉ l'unité%s" % [_thousands(market), " · plus bas affiché : %s ◉" % _thousands(lowest) if lowest > 0 else ""]], [], true))
+	var have := player.inventory.count(id)
+	var amount_row := HBoxContainer.new()
+	amount_row.add_theme_constant_override("separation", 8)
+	amount_row.add_child(_label("Quantité", 14, TEXT))
+	var qty := SpinBox.new()
+	qty.min_value = 1
+	qty.max_value = have
+	qty.value = clampi(_auction_amount, 1, have)
+	qty.custom_minimum_size.x = 110
+	qty.value_changed.connect(func(v: float):
+		_auction_amount = int(v)
+		_auction_update_preview())
+	amount_row.add_child(qty)
+	amount_row.add_child(_label("sur %d" % have, 12, TEXT_DIM))
+	form.add_child(amount_row)
+	var price_row := HBoxContainer.new()
+	price_row.add_theme_constant_override("separation", 8)
+	price_row.add_child(_label("Prix à l'unité", 14, TEXT))
+	var price := SpinBox.new()
+	price.min_value = 1
+	price.max_value = 9999999
+	price.value = _auction_price
+	price.custom_minimum_size.x = 130
+	price.value_changed.connect(func(v: float):
+		_auction_price = int(v)
+		_auction_update_preview())
+	price_row.add_child(price)
+	for preset in [[0.85, "-15 %"], [1.0, "Marché"], [1.2, "+20 %"]]:
+		var f: float = preset[0]
+		price_row.add_child(_button(preset[1], func():
+			price.value = maxi(1, roundi(market * f)), Vector2(78, 30)))
+	form.add_child(price_row)
+	var dur_row := HBoxContainer.new()
+	dur_row.add_theme_constant_override("separation", 6)
+	dur_row.add_child(_label("Durée", 14, TEXT))
+	for d in Auction.DURATIONS:
+		var hours: int = d[0]
+		var b := _button(d[1], func():
+			_auction_hours = hours
+			_refresh_auction_list(), Vector2(70, 30), hours == _auction_hours)
+		b.modulate = Color.WHITE if hours == _auction_hours else Color(0.65, 0.65, 0.65)
+		dur_row.add_child(b)
+	form.add_child(dur_row)
+	_auction_preview = _label("", 13, TEXT)
+	_auction_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_auction_preview.custom_minimum_size.x = 380
+	form.add_child(_auction_preview)
+	form.add_child(_button("Mettre en vente", func():
+		if Auction.post(player, id, _auction_amount, _auction_price, _auction_hours):
+			Sfx.play("coin")
+			_auction_amount = 1
+			_refresh_auction(), Vector2(0, 40), true))
+	_auction_update_preview()
+
+
+func _auction_reset_form() -> void:
+	_auction_amount = 1 if _auction_sel == "" else player.inventory.count(_auction_sel)
+	_auction_price = 1 if _auction_sel == "" else Auction.market_price(_auction_sel)
+
+
+func _auction_update_preview() -> void:
+	if _auction_preview == null or _auction_sel == "":
+		return
+	var total := _auction_amount * _auction_price
+	var fee := Auction.deposit_fee(_auction_sel, _auction_amount, _auction_price, _auction_hours)
+	var tax := roundi(total * Auction.tax_rate(player))
+	var ratio := float(_auction_price) / float(Auction.market_price(_auction_sel))
+	var chance := "Un acheteur passera très vite." if ratio <= 0.95 else ("Ça devrait se vendre." if ratio <= 1.25 \
+		else ("Trop cher : ça risque de ne pas se vendre." if ratio <= 1.7 else "Bien trop cher : personne n'achètera."))
+	_auction_preview.text = "Total %s ◉ · dépôt %s ◉ (perdu si tu retires l'annonce) · taxe %d %% : %s ◉\nTu toucheras %s ◉. %s" % [
+		_thousands(total), _thousands(fee), roundi(Auction.tax_rate(player) * 100), _thousands(tax), _thousands(total - tax), chance]
+	_auction_preview.add_theme_color_override("font_color", GOOD if ratio <= 1.25 else (TEXT if ratio <= 1.7 else BAD))
+
+
+func _auction_mine_tab() -> void:
+	var mine: Array = Auction.state_of(player)["mine"]
+	_auction_list.add_child(_label("%d / %d annonces en cours. Les ventes sont encaissées chez Octave (bouton Récupérer en haut)." % [
+		mine.size(), Auction.MAX_LISTINGS], 13, TEXT))
+	if mine.is_empty():
+		_auction_list.add_child(_label("Tu n'as rien en vente. Va dans l'onglet Vendre.", 13, TEXT_DIM))
+		return
+	var t := Auction.now()
+	for l in mine:
+		var id: String = l["id"]
+		var ratio := float(l["price"]) / float(Auction.market_price(id))
+		var status := "En attente d'un acheteur" if ratio <= 1.7 else "Trop cher : personne n'achètera"
+		var copy: Dictionary = l
+		var cancel := _button("Retirer", func():
+			Auction.cancel(player, copy)
+			_refresh_auction(), Vector2(96, 36))
+		_auction_list.add_child(_auction_row(id, int(l["amount"]), ["%s · expire dans %s" % [status, _time_left(int(l["ends"]) - t)]],
+			[_auction_price_box(int(l["price"]), int(l["amount"])), cancel]))
+
+
+func _auction_history_tab() -> void:
+	var history: Array = Auction.state_of(player)["history"]
+	if history.is_empty():
+		_auction_list.add_child(_label("Aucune opération pour l'instant.", 13, TEXT_DIM))
+		return
+	var t := Auction.now()
+	for h in history:
+		var kind: String = h["kind"]
+		var what := {"buy": "Acheté", "sell": "Vendu", "expire": "Expiré (rendu)"}.get(kind, kind) as String
+		var ago := _time_left(maxi(60, t - int(h["at"])))
+		var amount := _label(("-%s ◉" if kind == "buy" else "+%s ◉") % _thousands(int(h["total"])) if kind != "expire" else "—", 16,
+			BAD if kind == "buy" else (GOOD if kind == "sell" else TEXT_DIM))
+		amount.custom_minimum_size.x = 140
+		amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		_auction_list.add_child(_auction_row(h["id"], int(h["amount"]), ["%s · il y a %s" % [what, ago]], [amount]))
 
 
 func _build_shop() -> void:
@@ -3752,7 +4222,7 @@ func _refresh_shop() -> void:
 		(_shop_tab_buttons[id] as Button).modulate = Color.WHITE if id == _shop_tab else Color(0.62, 0.62, 0.62)
 	_clear(_shop_status)
 	_shop_status.add_child(_pill("✦ %s or" % _thousands(player.gold), GOLD))
-	_shop_status.add_child(_pill("★ premium : %s" % (_days_text(player.premium_days_left()) if player.is_premium() else "non"),
+	_shop_status.add_child(_pill("★ VIP %d : %s" % [player.vip_level(), _days_text(player.premium_days_left()) if player.is_premium() else "inactif"],
 		Color(0.75, 0.85, 1.0) if player.is_premium() else TEXT_DIM))
 	_clear(_shop_offers)
 	match _shop_tab:
@@ -3857,20 +4327,92 @@ func _shop_packs() -> void:
 
 
 func _shop_premium() -> void:
-	var info := _wrap_label("Le premium ouvre ton île personnelle (elle reste à toi pour toujours) et d'autres avantages à venir. Les jours s'ajoutent à ton premium en cours.", 14, TEXT)
-	_shop_offers.add_child(info)
+	var lvl := player.vip_level()
+	var shown := maxi(1, lvl)
+	var color: Color = Content.VIP_COLORS[shown - 1]
+	# En-tête : niveau actuel, points, barre vers le niveau suivant, jours restants
+	var head := PanelContainer.new()
+	var hs := _flat_style(Color(color.darkened(0.82), 0.96), 12.0)
+	hs.border_color = color.darkened(0.2)
+	hs.set_border_width_all(2)
+	hs.set_corner_radius_all(6)
+	head.add_theme_stylebox_override("panel", hs)
+	var hrow := HBoxContainer.new()
+	hrow.add_theme_constant_override("separation", 16)
+	var crest := _outlined(_label("VIP\n%d" % lvl if lvl > 0 else "VIP\n–", 26, color.lightened(0.2)))
+	crest.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	crest.custom_minimum_size = Vector2(80, 0)
+	hrow.add_child(crest)
+	var hcol := VBoxContainer.new()
+	hcol.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hcol.add_theme_constant_override("separation", 4)
+	var state := "Actif encore %s" % _days_text(player.premium_days_left()) if player.is_premium() \
+		else ("Inactif : tes avantages reprennent dès que tu rachètes des jours" if lvl > 0 else "Pas encore VIP")
+	hcol.add_child(_label(state, 15, GOOD if player.is_premium() else TEXT_DIM))
+	var nxt := player.vip_next_points()
+	var bar := ProgressBar.new()
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(0, 10)
+	bar.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
+	bar.add_theme_stylebox_override("fill", _flat_style(color))
+	var prev := int(Content.VIP_LEVELS[shown - 1]["points"]) if lvl > 0 else 0
+	bar.max_value = 1.0
+	bar.step = 0.001
+	bar.value = 1.0 if nxt < 0 else float(player.vip_points - prev) / maxf(1.0, nxt - prev)
+	hcol.add_child(bar)
+	hcol.add_child(_label("Niveau maximum atteint !" if nxt < 0 else "%s / %s points · 1 point par pièce d'or dépensée" % [
+		_thousands(player.vip_points), _thousands(nxt)], 12, TEXT_DIM))
+	hrow.add_child(hcol)
+	head.add_child(hrow)
+	_shop_offers.add_child(head)
+	# Achat de jours
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	for offer in Content.PREMIUM_OFFERS:
 		var days := int(offer["days"])
 		var price := int(offer["gold"])
-		var card := _shop_offer_card("★ %d jours" % days, "%s or" % _thousands(price), Color(0.6, 0.75, 1.0),
-			"%s or par jour" % String.num(float(price) / days, 0), player.gold >= price, func():
+		var card := _shop_offer_card("★ %d jours de VIP" % days, "%s or" % _thousands(price), Color(0.6, 0.75, 1.0),
+			"+%s points VIP" % _thousands(price), player.gold >= price, func():
 				if player.buy_premium(days):
-					_show_banner("Premium activé", "Encore %s · ton île t'attend (Maren, porte sud)" % _days_text(player.premium_days_left()), GOLD)
+					_show_banner("VIP %d activé" % player.vip_level(), "Encore %s · tes bonus sont actifs" % _days_text(player.premium_days_left()), GOLD)
 				_refresh_shop())
 		row.add_child(card)
 	_shop_offers.add_child(row)
+	# Les 12 niveaux
+	_shop_offers.add_child(_section_title("Les 12 niveaux VIP"))
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	for i in Content.VIP_LEVELS.size():
+		var info: Dictionary = Content.VIP_LEVELS[i]
+		var c: Color = Content.VIP_COLORS[i]
+		var reached := lvl >= i + 1
+		var card := PanelContainer.new()
+		var cs := _flat_style(Color(0.1, 0.085, 0.07, 0.98) if reached else Color(0.06, 0.055, 0.05, 0.96), 9.0)
+		cs.border_color = c if i + 1 == lvl else (Color(c, 0.45) if reached else Color(0.24, 0.21, 0.18))
+		cs.set_border_width_all(2 if i + 1 == lvl else 1)
+		cs.set_corner_radius_all(5)
+		card.add_theme_stylebox_override("panel", cs)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 2)
+		var top := HBoxContainer.new()
+		var t := _outlined(_label("VIP %d" % (i + 1), 17, c if reached else c.darkened(0.35)))
+		t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(t)
+		top.add_child(_label("✓" if reached else "%s pts" % _thousands(int(info["points"])), 12, GOOD if reached else TEXT_DIM))
+		v.add_child(top)
+		v.add_child(_label("+%d %% XP · +%d %% argent" % [roundi(info["xp"] * 100), roundi(info["silver"] * 100)], 12, TEXT))
+		v.add_child(_label("+%d %% récolte · +%d %% XP d'arme" % [roundi(info["gather"] * 100), roundi(info["weapon_xp"] * 100)], 12, TEXT))
+		var perk := _label("★ " + String(info["perk"]), 11, Color(0.95, 0.82, 0.55) if reached else TEXT_DIM)
+		perk.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		perk.custom_minimum_size.x = 200
+		v.add_child(perk)
+		card.add_child(v)
+		grid.add_child(card)
+	_shop_offers.add_child(grid)
+	_shop_offers.add_child(_wrap_label("Le niveau VIP reste acquis pour toujours. Les bonus (XP, argent, récolte, XP d'arme et avantages) comptent tant que le VIP est actif.", 12, TEXT_DIM))
 
 
 func _shop_gold() -> void:
@@ -3935,7 +4477,7 @@ func _pack_contents(pack: Dictionary) -> HFlowContainer:
 	if gives.has("mount"):
 		flow.add_child(_pill("Monture · " + Content.mount_name(gives["mount"]), Color(0.85, 0.75, 0.6)))
 	if gives.has("premium"):
-		flow.add_child(_pill("★ %d jours de premium" % gives["premium"], Color(0.7, 0.82, 1.0)))
+		flow.add_child(_pill("★ %d jours de VIP" % gives["premium"], Color(0.7, 0.82, 1.0)))
 	if gives.has("silver"):
 		flow.add_child(_pill("◉ %s argent" % _thousands(int(gives["silver"])), Color(0.85, 0.85, 0.9)))
 	for el in gives.get("dust", {}):
@@ -4196,10 +4738,11 @@ func _farm_panel(index: int, data: Dictionary) -> void:
 		_plot_body.add_child(_label("Mûr dans %d min %02d s." % [left / 60, left % 60], 14, TEXT_DIM))
 
 
-func _wrap_label(text: String, size: int, color: Color) -> Label:
+func _wrap_label(text: String, size: int, color: Color, width := 700.0) -> Label:
 	var label := _label(text, size, color)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.custom_minimum_size.x = 700
+	label.custom_minimum_size.x = width
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return label
 
 
@@ -4466,7 +5009,7 @@ func _refresh_gem_tab() -> void:
 		var kb := "%d%s%02d" % [Content.GEM_ORDER.find(b["element"]), "0" if b["size"] == "big" else "1", 99 - int(b["level"])]
 		return ka < kb)
 	if loose.is_empty():
-		_gem_view_box.add_child(_wrap_label("Aucune gemme en réserve. Les seigneurs de la Tour de l'Ombre en lâchent, et Séraphine la joaillière (en ville) en taille avec tes poussières.", 12, TEXT_DIM))
+		_gem_view_box.add_child(_wrap_label("Aucune gemme en réserve. Les seigneurs de la Tour de l'Ombre en lâchent, et Séraphine la joaillière (en ville) en taille avec tes poussières.", 12, TEXT_DIM, 300.0))
 	else:
 		var grid := GridContainer.new()
 		grid.columns = 8
@@ -4508,7 +5051,7 @@ func _pill(text: String, color: Color) -> PanelContainer:
 
 func _refresh_dust_tab() -> void:
 	_clear(_dust_view_box)
-	_dust_view_box.add_child(_wrap_label("Les poussières tombent des monstres de la Tour de l'Ombre, une par étage. Elles servent à améliorer et à tailler les gemmes chez Séraphine, la joaillière.", 12, TEXT_DIM))
+	_dust_view_box.add_child(_wrap_label("Les poussières tombent des monstres de la Tour de l'Ombre, une par étage. Elles servent à améliorer et à tailler les gemmes chez Séraphine, la joaillière.", 12, TEXT_DIM, 300.0))
 	for el in Content.GEM_ORDER:
 		var info: Dictionary = Content.GEMS[el]
 		var dust: String = info["dust"]
@@ -5212,7 +5755,7 @@ func _update_down_overlay() -> void:
 		_down_title.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
 		_down_sub.text = "Tu te relèves dans %.1f s · ta vie remonte" % left
 		_down_bar.visible = true
-		_down_bar.value = 1.0 - left / Player.DOWN_TIME
+		_down_bar.value = 1.0 - left / player.down_duration()
 	elif player.is_immune():
 		_down_panel.visible = true
 		_down_title.text = "IMMUNISÉ"

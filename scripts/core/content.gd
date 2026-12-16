@@ -57,6 +57,9 @@ const TITLES := {
 	"loup_de_mer": {"name": "Loup de mer", "desc": "Sent le sel et la poudre.", "source": "Pack des Marées"},
 	"porte_aube": {"name": "Porte-Aube", "desc": "Le soleil se lève là où il passe.", "source": "Pack de l'Aube"},
 	"enfant_etoiles": {"name": "Enfant des étoiles", "desc": "Né sous une pluie d'étoiles filantes.", "source": "Pack des Étoiles"},
+	"vip_membre": {"name": "Membre VIP", "desc": "Fidèle soutien de Vaelmyr.", "source": "VIP niveau 4"},
+	"vip_mecene": {"name": "Mécène de Vaelmyr", "desc": "Ses dons font briller la ville.", "source": "VIP niveau 8"},
+	"vip_legende": {"name": "Légende de Vaelmyr", "desc": "Son nom est gravé sur la fontaine de la place.", "source": "VIP niveau 12"},
 	"conquerant": {"name": "Conquérant du givre", "desc": "A vaincu le golem de la Citadelle de givre.", "source": "Terminer la Citadelle de givre"},
 }
 ## Premium (comme Albion) : 7 jours, achetés en pièces d'or. Il ouvre l'accès à son île.
@@ -118,23 +121,44 @@ const GOLD_PACKS := [
 ## gives : skin, title, mount, silver, premium (jours), dust (élément -> quantité), gems (éléments de petites gemmes).
 const SHOP_PACKS := [
 	{"id": "debutant", "name": "Pack du Voyageur", "gold": 600, "worth": 1100, "color": Color(0.85, 0.7, 0.4), "icon": "mount_cheval",
-		"desc": "Pour bien démarrer : un cheval de trait, de l'argent et une semaine de premium.",
+		"desc": "Pour bien démarrer : un cheval de trait, de l'argent et une semaine de VIP.",
 		"gives": {"mount": "cheval", "silver": 15000, "premium": 7}},
 	{"id": "marees", "name": "Pack des Marées", "gold": 1400, "worth": 2200, "color": Color(0.3, 0.6, 0.95), "icon": "skin_corsaire",
 		"desc": "Le skin Corsaire des marées, le titre « Loup de mer », 150 poussières d'eau et une gemme des marées.",
 		"gives": {"skin": "corsaire", "title": "loup_de_mer", "dust": {"water": 150}, "gems": ["water"]}},
 	{"id": "ombre", "name": "Pack de l'Ombre", "gold": 1800, "worth": 2900, "color": Color(0.6, 0.4, 0.95), "icon": "skin_ombre",
-		"desc": "Le skin Chevalier de l'Ombre, le titre « Ombre vivante », 100 poussières de chaque élément et 7 jours de premium.",
+		"desc": "Le skin Chevalier de l'Ombre, le titre « Ombre vivante », 100 poussières de chaque élément et 7 jours de VIP.",
 		"gives": {"skin": "ombre", "title": "ombre_vivante", "dust": {"water": 100, "air": 100, "fire": 100, "cosmic": 100}, "premium": 7}},
 	{"id": "aube", "name": "Pack de l'Aube", "gold": 1800, "worth": 2700, "color": Color(1.0, 0.8, 0.35), "icon": "skin_solaire",
 		"desc": "Le skin Paladin solaire, le titre « Porte-Aube », 150 poussières de feu, deux gemmes de braise et 25 000 argent.",
 		"gives": {"skin": "solaire", "title": "porte_aube", "dust": {"fire": 150}, "gems": ["fire", "fire"], "silver": 25000}},
 	{"id": "etoiles", "name": "Pack des Étoiles", "gold": 2400, "worth": 3800, "color": Color(0.75, 0.5, 1.0), "icon": "skin_astral",
-		"desc": "Le skin Arcaniste astral, le titre « Enfant des étoiles », 250 poussières cosmiques, une grande gemme astrale et 14 jours de premium.",
+		"desc": "Le skin Arcaniste astral, le titre « Enfant des étoiles », 250 poussières cosmiques, une grande gemme astrale et 14 jours de VIP.",
 		"gives": {"skin": "astral", "title": "enfant_etoiles", "dust": {"cosmic": 250}, "big_gems": ["cosmic"], "premium": 14}},
 ]
 
-## Durées de premium achetables en or.
+## VIP : 12 niveaux. Chaque pièce d'or dépensée donne 1 point VIP (le niveau reste acquis pour toujours).
+## Les bonus comptent tant que le VIP est actif (jours achetés en or). Le premier VIP offre aussi l'île.
+## xp, silver, gather, weapon_xp : bonus (0.10 = +10 %) ; title : titre offert en atteignant le niveau.
+const VIP_LEVELS := [
+	{"points": 0, "xp": 0.10, "silver": 0.10, "gather": 0.05, "weapon_xp": 0.05, "perk": "Ton île personnelle pour toujours"},
+	{"points": 750, "xp": 0.13, "silver": 0.13, "gather": 0.07, "weapon_xp": 0.10, "perk": "Badge VIP argenté"},
+	{"points": 2000, "xp": 0.16, "silver": 0.16, "gather": 0.09, "weapon_xp": 0.15, "perk": "Régénération hors combat plus rapide"},
+	{"points": 4000, "xp": 0.19, "silver": 0.19, "gather": 0.11, "weapon_xp": 0.20, "perk": "Titre « Membre VIP »", "title": "vip_membre"},
+	{"points": 7000, "xp": 0.22, "silver": 0.22, "gather": 0.13, "weapon_xp": 0.25, "perk": "Badge VIP doré"},
+	{"points": 11000, "xp": 0.25, "silver": 0.25, "gather": 0.15, "weapon_xp": 0.30, "perk": "Relève plus rapide après une chute (3 s)"},
+	{"points": 16000, "xp": 0.28, "silver": 0.28, "gather": 0.17, "weapon_xp": 0.35, "perk": "Charge portée +50 kg"},
+	{"points": 23000, "xp": 0.31, "silver": 0.31, "gather": 0.19, "weapon_xp": 0.40, "perk": "Titre « Mécène de Vaelmyr »", "title": "vip_mecene"},
+	{"points": 32000, "xp": 0.34, "silver": 0.34, "gather": 0.21, "weapon_xp": 0.45, "perk": "Badge VIP de rubis"},
+	{"points": 45000, "xp": 0.37, "silver": 0.37, "gather": 0.23, "weapon_xp": 0.50, "perk": "Charge portée +100 kg"},
+	{"points": 62000, "xp": 0.40, "silver": 0.40, "gather": 0.25, "weapon_xp": 0.55, "perk": "Badge VIP astral"},
+	{"points": 85000, "xp": 0.45, "silver": 0.45, "gather": 0.28, "weapon_xp": 0.60, "perk": "Titre « Légende de Vaelmyr »", "title": "vip_legende"},
+]
+const VIP_COLORS := [Color(0.75, 0.78, 0.85), Color(0.82, 0.85, 0.92), Color(0.82, 0.85, 0.92), Color(0.82, 0.85, 0.92),
+	Color(1.0, 0.8, 0.35), Color(1.0, 0.8, 0.35), Color(1.0, 0.8, 0.35), Color(1.0, 0.8, 0.35),
+	Color(1.0, 0.4, 0.45), Color(1.0, 0.4, 0.45), Color(0.75, 0.55, 1.0), Color(0.75, 0.55, 1.0)]
+
+## Durées de VIP achetables en or.
 const PREMIUM_OFFERS := [
 	{"days": 7, "gold": 750},
 	{"days": 30, "gold": 2700},

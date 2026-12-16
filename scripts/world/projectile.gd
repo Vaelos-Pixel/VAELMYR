@@ -8,6 +8,7 @@ extends Node3D
 var target: Node3D
 var target_point := Vector3.ZERO
 var homing := true
+var hits_mobs := false ## tir libre du joueur : touche le premier monstre croisé
 var source: Node
 var damage := 10.0
 var speed := 18.0
@@ -29,6 +30,23 @@ static func launch(parent: Node, from: Vector3, to_target: Node3D, by: Node, amo
 	p.kind = projectile_kind
 	p.effects = hit_effects
 	p.speed = 22.0 if projectile_kind == "arrow" else 15.0
+	parent.add_child(p)
+	p.global_position = from
+	p._build()
+	return p
+
+
+## Tir libre du joueur vers un point (sans cible) : file tout droit et touche le premier monstre croisé.
+static func launch_free(parent: Node, from: Vector3, point: Vector3, by: Node, amount: float, projectile_kind: String, hit_effects := {}) -> Projectile:
+	var p := Projectile.new()
+	p.homing = false
+	p.hits_mobs = true
+	p.target_point = Vector3(point.x, from.y - 0.3, point.z)
+	p.source = by
+	p.damage = amount
+	p.kind = projectile_kind
+	p.effects = hit_effects
+	p.speed = 24.0 if projectile_kind == "arrow" else 17.0
 	parent.add_child(p)
 	p.global_position = from
 	p._build()
@@ -98,6 +116,16 @@ func _physics_process(delta: float) -> void:
 			queue_free()
 			return
 		aim = target.global_position + Vector3(0, 0.55, 0)
+	if hits_mobs:
+		for mob in get_tree().get_nodes_in_group("mobs"):
+			if mob.is_dead():
+				continue
+			var dm := Vector2(mob.global_position.x - global_position.x, mob.global_position.z - global_position.z)
+			if dm.length() <= 0.95:
+				target = mob
+				homing = true
+				_hit()
+				return
 	var to := aim - global_position
 	var step := speed * delta
 	if to.length() <= step + 0.2:
@@ -115,6 +143,8 @@ func _hit() -> void:
 			target.take_damage(damage, source)
 		if kind == "arrow" and target.has_method("knockback"):
 			target.knockback(-global_basis.z, 2.5)
+	elif hits_mobs:
+		pass  # arrivé au bout sans rien toucher
 	else:
 		for player in get_tree().get_nodes_in_group("players"):
 			var d := Vector2(player.global_position.x - global_position.x, player.global_position.z - global_position.z)

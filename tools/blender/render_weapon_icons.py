@@ -57,14 +57,21 @@ def main():
     world.node_tree.nodes["Background"].inputs["Strength"].default_value = 2.2
     scene.world = world
     os.makedirs(OUT, exist_ok=True)
-    names = sorted(f[:-4] for f in os.listdir(SRC) if f.endswith(".glb"))
-    for name in names:
-        if ONLY and name not in ONLY:
-            continue
+    jobs = []
+    if "--gear" in ONLY:  # équipement de base des classes : arme et pièce de main gauche du héros
+        for hero in ("berserker", "assassin", "archer", "mage", "pretre"):
+            path = os.path.join(vlib.MODELS_DIR, "characters", hero + ".glb")
+            jobs.append((f"gear_{hero}_weapon", path, ("Weapon",)))
+            jobs.append((f"gear_{hero}_offhand", path, ("Offhand",)))
+    else:
+        for name in sorted(f[:-4] for f in os.listdir(SRC) if f.endswith(".glb")):
+            if not ONLY or name in ONLY:
+                jobs.append((name, os.path.join(SRC, name + ".glb"), ("Weapon", "Offhand")))
+    for name, path, keep in jobs:
         before = set(bpy.data.objects)
-        bpy.ops.import_scene.gltf(filepath=os.path.join(SRC, name + ".glb"))
+        bpy.ops.import_scene.gltf(filepath=path)
         new = [o for o in bpy.data.objects if o not in before]
-        for o in [o for o in new if o.type == "MESH" and not o.name.startswith(("Weapon", "Offhand"))]:
+        for o in [o for o in new if o.type == "MESH" and not o.name.startswith(keep)]:
             new.remove(o)
             bpy.data.objects.remove(o, do_unlink=True)  # reste de la cuisson (sphère d'éclairage)
         meshes = [o for o in new if o.type == "MESH"]
@@ -72,8 +79,9 @@ def main():
             if o.type == "ARMATURE":
                 o.data.pose_position = "REST"
         off = [o for o in meshes if o.name.startswith("Offhand")]
-        for o in off:  # deuxième dague : à côté de la première
-            o.location += Vector((0.0, 0.16, -0.16))
+        if len(meshes) > 1:
+            for o in off:  # deuxième dague : à côté de la première
+                o.location += Vector((0.0, 0.16, -0.16))
         pivot = bpy.data.objects.new("Pivot", None)
         scene.collection.objects.link(pivot)
         for r in [o for o in new if o.parent is None]:
@@ -81,6 +89,10 @@ def main():
         new.append(pivot)
         # Axe principal dans le plan YZ (analyse en composantes principales), puis diagonale à 45°
         pts = _verts(meshes)
+        if not pts:
+            for o in new:
+                bpy.data.objects.remove(o, do_unlink=True)
+            continue
         cy = sum(p.y for p in pts) / len(pts)
         cz = sum(p.z for p in pts) / len(pts)
         syy = sum((p.y - cy) ** 2 for p in pts)

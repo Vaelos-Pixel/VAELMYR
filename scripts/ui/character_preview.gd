@@ -13,6 +13,8 @@ var _weapon_parts: Array[Node3D] = []
 var _weapon_default := {}
 var _weapon_id := ""
 var _dragging := false
+var camera: Camera3D
+var _stand: Array[Node3D] = []
 
 
 func _init() -> void:
@@ -47,7 +49,7 @@ func _init() -> void:
 	rim.light_color = Color(0.55, 0.7, 1.0)
 	viewport.add_child(rim)
 
-	var camera := Camera3D.new()
+	camera = Camera3D.new()
 	camera.fov = 28.0
 	camera.position = Vector3(0, 1.15, 4.4)
 	viewport.add_child(camera)
@@ -70,6 +72,7 @@ func _init() -> void:
 	base.material_override = base_mat
 	base.position.y = -0.04
 	pivot.add_child(base)
+	_stand.append(base)
 	var ring := MeshInstance3D.new()
 	var torus := TorusMesh.new()
 	torus.inner_radius = 0.6
@@ -82,6 +85,7 @@ func _init() -> void:
 	ring_mat.roughness = 0.3
 	ring.material_override = ring_mat
 	pivot.add_child(ring)
+	_stand.append(ring)
 
 
 func setup(hero_id: String) -> void:
@@ -104,13 +108,24 @@ func setup(hero_id: String) -> void:
 	if anim and anim.has_animation("idle"):
 		anim.get_animation("idle").loop_mode = Animation.LOOP_LINEAR
 		anim.play("idle")
-	pivot.rotation.y = 0.35
+	pivot.rotation.y = PI + 0.35  # le héros regarde la caméra (les modèles regardent vers -Z)
+
+
+## Buste en gros plan (cadre du personnage) : pas de socle, pas de rotation à la souris.
+func bust_mode() -> void:
+	for node in _stand:
+		node.visible = false
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	camera.fov = 30.0
+	camera.look_at_from_position(Vector3(0.15, 1.56, 2.0), Vector3(0, 1.5, 0))
+	pivot.rotation.y = PI + 0.3
+	show_weapon(false, false)
 
 
 ## L'arme du héros n'apparaît que si une arme est équipée (comme en jeu).
-func show_weapon(visible_weapon: bool) -> void:
+func show_weapon(visible_weapon: bool, visible_offhand := true) -> void:
 	for node in _weapon_parts:
-		node.visible = visible_weapon
+		node.visible = visible_offhand if node.name == "Offhand" else visible_weapon
 
 
 ## Modèle de l'arme de classe équipée (les armes de l'Arsenal ont leur propre .glb).

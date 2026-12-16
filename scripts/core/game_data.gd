@@ -60,6 +60,49 @@ const GEAR := {
 		"desc": "Légères : on court un peu plus vite."},
 }
 
+## Équipement de base selon la classe : l'« épée » et le « bouclier » forgés par Brann prennent
+## la forme de l'arme et de la pièce de main gauche du héros (même objet, même statistiques).
+const CLASS_GEAR := {
+	"gardien": {"weapon": ["Épée", "Une épée équilibrée, forgée par Brann."],
+		"offhand": ["Bouclier", "Des planches cerclées de métal."]},
+	"berserker": {"weapon": ["Hache de guerre", "Une lourde hache à double tranchant."],
+		"offhand": ["Brassard de rage", "Un brassard clouté et fourré qui encaisse les coups."]},
+	"assassin": {"weapon": ["Dague", "Une lame courte, courbe et vive."],
+		"offhand": ["Dague de parade", "Une seconde lame pour parer et frapper dans la foulée."]},
+	"archer": {"weapon": ["Arc", "Un arc souple et précis, en bois de frêne."],
+		"offhand": ["Carquois", "Des flèches empennées, toujours à portée de main."]},
+	"mage": {"weapon": ["Bâton", "Un bâton gravé de runes, coiffé d'éclats de givre."],
+		"offhand": ["Orbe de mana", "Une sphère de cristal pleine de mana, qui flotte au-dessus de la main."]},
+	"pretre": {"weapon": ["Sceptre", "Un sceptre béni, coiffé d'un soleil d'or."],
+		"offhand": ["Reliquaire", "Une lanterne d'or où brûle une lumière sacrée."]},
+}
+
+
+## Renomme l'équipement de base pour la classe jouée (appelé au chargement du héros).
+static func apply_class_gear(hero: String) -> void:
+	var gear: Dictionary = CLASS_GEAR.get(hero, CLASS_GEAR["gardien"])
+	for pair in [["sword", "weapon"], ["shield", "offhand"]]:
+		var info: Array = gear[pair[1]]
+		for t in range(1, MAX_TIER + 1):
+			var id := "%s_%d" % [pair[0], t]
+			if not ITEMS.has(id):
+				continue
+			ITEMS[id]["name"] = "%s %s" % [info[0], TIER_TITLES[t - 1]]
+			ITEMS[id]["desc"] = info[1]
+			if hero == "gardien":
+				ITEMS[id].erase("icon")
+			else:
+				ITEMS[id]["icon"] = "gear_%s_%s" % [hero, pair[1]]
+	for pair in [["stone_sword", "weapon", "en pierre"], ["wooden_shield", "offhand", "en bois"]]:
+		if ITEMS.has(pair[0]):
+			var info2: Array = gear[pair[1]]
+			ITEMS[pair[0]]["name"] = "%s %s" % [info2[0], pair[2]]
+			if hero == "gardien":
+				ITEMS[pair[0]].erase("icon")
+			else:
+				ITEMS[pair[0]]["icon"] = "gear_%s_%s" % [hero, pair[1]]
+
+
 ## Objets fixes (équipement, potions, trophées). Les ressources et outils sont ajoutés par _build_items().
 const BASE_ITEMS := {
 	"berries": {"name": "Baies rouges", "tier": 1, "type": "Ressource", "desc": "Des baies sucrées qui servent aux potions."},
@@ -276,6 +319,10 @@ const NPCS := {
 		"lines": ["Bienvenue chez toi !"]},
 	"Ylva": {"model": "banquier", "title": "Gardienne du coffre", "role": "bank", "where": "island",
 		"lines": ["Ton coffre de Vaelmyr, ici même, sur ton île."]},
+	"Octave": {"model": "marchand", "title": "Hôtel des ventes", "role": "auction", "where": "plaza",
+		"lines": ["Achète, vends, enchéris ! Tout Vaelmyr passe par mon comptoir.",
+			"Un prix trop gourmand fait fuir les acheteurs. Regarde le prix du marché avant de vendre.",
+			"Tes pièces t'attendent ici quand un lot trouve preneur."]},
 	"Séraphine": {"model": "joailliere", "title": "Joaillière", "role": "jeweler", "where": "portal",
 		"lines": ["Une gemme brute ne demande qu'à briller. Montre-moi ce que tu rapportes de la tour.",
 			"La poussière de l'étage, voilà ce qui nourrit une gemme. Plus elle est grosse, plus elle a faim."]},
@@ -530,7 +577,7 @@ static func item_tier(id: String) -> int:
 
 
 static func item_icon(id: String) -> Texture2D:
-	var path := "res://assets/icons/items/%s.png" % id
+	var path := "res://assets/icons/items/%s.png" % String(ITEMS.get(id, {}).get("icon", id))
 	return load(path) if ResourceLoader.exists(path) else null
 
 

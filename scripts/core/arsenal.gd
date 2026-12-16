@@ -8,6 +8,7 @@ extends RefCounted
 ## la première arme de chaque classe garde le modèle du héros.
 
 const MAX_LEVEL := 100
+const HERO_ORDER := ["gardien", "berserker", "assassin", "archer", "mage", "pretre"]
 const RANKS := [[1, "Commune", Color(0.82, 0.8, 0.76)], [25, "Éveillée", Color(0.45, 0.85, 0.5)],
 	[50, "Héroïque", Color(0.4, 0.65, 1.0)], [75, "Légendaire", Color(0.75, 0.45, 1.0)], [100, "Mythique", Color(1.0, 0.62, 0.2)]]
 const DAMAGE_PER_LEVEL := 0.012 ## +1,2 % de dégâts par niveau d'arme (x2,19 au niveau 100)

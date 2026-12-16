@@ -62,7 +62,7 @@ func _ready() -> void:
 	label.font_size = 40
 	label.pixel_size = 0.006
 	label.outline_size = 10
-	label.modulate = Color(1.0, 0.88, 0.45) if station != "" or role == "bank" or role == "jeweler" else Color(0.92, 0.95, 1.0)
+	label.modulate = Color(1.0, 0.88, 0.45) if station != "" or role == "bank" or role == "jeweler" or role == "auction" else Color(0.92, 0.95, 1.0)
 	label.no_depth_test = true
 	add_child(label)
 	_base_yaw = rotation.y
@@ -100,6 +100,11 @@ func talk(player: Node) -> void:
 		return
 	if role in ["island", "island_manage"]:
 		player.island_npc.emit(self)
+		return
+	if role == "auction":
+		player.message.emit("%s : « %s »" % [display_name, lines[_line % lines.size()]])
+		_line += 1
+		player.auction_opened.emit()
 		return
 	if role == "jeweler":
 		player.message.emit("%s : « %s »" % [display_name, lines[_line % lines.size()]])

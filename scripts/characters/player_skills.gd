@@ -11,7 +11,15 @@ static func cast(p: Player, s: Dictionary, aim: Vector3, picked: Mob) -> String:
 		"strike":
 			var mob := p.melee_target(picked, s.get("range", 2.5))
 			if mob == null:
-				return "Aucun ennemi au contact."
+				# Sans ennemi au contact : le coup part quand même devant soi
+				p.face_now(aim)
+				p.play_attack("attack2")
+				p.swing_free(aim, s.get("range", 2.5) + 0.5, s["color"], true)
+				for other in p.mobs_in_front(aim, s.get("range", 2.5) + 0.8):
+					p.hit_with(other, s, s["power"])
+				p.push_forward(1.6)
+				p.add_after_buff(s)
+				return ""
 			p.face_now(mob.global_position)
 			p.play_attack("attack2")
 			p.hit_with(mob, s, s["power"])
@@ -26,7 +34,27 @@ static func cast(p: Player, s: Dictionary, aim: Vector3, picked: Mob) -> String:
 				if s.has("self_heal_if_no_target"):
 					p.heal_self(p.heal_amount(s["self_heal_if_no_target"]), s["color"])
 					return ""
-				return "Aucune cible à portée."
+				# Sans cible : le projectile part tout droit vers le point visé
+				var dest := _clamp_point(p, aim, s.get("range", 14.0) + range_bonus)
+				if dest.distance_to(p.global_position) < 2.0:
+					dest = p.global_position - p.model.global_basis.z * (s.get("range", 14.0) + range_bonus)
+				p.face_now(dest)
+				var fire_free := func():
+					if not is_instance_valid(p) or p.is_dead():
+						return
+					p.play_attack("attack1")
+					var hand := p.cast_origin()
+					if s["projectile"] != "arrow":
+						SpellFx.muzzle(p.get_parent(), hand, s["projectile"])
+					Projectile.launch_free(p.get_parent(), hand, dest, p, p.get_damage() * s["power"], s["projectile"], p.skill_effects(s, s["power"]))
+				if s.get("cast", 0.0) > 0.0:
+					p.ring_effect(p.global_position, 1.0, s["color"], s["cast"])
+					p.hold(s["cast"])
+					p.get_tree().create_timer(s["cast"]).timeout.connect(fire_free)
+				else:
+					fire_free.call()
+				p.add_after_buff(s)
+				return ""
 			p.face_now(mob.global_position)
 			var fire := func():
 				if not is_instance_valid(p) or p.is_dead() or not is_instance_valid(mob) or mob.is_dead():
