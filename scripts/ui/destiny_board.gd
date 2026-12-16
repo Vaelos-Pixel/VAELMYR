@@ -388,7 +388,7 @@ func _profession_text(id: String) -> String:
 	lines.append("[color=#9ee07a]Vitesse +%d %% · double : %d %%[/color]" % [roundi((Professions.speed_bonus(lvl) - 1.0) * 100),
 		roundi(Professions.double_chance(lvl) * 100)])
 	var tiers := []
-	for t in range(1, 5):
+	for t in range(1, GameData.MAX_TIER + 1):
 		if lvl >= Professions.tier_level(t):
 			tiers.append("T%d" % t)
 	lines.append("[color=#%s]Tiers accessibles : %s[/color]" % [TEXT_DIM.to_html(false), ", ".join(tiers)])

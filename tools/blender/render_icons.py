@@ -305,16 +305,44 @@ TIER_SWAPS = {
     "leather": {2: {"leather": "fur_dark", "belt": "bark_dark"}, 3: {"leather": "hair_dark", "belt": "hair_black"},
                 4: {"leather": "shadow_light", "belt": "shadow"}},
 }
+# T5 et T6 (rouge et or)
+for _base, _five, _six in (
+        ("wood", {"bark": "roof_red_dark", "bark_dark": "blood", "wood_light": "roof_red"},
+         {"bark": "gold_dark", "bark_dark": "shadow", "wood_light": "gold"}),
+        ("stone", {"rock": "slate", "rock_light": "slate", "rock_dark": "slate_dark"},
+         {"rock": "crystal", "rock_light": "robe_white", "rock_dark": "steel_blue"}),
+        ("fiber", {"cloth_white": "bauble_silver"}, {"cloth_white": "gold"}),
+        ("hide", {"fur": "roof_red_dark", "fur_dark": "blood"}, {"fur": "gold", "fur_dark": "gold_dark"}),
+        ("fish", {"bauble_silver": "purple", "cloth_white": "gift_purple"}, {"bauble_silver": "gold", "cloth_white": "lamp_glow"}),
+        ("plank", {"plank": "roof_red", "plank_dark": "roof_red_dark"}, {"plank": "gold", "plank_dark": "gold_dark"}),
+        ("cloth", {"cloth_white": "roof_red"}, {"cloth_white": "gold"}),
+        ("leather", {"leather": "roof_red_dark", "belt": "blood"}, {"leather": "gold_dark", "belt": "shadow"})):
+    TIER_SWAPS[_base][5] = _five
+    TIER_SWAPS[_base][6] = _six
 TIER_SWAPS["block"] = TIER_SWAPS["stone"]
 TOOL_SWAPS = {1: {"steel": "rock", "steel_dark": "rock_dark"}, 2: {"steel": "gold_dark", "steel_dark": "bark"},
-              3: {}, 4: {"steel": "steel_blue", "steel_dark": "royal_dark", "plank_dark": "hair_black"}}
+              3: {}, 4: {"steel": "steel_blue", "steel_dark": "royal_dark", "plank_dark": "hair_black"},
+              5: {"steel": "roof_red", "steel_dark": "blood", "plank_dark": "hair_black"},
+              6: {"steel": "gold", "steel_dark": "gold_dark", "plank_dark": "shadow"}}
 TOOLS = {"hatchet": hatchet, "pickaxe": pickaxe, "sickle": sickle, "rod": rod}
 for _base, _tiers in TIER_SWAPS.items():
     for _t in _tiers:
         ITEMS[f"{_base}_{_t}"] = ITEMS[_base]
 for _tool, _fn in TOOLS.items():
-    for _t in range(1, 5):
+    for _t in range(1, 7):
         ITEMS[f"{_tool}_{_t}"] = _fn
+# Équipement par tier (épée, bouclier, capuche, armure, bottes) : métal et cuir changent de couleur.
+GEAR = {"sword": stone_sword, "shield": wooden_shield, "helm": leather_cap, "armor": leather_armor, "boots": leather_boots}
+_GEAR_TIERS = {1: ("rock_light", "rock_dark", "leather", "belt"), 2: ("steel", "steel_dark", "fur_dark", "bark_dark"),
+               3: ("steel_blue", "royal_dark", "hair_dark", "hair_black"), 4: ("purple", "purple_dark", "shadow_light", "shadow"),
+               5: ("roof_red", "blood", "roof_red_dark", "blood"), 6: ("gold", "gold_dark", "gold_dark", "shadow")}
+GEAR_SWAPS = {}
+for _t, (_ml, _md, _ll, _ld) in _GEAR_TIERS.items():
+    GEAR_SWAPS[_t] = {"rock_light": _ml, "steel": _ml, "metal": _ml, "rock_dark": _md, "steel_dark": _md, "metal_dark": _md,
+                      "leather": _ll, "boots": _ll, "fur": _ll, "belt": _ld, "fur_dark": _ld}
+for _g, _fn in GEAR.items():
+    for _t in range(1, 7):
+        ITEMS[f"{_g}_{_t}"] = _fn
 
 
 def swaps_for(name):
@@ -323,6 +351,8 @@ def swaps_for(name):
         if tier.isdigit():
             if base in TOOLS:
                 return TOOL_SWAPS[int(tier)]
+            if base in GEAR:
+                return GEAR_SWAPS[int(tier)]
             return TIER_SWAPS.get(base, {}).get(int(tier), {})
     return {}
 
@@ -398,11 +428,11 @@ def main():
         obj = vlib.new_object(name, bm, mat)
         if name in CLASS_WEAPONS:
             obj.rotation_euler = (0, math.radians(-40), math.radians(35 if name != "arc_chasseur" else -58))
-        elif name == "stone_sword":
+        elif name == "stone_sword" or name.startswith("sword_"):
             obj.rotation_euler = (0, math.radians(-45), math.radians(20))
         elif name.split("_")[0] in TOOLS:
             obj.rotation_euler = (0, math.radians(-35), math.radians(25))
-        elif name == "wooden_shield":
+        elif name == "wooden_shield" or name.startswith("shield_"):
             obj.rotation_euler = (math.radians(-20), 0, math.radians(32))
         # Cadrage : centre l'objet et l'ajuste à la vue
         bpy.context.view_layer.update()

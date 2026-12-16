@@ -8,8 +8,8 @@ extends RefCounted
 ## elles ouvrent les tiers 3 et 4 et donnent des bonus (vitesse, récolte ou fabrication en double).
 
 const MAX_LEVEL := 40
-## Niveau de métier requis pour récolter ou fabriquer chaque tier (T1, T2, T3, T4).
-const TIER_LEVEL := [1, 1, 5, 12]
+## Niveau de métier requis pour récolter ou fabriquer chaque tier (T1 à T6).
+const TIER_LEVEL := [1, 1, 5, 12, 20, 30]
 const MASTERIES := [
 	{"name": "Novice", "level": 1, "desc": "Tu connais les gestes de base."},
 	{"name": "Compagnon", "level": 5, "desc": "Débloque le tier 3. +5 % de chances de doubler."},

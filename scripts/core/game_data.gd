@@ -8,32 +8,32 @@ extends RefCounted
 ## (hache, pioche, faucille) de tier au moins égal. La pêche demande toujours une canne.
 ## Les ressources brutes s'affinent dans les ateliers (planches, blocs, tissu, cuir).
 
-const MAX_TIER := 4
+const MAX_TIER := 6
 const TIER_COLORS := {1: Color(0.80, 0.80, 0.80), 2: Color(0.45, 0.85, 0.45), 3: Color(0.45, 0.65, 1.0),
-	4: Color(0.78, 0.5, 1.0)}
+	4: Color(0.78, 0.5, 1.0), 5: Color(1.0, 0.5, 0.32), 6: Color(1.0, 0.82, 0.3)}
 const SLOT_NAMES := {"head": "Tête", "weapon": "Arme", "armor": "Torse", "offhand": "Main gauche", "feet": "Pieds", "mount": "Monture"}
 
 ## Familles de ressources brutes : noms par tier, outil requis, atelier d'affinage.
 const RESOURCES := {
-	"wood": {"names": ["Bois de bouleau", "Bois de pin", "Bois de chêne", "Bois de cèdre"], "tool": "hatchet",
+	"wood": {"names": ["Bois de bouleau", "Bois de pin", "Bois de chêne", "Bois de cèdre", "Bois de mélèze rouge", "Bois de givrecœur"], "tool": "hatchet",
 		"node": "Arbre", "desc": "Des bûches fraîchement coupées. On les scie en planches à la scierie."},
-	"stone": {"names": ["Pierre calcaire", "Grès", "Granit", "Marbre"], "tool": "pickaxe",
+	"stone": {"names": ["Pierre calcaire", "Grès", "Granit", "Marbre", "Ardoise", "Pierre de lune"], "tool": "pickaxe",
 		"node": "Rocher", "desc": "Une pierre solide. On la taille en blocs à la taillerie."},
-	"fiber": {"names": ["Coton", "Lin", "Chanvre", "Fleur de givre"], "tool": "sickle",
+	"fiber": {"names": ["Coton", "Lin", "Chanvre", "Fleur de givre", "Soie des neiges", "Fil d'aurore"], "tool": "sickle",
 		"node": "Plante", "desc": "Des fibres végétales. On les tisse en tissu à la tisserie."},
-	"hide": {"names": ["Peau rugueuse", "Peau fine", "Peau moyenne", "Peau épaisse"], "tool": "",
+	"hide": {"names": ["Peau rugueuse", "Peau fine", "Peau moyenne", "Peau épaisse", "Peau robuste", "Peau runique"], "tool": "",
 		"node": "", "desc": "La peau d'une bête, prise en dépeçant l'animal. Gunnar la tanne en cuir à la tannerie."},
-	"fish": {"names": ["Truite des neiges", "Brochet gelé", "Saumon d'argent", "Poisson-lune des glaces"], "tool": "rod",
+	"fish": {"names": ["Truite des neiges", "Brochet gelé", "Saumon d'argent", "Poisson-lune des glaces", "Esturgeon des abysses", "Carpe d'aurore"], "tool": "rod",
 		"node": "Trou de pêche", "desc": "Un poisson tout juste sorti de l'eau glacée. Le pêcheur sait le cuisiner."},
 }
 const REFINED := {
-	"plank": {"from": "wood", "names": ["Planches de bouleau", "Planches de pin", "Planches de chêne", "Planches de cèdre"],
+	"plank": {"from": "wood", "names": ["Planches de bouleau", "Planches de pin", "Planches de chêne", "Planches de cèdre", "Planches de mélèze rouge", "Planches de givrecœur"],
 		"station": "sawmill", "desc": "Du bois scié et raboté, prêt pour les armes et les outils."},
-	"block": {"from": "stone", "names": ["Blocs de calcaire", "Blocs de grès", "Blocs de granit", "Blocs de marbre"],
+	"block": {"from": "stone", "names": ["Blocs de calcaire", "Blocs de grès", "Blocs de granit", "Blocs de marbre", "Blocs d'ardoise", "Blocs de pierre de lune"],
 		"station": "mason", "desc": "De la pierre taillée en blocs bien droits."},
-	"cloth": {"from": "fiber", "names": ["Tissu simple", "Tissu soigné", "Tissu fin", "Tissu orné"],
+	"cloth": {"from": "fiber", "names": ["Tissu simple", "Tissu soigné", "Tissu fin", "Tissu orné", "Tissu royal", "Tissu d'aurore"],
 		"station": "weaver", "desc": "Une étoffe tissée, souple et chaude."},
-	"leather": {"from": "hide", "names": ["Cuir rigide", "Cuir épais", "Cuir travaillé", "Cuir durci"],
+	"leather": {"from": "hide", "names": ["Cuir rigide", "Cuir épais", "Cuir travaillé", "Cuir durci", "Cuir renforcé", "Cuir runique"],
 		"station": "tanner", "desc": "Une peau tannée, souple et résistante."},
 }
 ## Outils de récolte : nom, ressource récoltée. Le tier se lit dans l'identifiant (hatchet_3).
@@ -43,7 +43,22 @@ const TOOLS := {
 	"sickle": {"name": "Faucille", "gathers": "fiber", "verb": "faucher"},
 	"rod": {"name": "Canne à pêche", "gathers": "fish", "verb": "pêcher"},
 }
-const TIER_TITLES := ["du débutant", "du novice", "du compagnon", "de l'adepte"]
+const TIER_TITLES := ["du débutant", "du novice", "du compagnon", "de l'adepte", "de l'expert", "du maître"]
+
+## Équipement par tier (T1 à T6), fabriqué à la forge et à la tannerie : id de base -> nom, emplacement, statistiques.
+const GEAR := {
+	"sword": {"name": "Épée", "slot": "weapon", "type": "Arme", "station": "forge", "category": "Armes",
+		"damage": [8.0, 12.0, 17.0, 23.0, 30.0, 38.0], "mats": ["block", 3, "plank", 2], "desc": "Une épée équilibrée, forgée par Brann."},
+	"shield": {"name": "Bouclier", "slot": "offhand", "type": "Bouclier", "station": "forge", "category": "Armes",
+		"max_health": [15.0, 25.0, 40.0, 60.0, 85.0, 115.0], "mats": ["plank", 3, "leather", 1], "desc": "Des planches cerclées de métal."},
+	"helm": {"name": "Capuche", "slot": "head", "type": "Tête", "station": "tanner", "category": "Armures de cuir",
+		"max_health": [10.0, 15.0, 24.0, 36.0, 50.0, 68.0], "mats": ["leather", 2], "desc": "Protège des coups et du froid."},
+	"armor": {"name": "Armure", "slot": "armor", "type": "Torse", "station": "tanner", "category": "Armures de cuir",
+		"max_health": [30.0, 50.0, 80.0, 120.0, 170.0, 230.0], "mats": ["leather", 3, "cloth", 1], "desc": "Un plastron doublé de fourrure."},
+	"boots": {"name": "Bottes", "slot": "feet", "type": "Pieds", "station": "tanner", "category": "Armures de cuir",
+		"max_health": [6.0, 10.0, 16.0, 24.0, 34.0, 46.0], "speed": [0.3, 0.5, 0.6, 0.7, 0.8, 0.9], "mats": ["leather", 2],
+		"desc": "Légères : on court un peu plus vite."},
+}
 
 ## Objets fixes (équipement, potions, trophées). Les ressources et outils sont ajoutés par _build_items().
 const BASE_ITEMS := {
@@ -144,49 +159,36 @@ const MOBS := {
 		"scale": 1.0, "ranged": true, "floating": true},
 	"golem": {"name": "Golem de givre", "tier": 4, "level": 10, "model": "mobs/golem", "health": 700.0, "damage": 38.0, "speed": 2.6,
 		"aggro": 7.0, "range": 2.8, "cooldown": 2.4, "telegraph": 0.75, "xp": 380, "loot": {"stone_4": 3, "frost_core": 1}, "scale": 1.0},
+	"bear_frost": {"name": "Ours des cimes", "tier": 4, "level": 11, "model": "mobs/bear", "health": 620.0, "damage": 34.0, "speed": 3.5,
+		"aggro": 7.0, "range": 2.5, "cooldown": 1.9, "telegraph": 0.55, "xp": 330, "loot": {"hide_4": 3, "bear_claw": 1},
+		"scale": 1.25, "tint": Color(0.85, 0.9, 1.05)},
+	"yeti": {"name": "Yéti", "tier": 5, "level": 13, "model": "mobs/bear", "health": 1100.0, "damage": 52.0, "speed": 3.6,
+		"aggro": 7.5, "range": 2.8, "cooldown": 1.9, "telegraph": 0.55, "xp": 620, "loot": {"hide_5": 3, "frost_core": 1},
+		"scale": 1.55, "tint": Color(1.25, 1.25, 1.3)},
+	"wraith_lord": {"name": "Seigneur spectral", "tier": 5, "level": 14, "model": "mobs/wraith", "health": 760.0, "damage": 44.0,
+		"speed": 3.2, "aggro": 10.0, "range": 9.0, "cooldown": 2.0, "telegraph": 0.5, "xp": 580, "loot": {"fiber_5": 2, "cloth_5": 1},
+		"scale": 1.3, "ranged": true, "floating": true, "tint": Color(0.8, 0.55, 1.2)},
+	"golem_ancient": {"name": "Golem ancien", "tier": 6, "level": 16, "model": "mobs/golem", "health": 1900.0, "damage": 72.0,
+		"speed": 2.8, "aggro": 7.5, "range": 3.0, "cooldown": 2.3, "telegraph": 0.7, "xp": 1100, "loot": {"stone_6": 3, "frost_core": 2},
+		"scale": 1.4, "tint": Color(0.6, 0.75, 1.3)},
+	"wolf_rune": {"name": "Loup runique", "tier": 6, "level": 17, "model": "mobs/wolf", "health": 1300.0, "damage": 60.0, "speed": 4.6,
+		"aggro": 9.0, "range": 2.2, "cooldown": 1.3, "telegraph": 0.35, "xp": 1000, "loot": {"hide_6": 3, "wolf_fang": 3},
+		"scale": 1.8, "tint": Color(0.55, 0.9, 1.3)},
 }
 
-## Zones autour de la ville, comme les régions d'Albion. Le tier indique le danger et les ressources.
-## Repérées par l'angle autour de la ville (0° = est, 90° = sud dans le jeu) et la distance au centre.
+## La ville (fermée) au centre ; les zones du monde sont décrites par WorldMap.
 const HUB_RADIUS := 32.0
-const ZONES := [
-	{"id": "town", "name": "Vaelmyr", "tier": 0, "color": Color(0.95, 0.85, 0.55), "desc": "Ville · zone sûre"},
-	{"id": "givrebranche", "name": "Bois de Givrebranche", "tier": 1, "color": Color(0.78, 0.9, 0.78),
-		"desc": "Zone T1 · loups, sangliers, bouleau, calcaire, coton"},
-	{"id": "pierregel", "name": "Collines de Pierregel", "tier": 2, "color": Color(0.55, 0.88, 0.5),
-		"desc": "Zone T2 · loups alpha, brigands, pin, grès, lin"},
-	{"id": "lac", "name": "Lac Miroir-d'Argent", "tier": 2, "color": Color(0.55, 0.8, 1.0),
-		"desc": "Zone T2-T3 · pêche, lin, chanvre, spectres"},
-	{"id": "murmures", "name": "Forêt des Murmures", "tier": 3, "color": Color(0.45, 0.65, 1.0),
-		"desc": "Zone T3 · ours des glaces, chêne, granit, chanvre"},
-	{"id": "crocs", "name": "Crocs du Nord", "tier": 4, "color": Color(0.8, 0.55, 1.0),
-		"desc": "Zone T4 · golems de givre, cèdre, marbre, fleur de givre"},
-]
-const INNER_RING := 68.0 ## au-delà : les quatre grandes zones
 
 
-## Zone à une position du monde (x, z).
+## Zone à une position du monde : la ville autour de l'origine, sinon la zone chargée (WorldMap.active).
 static func zone_at(pos: Vector3) -> Dictionary:
-	var d := Vector2(pos.x, pos.z).length()
-	if d < HUB_RADIUS + 1.0:
-		return ZONES[0]
-	if d < INNER_RING:
-		return ZONES[1]
-	var angle := fposmod(rad_to_deg(atan2(pos.z, pos.x)), 360.0)
-	if angle >= 315.0 or angle < 45.0:
-		return ZONES[2]  # est
-	if angle < 135.0:
-		return ZONES[3]  # sud : le lac
-	if angle < 225.0:
-		return ZONES[4]  # ouest
-	return ZONES[5]  # nord
+	if Vector2(pos.x, pos.z).length() < 600.0:
+		return WorldMap.TOWN
+	return WorldMap.zone(WorldMap.active)
 
 
 static func zone_by_id(id: String) -> Dictionary:
-	for zone in ZONES:
-		if zone["id"] == id:
-			return zone
-	return {}
+	return WorldMap.zone(id)
 
 
 ## Habitants : modèle, titre, rôle (atelier, banque, garde...), répliques. Placés sur les points
@@ -365,6 +367,15 @@ static func _build_items() -> Dictionary:
 				"tool": kind, "gather_speed": 1.0 + 0.35 * t,
 				"desc": "Permet de %s jusqu'au tier %d (%s). Il suffit de l'avoir dans son sac." % [
 					tool["verb"], t, String(gathered["names"][t - 1]).to_lower()]}
+	for base in GEAR:
+		var g: Dictionary = GEAR[base]
+		for t in range(1, MAX_TIER + 1):
+			var item := {"name": "%s %s" % [g["name"], TIER_TITLES[t - 1]], "tier": t, "type": g["type"], "slot": g["slot"],
+				"desc": g["desc"]}
+			for stat in ["damage", "max_health", "speed"]:
+				if g.has(stat):
+					item[stat] = g[stat][t - 1]
+			items["%s_%d" % [base, t]] = item
 	# Montures : un objet dans le sac, à équiper dans l'emplacement « Monture ».
 	for id in Content.MOUNTS:
 		var m: Dictionary = Content.MOUNTS[id]
@@ -411,6 +422,15 @@ static func _build_recipes() -> Array:
 					"rod": inputs = {p: 3, tier_id("cloth", t - 1): 2}
 			list.append({"id": "%s_%d" % [kind, t], "station": "fisher" if kind == "rod" else "toolmaker",
 				"category": "Outils", "inputs": inputs, "output": "%s_%d" % [kind, t], "amount": 1, "time": 1.2 + 0.3 * t})
+	for base in GEAR:
+		var g: Dictionary = GEAR[base]
+		var mats: Array = g["mats"]
+		for t in range(1, MAX_TIER + 1):
+			var inputs := {}
+			for k in range(0, mats.size(), 2):
+				inputs[tier_id(mats[k], t)] = int(mats[k + 1]) + int((t - 1) / 2.0)
+			list.append({"id": "%s_%d" % [base, t], "station": g["station"], "category": g["category"], "inputs": inputs,
+				"output": "%s_%d" % [base, t], "amount": 1, "time": 1.5 + 0.35 * t})
 	list.append_array(BASE_RECIPES)
 	return list
 

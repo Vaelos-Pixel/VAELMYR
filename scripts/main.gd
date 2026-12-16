@@ -1,40 +1,10 @@
 extends Node3D
-## Scène principale : la ville de Vaelmyr au centre, et tout autour cinq zones à la Albion,
-## de plus en plus dangereuses et riches à mesure qu'on s'éloigne :
-## - Bois de Givrebranche (T1) tout autour de la ville ;
-## - Collines de Pierregel (T2) à l'est, Lac Miroir-d'Argent (T2-T3) au sud,
-##   Forêt des Murmures (T3) à l'ouest, Crocs du Nord (T4) au nord.
+## Scène principale : la ville fermée de Vaelmyr. Ses portes (est, ouest, sud) mènent aux zones T1
+## du monde ; chaque zone a des passages vers ses voisines, jusqu'aux zones T6 (voir WorldMap et Zone).
+## Une seule zone est chargée à la fois, à l'écart de la ville.
 ## Les habitants et les ateliers sont placés sur les repères « Spot_* » et « Station_* » de la ville.
 
-const TREE_SCENE := preload("res://scenes/world/tree.tscn")
-const ROCK_SCENE := preload("res://scenes/world/rock.tscn")
-const BUSH_SCENE := preload("res://scenes/world/bush.tscn")
-const FIBER_SCENE := preload("res://scenes/world/fiber.tscn")
-const HOLE_SCENE := preload("res://scenes/world/fishing_hole.tscn")
-
-const LAKE_CENTER := Vector3(0, 0, 94)
-const LAKE_RADIUS := 16.0
-
-## Contenu de chaque zone : [type, id (objet ou monstre), nombre]
-const ZONE_CONTENT := {
-	"givrebranche": [["res", "wood", 50], ["res", "stone", 26], ["res", "fiber", 24], ["res", "berries", 20],
-		["mob", "wolf", 14], ["mob", "boar", 8], ["deco", "pine", 30]],
-	"pierregel": [["deco", "boulder", 34], ["res", "wood_2", 24], ["res", "stone_2", 24], ["res", "fiber_2", 14],
-		["res", "wood", 6], ["mob", "wolf_alpha", 7], ["mob", "brigand", 9]],
-	"lac": [["res", "fiber_2", 12], ["res", "fiber_3", 8], ["res", "wood_2", 14], ["res", "berries", 8],
-		["mob", "wraith", 6], ["mob", "wolf_alpha", 3], ["deco", "pine", 16]],
-	"murmures": [["deco", "pine", 90], ["res", "wood_3", 30], ["res", "stone_3", 14], ["res", "fiber_3", 12],
-		["mob", "bear", 6], ["mob", "wraith", 3], ["mob", "wolf_alpha", 3]],
-	"crocs": [["deco", "crystal", 36], ["deco", "boulder", 22], ["res", "wood_4", 14], ["res", "stone_4", 18],
-		["res", "fiber_4", 10], ["mob", "golem", 6], ["mob", "wraith", 2]],
-}
-## Trous de pêche sur le lac : [décalage depuis le centre, tier du poisson]
-const FISHING_HOLES := [
-	[Vector2(-11, -6), 1], [Vector2(10, -8), 1], [Vector2(-12, 5), 2], [Vector2(12, 4), 2],
-	[Vector2(0, -11), 2], [Vector2(-5, 2), 3], [Vector2(5, -2), 3], [Vector2(0, 9), 2],
-]
-
-@export var map_size := 240.0  # agrandi avec la ville (rayon 32)
+@export var map_size := 120.0 ## la ville et ses abords (forêt autour des remparts)
 @export var world_seed := 1337
 
 var _placed: Array[Vector3] = []
@@ -50,14 +20,10 @@ func _ready() -> void:
 	rng.seed = world_seed
 	_spawn_npcs()
 	_spawn_stations()
-	_build_lake()
-	_spawn_fishing_holes()
-	_add_signposts()
 	_build_portal_square()
-	for zone_id in ZONE_CONTENT:
-		for entry in ZONE_CONTENT[zone_id]:
-			_populate(zone_id, entry[0], entry[1], entry[2], rng)
+	_build_town_gates()
 	_dress_winter(rng)
+	WorldMap.active = "town"
 	_bake_navigation()
 	_add_snow()
 	_add_tree_lights()
@@ -211,6 +177,11 @@ func _on_dungeon_finished(success: bool) -> void:
 
 
 func _on_player_died() -> void:
+	if zone != null:
+		# Mort dans une zone : on se réveille en ville, la zone est déchargée.
+		get_tree().create_timer(Player.RESPAWN_DELAY + 0.05).timeout.connect(func():
+			_unload_zone()
+			WorldMap.active = "town")
 	if dungeon != null:
 		# Mort dans le donjon : il est perdu, on se réveille en ville.
 		hud.on_dungeon_finished(false)
@@ -221,6 +192,123 @@ func _on_player_died() -> void:
 			if is_instance_valid(lost):
 				lost.queue_free()
 			hud.on_dungeon_left())
+
+
+# --- Voyage entre la ville et les zones -----------------------------------------------
+
+var zone: Zone
+var _travel_cooldown := 0.0
+
+
+## Portes de la ville : une arche lumineuse au bout de chaque route, et un panneau vers la zone T1.
+func _build_town_gates() -> void:
+	for dir in WorldMap.TOWN_GATES:
+		var d: Vector2i = WorldMap.DIRS[dir]
+		var axis := Vector3(d.x, 0, d.y)
+		var side := Vector3(-d.y, 0, d.x)
+		var target := WorldMap.cell_id(d)
+		var info := WorldMap.zone(target)
+		# Fond du passage : on ne sort pas dans la forêt, on change de zone
+		var stop := StaticBody3D.new()
+		var stop_shape := CollisionShape3D.new()
+		var stop_box := BoxShape3D.new()
+		stop_box.size = Vector3(1, 6, 12) if d.x != 0 else Vector3(12, 6, 1)
+		stop_shape.shape = stop_box
+		stop.add_child(stop_shape)
+		stop.position = axis * (GameData.HUB_RADIUS + 4.0) + Vector3(0, 3, 0)
+		add_child(stop)
+		var area := Area3D.new()
+		area.name = "TownExit_" + dir
+		area.collision_layer = 0
+		area.collision_mask = 0xFFFF
+		var shape := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(2.5, 3, 9) if d.x != 0 else Vector3(9, 3, 2.5)
+		shape.shape = box
+		area.add_child(shape)
+		area.position = axis * (GameData.HUB_RADIUS + 1.6) + Vector3(0, 1.5, 0)
+		add_child(area)
+		var gate_dir: String = dir
+		area.body_entered.connect(func(body: Node3D):
+			if body is Player and zone == null and dungeon == null:
+				travel(target, gate_dir))
+		var glow := MeshInstance3D.new()
+		var quad := QuadMesh.new()
+		quad.size = Vector2(7.5, 4.0)
+		glow.mesh = quad
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(info["color"], 0.35)
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		glow.material_override = mat
+		glow.position = axis * (GameData.HUB_RADIUS + 2.6) + Vector3(0, 2.0, 0)
+		glow.rotation.y = atan2(float(d.x), float(d.y))
+		add_child(glow)
+		var label := Label3D.new()
+		label.text = "%s\nZone %s" % [info["name"], WorldMap.tier_text(info)]
+		label.font_size = 40
+		label.pixel_size = 0.007
+		label.outline_size = 12
+		label.modulate = Color(info["color"]).lerp(Color.WHITE, 0.35)
+		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.position = axis * (GameData.HUB_RADIUS - 1.0) + side * 4.6 + Vector3(0, 3.4, 0)
+		add_child(label)
+
+
+## Change de zone. via : direction du passage emprunté (on arrive par le côté opposé) ;
+## vide = téléportation au centre de la zone (panneau admin).
+func travel(target: String, via: String = "") -> void:
+	if target == "" or _travel_cooldown > 0.0 or dungeon != null:
+		return
+	_travel_cooldown = 1.2
+	var arrive: String = WorldMap.OPPOSITE.get(via, "")
+	player._clear_target()
+	player.cancel_craft()
+	_unload_zone()
+	var point: Vector3
+	if target == "town":
+		var d: Vector2i = WorldMap.DIRS.get(arrive, Vector2i(0, 1))
+		point = Vector3(d.x, 0, d.y) * (GameData.HUB_RADIUS - 5.0) + Vector3(0, 0.1, 0)
+		if arrive == "":
+			point = player.spawn_position
+	else:
+		zone = Zone.create(target)
+		add_child(zone)
+		zone.exit_reached.connect(_on_zone_exit)
+		point = zone.arrival_point(arrive)
+	WorldMap.active = target
+	player.global_position = point
+	player.velocity = Vector3.ZERO
+	player._move_target = null
+	$CameraRig.global_position = point
+	player._zone_timer = 0.0
+	_apply_zone_mood(WorldMap.zone(target))
+	if hud.has_method("flash_travel"):
+		hud.flash_travel()
+	Sfx.play("portal", -6.0)
+
+
+func _on_zone_exit(dir: String) -> void:
+	if zone == null or _travel_cooldown > 0.0:
+		return
+	travel(zone.zone_exits.get(dir, ""), dir)
+
+
+func _unload_zone() -> void:
+	if zone == null:
+		return
+	remove_child(zone)
+	zone.queue_free()
+	zone = null
+
+
+## Ambiance : brouillard plus épais dans les marais, plus froid et bleuté en altitude.
+func _apply_zone_mood(info: Dictionary) -> void:
+	var env: Environment = $WorldEnvironment.environment
+	var tier := int(info.get("tier", 0))
+	env.fog_density = 0.0022 + 0.0007 * tier + (0.006 if info.get("biome", "") == "marais" else 0.0)
+	env.fog_light_color = Color(0.82, 0.86, 0.93).lerp(Color(0.62, 0.66, 0.82) if tier < 5 else Color(0.7, 0.62, 0.7), tier / 8.0)
 
 
 func _notification(what: int) -> void:
@@ -276,171 +364,6 @@ func _hub_transform(node: Node3D) -> Transform3D:
 	return t
 
 
-## Lac gelé au sud : grande plaque de glace brillante avec des fissures.
-func _build_lake() -> void:
-	var ice := MeshInstance3D.new()
-	ice.name = "Lake"
-	var disc := CylinderMesh.new()
-	disc.top_radius = LAKE_RADIUS
-	disc.bottom_radius = LAKE_RADIUS
-	disc.height = 0.04
-	disc.radial_segments = 64
-	disc.rings = 1
-	var shader := Shader.new()
-	shader.code = """
-shader_type spatial;
-varying vec3 wp;
-float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float n(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(h(i), h(i + vec2(1, 0)), u.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), u.x), u.y); }
-void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
-void fragment() {
-	vec2 p = wp.xz;
-	float r = length(p - vec2(%f, %f)) / %f;
-	float crack = smoothstep(0.03, 0.0, abs(n(p * 0.35) - 0.5)) * 0.6 + smoothstep(0.02, 0.0, abs(n(p * 0.9 + 3.0) - 0.5)) * 0.35;
-	vec3 deep = vec3(0.42, 0.62, 0.78);
-	vec3 light = vec3(0.78, 0.9, 0.97);
-	vec3 col = mix(deep, light, smoothstep(0.2, 1.0, r) * 0.7 + n(p * 0.2) * 0.3);
-	col = mix(col, vec3(0.95, 0.98, 1.0), crack);
-	col = mix(col, vec3(0.94, 0.96, 1.0), smoothstep(0.85, 1.0, r));
-	ALBEDO = col;
-	ROUGHNESS = mix(0.08, 0.6, smoothstep(0.8, 1.0, r) + crack * 0.5);
-	METALLIC = 0.1;
-	SPECULAR = 0.8;
-}
-""" % [LAKE_CENTER.x, LAKE_CENTER.z, LAKE_RADIUS]
-	var mat := ShaderMaterial.new()
-	mat.shader = shader
-	disc.material = mat
-	ice.mesh = disc
-	ice.position = LAKE_CENTER + Vector3(0, 0.02, 0)
-	add_child(ice)
-
-
-func _spawn_fishing_holes() -> void:
-	for entry in FISHING_HOLES:
-		var hole: ResourceNode = HOLE_SCENE.instantiate()
-		hole.item_id = GameData.tier_id("fish", entry[1])
-		hole.position = LAKE_CENTER + Vector3(entry[0].x, 0.0, entry[0].y)
-		hole.get_node("Visual").rotation.y = randf() * TAU
-		spawned.add_child(hole)
-		_placed.append(hole.position)
-
-
-## Panneaux aux portes de la ville qui indiquent les zones.
-func _add_signposts() -> void:
-	var signs := [
-		[Vector3(35, 0, -3.5), "→ Collines de Pierregel (T2)\n→ Bois de Givrebranche (T1)", -90.0],
-		[Vector3(3.5, 0, 35), "↓ Lac Miroir-d'Argent (T2-T3)\nPêche · Spectres", 180.0],
-		[Vector3(-35, 0, 3.5), "← Forêt des Murmures (T3)\nOurs des glaces", 90.0],
-		[Vector3(-3.5, 0, -35), "↑ Crocs du Nord (T4)\nGolems de givre", 0.0],
-	]
-	var scene := load("res://assets/models/signpost.glb") as PackedScene
-	for entry in signs:
-		var post := Node3D.new()
-		post.position = entry[0]
-		post.rotation.y = deg_to_rad(entry[2])
-		if scene:
-			var model: Node3D = scene.instantiate()
-			post.add_child(model)
-			Snow.apply_cover(model, 0.5)
-		var label := Label3D.new()
-		label.text = entry[1]
-		label.font_size = 36
-		label.pixel_size = 0.006
-		label.outline_size = 10
-		label.modulate = Color(1.0, 0.9, 0.65)
-		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		label.position.y = 2.7
-		post.add_child(label)
-		add_child(post)
-		_placed.append(post.position)
-
-
-## Remplit une zone : ressources, monstres ou décor.
-func _populate(zone_id: String, kind: String, id: String, count: int, rng: RandomNumberGenerator) -> void:
-	var created := 0
-	var attempts := 0
-	var spacing := 2.6 if kind == "res" else 7.0 if kind == "mob" else 3.5
-	var half := map_size / 2.0 - 4.0
-	while created < count and attempts < count * 80:
-		attempts += 1
-		var point := Vector3(rng.randf_range(-half, half), 0.0, rng.randf_range(-half, half))
-		var distance := Vector2(point.x, point.z).length()
-		if GameData.zone_at(point).get("id", "") != zone_id:
-			continue
-		if distance < GameData.HUB_RADIUS + (12.0 if kind == "mob" else 3.0):
-			continue
-		if point.distance_to(LAKE_CENTER) < LAKE_RADIUS + 2.0:
-			continue
-		# On garde les chemins dégagés
-		if (absf(point.x) < 3.0 or absf(point.z) < 3.0) and kind != "mob":
-			continue
-		if not _is_free(point, spacing):
-			continue
-		match kind:
-			"res":
-				_spawn_resource(id, point, rng)
-			"mob":
-				var mob := Mob.create(id)
-				mob.position = point
-				spawned.add_child(mob)
-			"deco":
-				_spawn_deco(id, point, rng)
-		_placed.append(point)
-		created += 1
-
-
-func _spawn_resource(item_id: String, point: Vector3, rng: RandomNumberGenerator) -> void:
-	var family: String = GameData.ITEMS[item_id].get("family", "")
-	var scene: PackedScene = {"wood": TREE_SCENE, "stone": ROCK_SCENE, "fiber": FIBER_SCENE}.get(family, BUSH_SCENE)
-	var node: ResourceNode = scene.instantiate()
-	node.item_id = item_id
-	node.position = point
-	var visual := node.get_node_or_null("Visual") as Node3D
-	if visual:
-		visual.rotation.y = rng.randf_range(0.0, TAU)
-		visual.scale = Vector3.ONE * rng.randf_range(0.85, 1.2)
-	spawned.add_child(node)
-
-
-## Décor des zones : gros rochers dans les collines, sapins sombres, cristaux de glace.
-func _spawn_deco(kind: String, point: Vector3, rng: RandomNumberGenerator) -> void:
-	var path: String = {"boulder": "res://assets/models/rock.glb", "pine": "res://assets/models/tree.glb",
-		"crystal": "res://assets/models/crystal.glb"}[kind]
-	var body := StaticBody3D.new()
-	body.collision_layer = 1
-	body.collision_mask = 0
-	body.position = point
-	var model: Node3D = (load(path) as PackedScene).instantiate()
-	model.rotation.y = rng.randf_range(0, TAU)
-	var s := rng.randf_range(2.2, 4.2) if kind == "boulder" else rng.randf_range(1.4, 2.2) if kind == "pine" else rng.randf_range(0.9, 1.8)
-	model.scale = Vector3.ONE * s
-	body.add_child(model)
-	var shape := CollisionShape3D.new()
-	var cylinder := CylinderShape3D.new()
-	cylinder.radius = {"boulder": 0.8 * s, "pine": 0.4 * s, "crystal": 0.45 * s}[kind]
-	cylinder.height = 3.0
-	shape.shape = cylinder
-	shape.position.y = 1.5
-	body.add_child(shape)
-	var tint := Color(0.75, 0.82, 0.95) if kind == "pine" else Color(1.15, 1.12, 1.2) if zone_tint_white(point) else Color(0.95, 0.9, 0.85)
-	if kind != "crystal":
-		Snow.apply_cover(model, 0.7, PackedStringArray(), tint)
-	else:
-		var light := OmniLight3D.new()
-		light.light_color = Color(0.6, 0.85, 1.0)
-		light.light_energy = 0.8
-		light.omni_range = 4.0
-		light.position.y = 1.2
-		body.add_child(light)
-	add_child(body)
-
-
-func zone_tint_white(point: Vector3) -> bool:
-	return GameData.zone_at(point).get("id", "") == "crocs"
-
-
 ## Neige qui tombe autour de la caméra : fins flocons nombreux, gros flocons lents au premier plan.
 func _add_snow() -> void:
 	var layers := [
@@ -458,12 +381,13 @@ func _add_snow() -> void:
 		_snow_layers.append(particles)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	CombatFx.watchdog()
+	_travel_cooldown = maxf(0.0, _travel_cooldown - delta)
 	var c: Vector3 = $CameraRig.global_position
 	var t := Time.get_ticks_msec() * 0.001
 	# Le vent tourne doucement et souffle par rafales (plus fort dans les Crocs du Nord)
-	var gust := 1.0 + (0.8 if c.z < -60.0 else 0.0)
+	var gust := 1.0 + 0.15 * float(WorldMap.zone(WorldMap.active).get("tier", 0))
 	var wind := Vector3((0.25 + 0.2 * sin(t * 0.23)) * gust, -1.0, 0.12 * sin(t * 0.17 + 1.0) * gust)
 	for particles in _snow_layers:
 		particles.global_position = Vector3(c.x, 14.0, c.z - 4.0)
@@ -487,11 +411,19 @@ func _plant_forest(rng: RandomNumberGenerator) -> void:
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = source.mesh
 	var transforms: Array[Transform3D] = []
-	var half := map_size / 2.0
-	while transforms.size() < 900:
-		var p := Vector3(rng.randf_range(-half - 30, half + 30), 0.0, rng.randf_range(-half - 30, half + 30))
-		# Forêt dense au-delà du bord de la carte
-		if absf(p.x) < half - 1.0 and absf(p.z) < half - 1.0:
+	# Forêt dense tout autour des remparts : la ville est fermée, on n'en sort que par ses portes.
+	while transforms.size() < 1100:
+		var a := rng.randf_range(0, TAU)
+		var r := rng.randf_range(GameData.HUB_RADIUS + 3.5, map_size)
+		var p := Vector3(cos(a), 0.0, sin(a)) * r
+		var in_corridor := false
+		for dir in WorldMap.TOWN_GATES:
+			var d: Vector2i = WorldMap.DIRS[dir]
+			var along := p.x * d.x + p.z * d.y
+			var across := absf(p.x * d.y - p.z * d.x)
+			if along > 0.0 and across < 6.0 and r < GameData.HUB_RADIUS + 12.0:
+				in_corridor = true
+		if in_corridor:
 			continue
 		var s := rng.randf_range(1.2, 2.4)
 		var basis := Basis(Vector3.UP, rng.randf_range(0, TAU)).scaled(Vector3(s, s * rng.randf_range(0.9, 1.15), s))
@@ -507,16 +439,6 @@ func _plant_forest(rng: RandomNumberGenerator) -> void:
 		forest.material_override = Snow.cover_material(mat, 0.6)
 	add_child(forest)
 	tree_scene.free()
-	# Bord de la carte : on ne peut pas sortir dans la forêt
-	for side in [Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1)]:
-		var body := StaticBody3D.new()
-		var shape := CollisionShape3D.new()
-		var box := BoxShape3D.new()
-		box.size = Vector3(2, 6, map_size + 4) if side.x != 0 else Vector3(map_size + 4, 6, 2)
-		shape.shape = box
-		body.add_child(shape)
-		body.position = side * (half + 0.5) + Vector3(0, 3, 0)
-		add_child(body)
 
 
 func _light_lamps() -> void:

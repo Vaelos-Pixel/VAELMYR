@@ -609,9 +609,21 @@ func _on_level_up(level: int) -> void:
 
 
 func _on_zone_changed(zone: Dictionary) -> void:
-	_zone_label.text = zone["name"] + ("" if zone["tier"] == 0 else "  ·  T%d" % zone["tier"] if zone["id"] != "lac" else "  ·  T2-T3")
+	_zone_label.text = zone["name"] + ("" if int(zone["tier"]) == 0 else "  ·  " + WorldMap.tier_text(zone))
 	_zone_label.add_theme_color_override("font_color", zone["color"])
 	_show_banner(zone["name"], zone["desc"], zone["color"])
+
+
+## Fondu au noir très bref quand on change de zone.
+func flash_travel() -> void:
+	var veil := ColorRect.new()
+	veil.color = Color(0, 0, 0, 1)
+	veil.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(veil)
+	var tween := veil.create_tween()
+	tween.tween_property(veil, "color:a", 0.0, 0.6).set_delay(0.1)
+	tween.tween_callback(veil.queue_free)
 
 
 func _show_banner(title: String, subtitle: String, color: Color) -> void:

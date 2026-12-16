@@ -44,6 +44,8 @@ func _run() -> void:
 		quit(1)
 		return
 	var player: Player = main.get_node("Player")
+	main.travel("givrebranche", "est")
+	await physics_frame
 	var mob: Mob = null
 	for m in get_nodes_in_group("mobs"):
 		if not m.is_dead():

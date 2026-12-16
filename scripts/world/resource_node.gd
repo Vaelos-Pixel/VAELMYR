@@ -8,11 +8,14 @@ extends StaticBody3D
 
 ## Teinte du modèle selon le tier (bouleau, pin, chêne, cèdre ; calcaire, grès, granit, marbre...).
 const TIER_TINTS := {
-	"wood": [Color(1, 1, 1), Color(0.78, 0.92, 0.84), Color(0.98, 0.86, 0.7), Color(0.86, 0.8, 1.0)],
-	"stone": [Color(1, 1, 1), Color(1.08, 0.92, 0.72), Color(0.7, 0.7, 0.78), Color(1.3, 1.28, 1.32)],
-	"fiber": [Color(1, 1, 1), Color(0.78, 0.86, 1.12), Color(0.82, 1.05, 0.72), Color(0.8, 1.12, 1.3)],
+	"wood": [Color(1, 1, 1), Color(0.78, 0.92, 0.84), Color(0.98, 0.86, 0.7), Color(0.86, 0.8, 1.0),
+		Color(1.15, 0.62, 0.55), Color(1.3, 1.12, 0.6)],
+	"stone": [Color(1, 1, 1), Color(1.08, 0.92, 0.72), Color(0.7, 0.7, 0.78), Color(1.3, 1.28, 1.32),
+		Color(0.55, 0.6, 0.72), Color(0.85, 1.05, 1.35)],
+	"fiber": [Color(1, 1, 1), Color(0.78, 0.86, 1.12), Color(0.82, 1.05, 0.72), Color(0.8, 1.12, 1.3),
+		Color(1.2, 1.2, 1.28), Color(1.35, 1.15, 0.6)],
 }
-const TIER_SCALE := [1.0, 1.08, 1.2, 1.3]
+const TIER_SCALE := [1.0, 1.08, 1.2, 1.3, 1.38, 1.46]
 
 @export var display_name := ""
 @export var item_id := "wood"

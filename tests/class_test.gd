@@ -19,6 +19,8 @@ func _run() -> void:
 		await physics_frame
 		await physics_frame
 		var player: Player = main.get_node("Player")
+		main.travel("givrebranche", "est")
+		await physics_frame
 		player.level = 10
 		var mob: Mob = null
 		for m in get_nodes_in_group("mobs"):

@@ -19,13 +19,35 @@ func _run() -> void:
 	await physics_frame
 	player = main.get_node("Player")
 	_check(GameData.ITEMS.has("hatchet_4") and GameData.ITEMS.has("plank_3") and GameData.ITEMS.has("fish_4"), "objets par tiers générés")
-	_check(GameData.zone_at(Vector3(80, 0, 0))["id"] == "pierregel" and GameData.zone_at(Vector3(0, 0, -80))["id"] == "crocs"
-		and GameData.zone_at(Vector3(0, 0, 0))["id"] == "town", "zones")
-	_check(get_nodes_in_group("mobs").size() > 35, "monstres placés dans les zones")
+	_check(GameData.ITEMS.has("wood_6") and GameData.ITEMS.has("sword_6") and GameData.get_recipe("armor_6")["station"] == "tanner", "tiers et équipement jusqu'au T6")
+	# Carte du monde : 62 zones, T1 aux portes de la ville, jusqu'au T6, toutes reliées
+	var tiers := {}
+	for id in WorldMap.zones:
+		tiers[WorldMap.zones[id]["tier"]] = true
+	_check(WorldMap.zones.size() == 62 and tiers.size() == 6, "62 zones du T1 au T6")
+	var gates_ok := true
+	for dir in WorldMap.TOWN_GATES:
+		gates_ok = gates_ok and WorldMap.zone(WorldMap.cell_id(WorldMap.DIRS[dir]))["tier"] == 1
+	_check(gates_ok, "chaque porte de la ville mène à une zone T1")
+	var seen := {"town": true}
+	var todo := ["town"]
+	while not todo.is_empty():
+		var here: String = todo.pop_back()
+		for next in WorldMap.exits(here).values():
+			if not seen.has(next):
+				seen[next] = true
+				todo.append(next)
+	_check(seen.size() == 63, "toutes les zones sont accessibles (%d)" % seen.size())
+	_check(get_nodes_in_group("mobs").is_empty() and GameData.zone_at(Vector3.ZERO)["id"] == "town", "la ville est fermée et sûre")
+	main.travel("givrebranche", "est")
+	await physics_frame
+	await physics_frame
 	var kinds := {}
 	for mob in get_nodes_in_group("mobs"):
 		kinds[mob.mob_id] = true
-	_check(kinds.size() >= 7, "7 sortes de monstres (%d)" % kinds.size())
+	_check(WorldMap.active == "givrebranche" and get_nodes_in_group("mobs").size() >= 15 and kinds.size() == 2,
+		"zone T1 chargée par la porte est (%d monstres)" % get_nodes_in_group("mobs").size())
+	_check(player.global_position.distance_to(main.zone.arrival_point("ouest")) < 1.0, "arrivée par le côté ouest de la zone")
 
 	# PNJ à leur place et tournés vers la place
 	var hilda: Node3D = main.get_node("Npc_Hilda")
@@ -39,11 +61,19 @@ func _run() -> void:
 	_check(player.inventory.count("wood") >= 6 and player.inventory.count("stone") >= 3, "récolte à la main (T1)")
 	_check(player.xp > 0, "la récolte donne de l'expérience")
 	_check(player.profession_level("lumberjack") >= 2, "Bûcheron niveau %d" % player.profession_level("lumberjack"))
-	var oak := _nearest_resource("wood_3")
+	var oak: ResourceNode = load("res://scenes/world/tree.tscn").instantiate()
+	oak.item_id = "wood_3"
+	main.spawned.add_child(oak)
 	_check(oak != null and "niveau" in player.gather_problem(oak), "le chêne (T3) demande Bûcheron niveau 5")
-	var pine := _nearest_resource("wood_2")
+	var pine: ResourceNode = load("res://scenes/world/tree.tscn").instantiate()
+	pine.item_id = "wood_2"
+	main.spawned.add_child(pine)
 	_check(pine != null and player.gather_problem(pine) != "", "le pin (T2) demande une hache de novice")
 
+	# Retour en ville par la porte ouest de la zone
+	main.travel("town", "ouest")
+	await physics_frame
+	_check(WorldMap.active == "town" and main.zone == null and get_nodes_in_group("mobs").is_empty(), "retour en ville, la zone est déchargée")
 	# Ateliers séparés
 	_check(not player.craft("plank"), "artisanat refusé loin de la scierie")
 	await _go_to(main.get_node("Station_sawmill"))
@@ -73,6 +103,9 @@ func _run() -> void:
 	_check(player.quest_status("loups").get("type", "") == "kill", "quête des loups acceptée")
 
 	# Combat : un vrai loup, avec une compétence
+	main._travel_cooldown = 0.0
+	main.travel("givrebranche", "est")
+	await physics_frame
 	player.inventory.add("stone_sword", 1)
 	player.equip("stone_sword")
 	var level_before := player.level
@@ -129,6 +162,9 @@ func _run() -> void:
 	_check(player.quest_status(cq).get("type", "") == "craft" and player.npc_marker("Brann") == "!", "étape « forger l'arme » (! chez Brann)")
 	player.inventory.add("plank", 2)
 	player.inventory.add("wolf_fang", 3)
+	main._travel_cooldown = 0.0
+	main.travel("town", "ouest")
+	await physics_frame
 	await _go_to(main.get_node("Station_forge"))
 	_check(player.craft("lame_gardien"), "lame du Gardien forgée")
 	_check(player.quest_state(cq) == "done" and player.equipment["weapon"] == "lame_gardien", "quête terminée, arme équipée")
@@ -162,6 +198,9 @@ func _run() -> void:
 		for sid in kit["skills"]:
 			kits_ok = kits_ok and ClassData.SKILLS.has(sid)
 	_check(kits_ok, "6 classes complètes")
+	main._travel_cooldown = 0.0
+	main.travel("givrebranche", "est")
+	await physics_frame
 	var boar := _nearest_mob("boar")
 	boar.apply_dot("poison", 2.0, 5.0, 2, player)
 	boar.apply_dot("poison", 2.0, 5.0, 2, player)
@@ -174,6 +213,11 @@ func _run() -> void:
 	_check(GameData.get_recipe("potion_health")["station"] == "alchemist" and GameData.get_recipe("leather")["station"] == "tanner", "chaque artisan a son métier")
 	_check(SaveData.validate_name("Ab") != "" and SaveData.validate_name("Héros_01") == "", "validation du nom")
 
+	# Passage vers la zone voisine (est) : Collines de Pierregel, T2
+	main._travel_cooldown = 0.0
+	main._on_zone_exit("est")
+	await physics_frame
+	_check(WorldMap.active == "pierregel" and WorldMap.zone("pierregel")["tier"] == 2, "passage vers la zone T2 voisine")
 	print("Niveau : ", player.level, "  XP : ", player.xp, "  vie : ", player.health.current)
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)

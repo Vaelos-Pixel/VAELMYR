@@ -6,7 +6,7 @@ extends Control
 ## centered = true : petite carte ronde centrée sur le joueur (en haut à droite) ;
 ## centered = false : grande carte de tout le monde (touche M).
 
-const WORLD_HALF := 120.0
+const WORLD_HALF := 90.0
 const PAPER := Color(0.86, 0.88, 0.9)
 const INK := Color(0.16, 0.13, 0.1)
 
@@ -14,7 +14,8 @@ var player: Player
 var centered := true
 var view_radius := 42.0 ## mètres visibles du centre au bord (petite carte)
 var _timer := 0.0
-var _features := [] ## [position 2D, famille] des ressources (calculé une fois)
+var _features := [] ## [position 2D, famille] des ressources de la zone affichée
+var _features_zone := ""
 
 
 func _process(delta: float) -> void:
@@ -24,14 +25,24 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
+func _area_origin() -> Vector2:
+	if WorldMap.active == "town":
+		return Vector2.ZERO
+	return Vector2(WorldMap.ORIGIN.x, WorldMap.ORIGIN.z)
+
+
+func _area_half() -> float:
+	return WORLD_HALF if WorldMap.active == "town" else WorldMap.ZONE_SIZE / 2.0 + 6.0
+
+
 func _scale() -> float:
-	return (size.x * 0.5) / (view_radius if centered else WORLD_HALF)
+	return (size.x * 0.5) / (view_radius if centered else _area_half())
 
 
 func _origin() -> Vector2:
 	if centered and player:
 		return Vector2(player.global_position.x, player.global_position.z)
-	return Vector2.ZERO
+	return _area_origin()
 
 
 func to_map(p: Vector3) -> Vector2:
@@ -44,42 +55,46 @@ func _w(v: Vector2) -> Vector2:
 
 func _gather_features() -> void:
 	_features.clear()
+	_features_zone = WorldMap.active
 	for node in get_tree().get_nodes_in_group("resources"):
-		if node is Node3D:
+		if node is Node3D and is_instance_valid(node):
 			_features.append([Vector2(node.global_position.x, node.global_position.z), str(node.get("family"))])
 
 
 func _draw() -> void:
-	if _features.is_empty() and is_inside_tree():
+	if is_inside_tree() and _features_zone != WorldMap.active:
 		_gather_features()
 	var s := size
 	var k := _scale()
+	var font := get_theme_default_font()
 	draw_rect(Rect2(Vector2.ZERO, s), PAPER)
-	var center := _w(Vector2.ZERO)
-	# Grandes zones : quatre quartiers au-delà de l'anneau T1
-	for entry in [["pierregel", -45.0], ["lac", 45.0], ["murmures", 135.0], ["crocs", 225.0]]:
-		var zone := GameData.zone_by_id(entry[0])
-		var pts := PackedVector2Array()
-		for i in 25:
-			var a := deg_to_rad(entry[1] + 90.0 * i / 24.0)
-			pts.append(center + Vector2(cos(a), sin(a)) * GameData.INNER_RING * k)
-		for i in 25:
-			var a := deg_to_rad(entry[1] + 90.0 - 90.0 * i / 24.0)
-			pts.append(center + Vector2(cos(a), sin(a)) * WORLD_HALF * 1.6 * k)
-		draw_colored_polygon(pts, Color(zone["color"], 0.38))
-	# Anneau T1 (Bois de Givrebranche)
-	draw_circle(center, GameData.INNER_RING * k, Color(0.8, 0.9, 0.8, 0.7))
-	draw_arc(center, GameData.INNER_RING * k, 0, TAU, 64, Color(INK, 0.25), 1.5, true)
-	# Frontières entre les grandes zones
-	for a: float in [-45.0, 45.0, 135.0, 225.0]:
-		var dir := Vector2.from_angle(deg_to_rad(a))
-		_dashed(center + dir * GameData.INNER_RING * k, center + dir * WORLD_HALF * 1.5 * k, Color(INK, 0.25))
-	# Lac
-	var lake := _w(Vector2(0, 94))
-	draw_circle(lake, 17.0 * k, Color(0.42, 0.62, 0.82))
-	draw_circle(lake, 15.0 * k, Color(0.55, 0.75, 0.92))
-	draw_arc(lake, 12.0 * k, PI * 1.1, PI * 1.6, 12, Color(1, 1, 1, 0.5), 1.5)
-	# Forêts, rochers, champs : petits symboles
+	var here := WorldMap.zone(WorldMap.active)
+	var o := _area_origin()
+	if WorldMap.active == "town":
+		_draw_town(k, font)
+	else:
+		var half := WorldMap.ZONE_SIZE / 2.0
+		var rect := Rect2(_w(o - Vector2(half, half)), Vector2(half * 2.0, half * 2.0) * k)
+		draw_rect(Rect2(Vector2.ZERO, s), Color(0.28, 0.36, 0.3)) # forêt hors de la zone
+		draw_rect(rect, PAPER)
+		draw_rect(rect, Color(here["color"], 0.22))
+		draw_rect(rect, Color(INK, 0.5), false, 2.0)
+		var zone_node: Zone = get_tree().current_scene.get("zone") if get_tree().current_scene else null
+		if zone_node and zone_node.lake_center != Vector3.INF:
+			var lake := to_map(zone_node.global_position + zone_node.lake_center)
+			draw_circle(lake, (zone_node.lake_radius + 1.5) * k, Color(0.42, 0.62, 0.82))
+			draw_circle(lake, zone_node.lake_radius * k, Color(0.55, 0.75, 0.92))
+		if zone_node:
+			for dir in zone_node.zone_exits:
+				var d: Vector2i = WorldMap.DIRS[dir]
+				var gate := _w(o + Vector2(d.x, d.y) * half)
+				var mid := _w(o)
+				draw_line(mid, gate, Color(0.55, 0.45, 0.35, 0.8), maxf(2.0, 1.6 * k))
+				var target := WorldMap.zone(zone_node.zone_exits[dir])
+				draw_circle(gate, 6.0, Color(target["color"]))
+				draw_arc(gate, 6.0, 0, TAU, 16, INK, 1.5)
+				if not centered:
+					_label(font, gate - Vector2(d.x, d.y) * 22.0, "%s %s" % [target["name"], WorldMap.tier_text(target)], 13, INK, Color(1, 1, 1, 0.7))
 	for f in _features:
 		var p := _w(f[0])
 		if p.x < -6 or p.y < -6 or p.x > s.x + 6 or p.y > s.y + 6:
@@ -91,42 +106,12 @@ func _draw() -> void:
 			"stone":
 				draw_circle(p, maxf(1.6, 0.6 * k), Color(0.45, 0.43, 0.42, 0.9))
 			"fish":
-				pass
+				draw_circle(p, maxf(1.6, 0.5 * k), Color(0.25, 0.45, 0.75, 0.9))
 			_:
 				draw_circle(p, maxf(1.2, 0.4 * k), Color(0.7, 0.62, 0.35, 0.8))
-	# Routes depuis les portes de la ville
-	for dir: Vector2 in [Vector2.RIGHT, Vector2.LEFT, Vector2.UP, Vector2.DOWN]:
-		var a := center + dir * GameData.HUB_RADIUS * k
-		var b := center + dir * WORLD_HALF * 1.5 * k
-		draw_line(a, b, Color(0.55, 0.45, 0.35, 0.9), maxf(2.0, 1.4 * k))
-		draw_line(a, b, Color(0.78, 0.7, 0.58, 0.9), maxf(1.0, 0.7 * k))
-	# Ville fortifiée
-	var town_r := GameData.HUB_RADIUS * k
-	draw_circle(center, town_r, Color(0.66, 0.56, 0.44))
-	draw_circle(center, town_r * 0.55, Color(0.76, 0.68, 0.56))
-	draw_arc(center, town_r, 0, TAU, 48, INK.lightened(0.15), maxf(2.0, 0.5 * k), true)
-	for i in 12:
-		var a := TAU * i / 12.0
-		draw_circle(center + Vector2.from_angle(a) * town_r, maxf(1.5, 0.45 * k), INK.lightened(0.2))
-	if k > 2.0:
-		for station in get_tree().get_nodes_in_group("crafting_stations"):
-			var sp := to_map(station.global_position)
-			draw_rect(Rect2(sp - Vector2(3, 3), Vector2(6, 6)), Color(0.45, 0.3, 0.18))
-	var font := get_theme_default_font()
-	# Noms (grande carte) ou tiers (petite carte)
 	if not centered:
-		for zone_entry in [["pierregel", Vector3(78, 0, -10)], ["lac", Vector3(0, 0, 62)], ["murmures", Vector3(-78, 0, 6)],
-				["crocs", Vector3(0, 0, -78)], ["givrebranche", Vector3(36, 0, 30)], ["town", Vector3(0, 0, -26)]]:
-			var zone := GameData.zone_by_id(zone_entry[0])
-			var pos := to_map(zone_entry[1])
-			var title: String = zone["name"]
-			var tier_text := "" if zone["tier"] == 0 else ("T%d" % zone["tier"] if zone["id"] != "lac" else "T2-T3")
-			_label(font, pos, title, 15, INK, Color(1, 1, 1, 0.7))
-			if tier_text != "":
-				_label(font, pos + Vector2(0, 16), tier_text, 12, Color(0.35, 0.25, 0.1), Color(1, 1, 1, 0.6))
-	else:
-		for entry in [["T2", Vector3(75, 0, 0)], ["T3", Vector3(-75, 0, 0)], ["T4", Vector3(0, 0, -75)], ["T2-3", Vector3(0, 0, 58)]]:
-			_label(font, to_map(entry[1]), entry[0], 12, Color.WHITE, Color(0, 0, 0, 0.6))
+		_label(font, Vector2(s.x * 0.5, 18), "%s  %s" % [here["name"], WorldMap.tier_text(here)], 17, INK, Color(1, 1, 1, 0.8))
+		_draw_world_inset(font)
 	if player == null:
 		return
 	var range_m := 45.0 if centered else 70.0
@@ -168,6 +153,53 @@ func _draw() -> void:
 	var arrow := PackedVector2Array([p + f * 10.0, p - f * 6.0 + side * 6.5, p - f * 3.0, p - f * 6.0 - side * 6.5])
 	draw_colored_polygon(arrow, INK)
 	draw_colored_polygon(PackedVector2Array([p + f * 7.5, p - f * 4.0 + side * 4.5, p - f * 1.8, p - f * 4.0 - side * 4.5]), Color(1.0, 0.92, 0.55))
+
+
+func _draw_town(k: float, font: Font) -> void:
+	var center := _w(Vector2.ZERO)
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.28, 0.36, 0.3)) # forêt autour des remparts
+	draw_circle(center, (GameData.HUB_RADIUS + 3.0) * k, PAPER)
+	for dir in WorldMap.TOWN_GATES:
+		var d: Vector2i = WorldMap.DIRS[dir]
+		var dv := Vector2(d.x, d.y)
+		var a := center + dv * GameData.HUB_RADIUS * k
+		var b := center + dv * (GameData.HUB_RADIUS + 5.0) * k
+		draw_line(a, b, Color(0.55, 0.45, 0.35, 0.9), maxf(2.0, 1.4 * k))
+		var target := WorldMap.zone(WorldMap.cell_id(d))
+		draw_circle(b, 6.0, Color(target["color"]))
+		draw_arc(b, 6.0, 0, TAU, 16, INK, 1.5)
+		if not centered:
+			_label(font, b + dv * 26.0, "%s %s" % [target["name"], WorldMap.tier_text(target)], 13, INK, Color(1, 1, 1, 0.7))
+	var town_r := GameData.HUB_RADIUS * k
+	draw_circle(center, town_r, Color(0.66, 0.56, 0.44))
+	draw_circle(center, town_r * 0.55, Color(0.76, 0.68, 0.56))
+	draw_arc(center, town_r, 0, TAU, 48, INK.lightened(0.15), maxf(2.0, 0.5 * k), true)
+	for i in 12:
+		var a := TAU * i / 12.0
+		draw_circle(center + Vector2.from_angle(a) * town_r, maxf(1.5, 0.45 * k), INK.lightened(0.2))
+	if k > 2.0:
+		for station in get_tree().get_nodes_in_group("crafting_stations"):
+			var sp := to_map(station.global_position)
+			draw_rect(Rect2(sp - Vector2(3, 3), Vector2(6, 6)), Color(0.45, 0.3, 0.18))
+
+
+## Grande carte : la grille des 62 zones en bas à droite, la zone actuelle entourée.
+func _draw_world_inset(font: Font) -> void:
+	var cell := 22.0
+	var w := (WorldMap.GRID_X * 2 + 1) * cell
+	var h := (WorldMap.GRID_Y * 2 + 1) * cell
+	var top_left := size - Vector2(w, h) - Vector2(12, 12)
+	draw_rect(Rect2(top_left - Vector2(4, 4), Vector2(w, h) + Vector2(8, 8)), Color(0.1, 0.08, 0.06, 0.85))
+	var here: Vector2i = WorldMap.zone(WorldMap.active).get("cell", Vector2i.ZERO)
+	for y in range(-WorldMap.GRID_Y, WorldMap.GRID_Y + 1):
+		for x in range(-WorldMap.GRID_X, WorldMap.GRID_X + 1):
+			var info := WorldMap.zone(WorldMap.cell_id(Vector2i(x, y)))
+			var r := Rect2(top_left + Vector2(x + WorldMap.GRID_X, y + WorldMap.GRID_Y) * cell, Vector2(cell - 2, cell - 2))
+			draw_rect(r, Color(info["color"], 0.9))
+			if Vector2i(x, y) == here:
+				draw_rect(r.grow(1.5), Color.WHITE, false, 2.5)
+			var t := WorldMap.tier_text(info)
+			draw_string(font, r.position + Vector2(3, 14), t if t != "" else "★", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, INK)
 
 
 func _label(font: Font, pos: Vector2, text: String, size_px: int, color: Color, outline: Color) -> void:
