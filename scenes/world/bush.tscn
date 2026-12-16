@@ -1,0 +1,26 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://assets/models/bush.glb" id="2_model"]
+[ext_resource type="Script" path="res://scripts/world/resource_node.gd" id="1_script"]
+
+[sub_resource type="CylinderShape3D" id="shape"]
+height = 1.0
+radius = 0.75
+
+[node name="Bush" type="StaticBody3D"]
+collision_layer = 8
+collision_mask = 0
+script = ExtResource("1_script")
+display_name = "Buisson de baies"
+item_id = "berries"
+amount_per_gather = 2
+charges = 3
+gather_time = 1.0
+respawn_time = 30.0
+interact_range = 1.7
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0)
+shape = SubResource("shape")
+
+[node name="Visual" parent="." instance=ExtResource("2_model")]

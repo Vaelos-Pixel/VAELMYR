@@ -2,13 +2,13 @@
 
 [ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
 [ext_resource type="PackedScene" path="res://scenes/characters/player.tscn" id="2_player"]
-[ext_resource type="PackedScene" path="res://scenes/world/workbench.tscn" id="3_workbench"]
 [ext_resource type="Script" path="res://scripts/camera/camera_rig.gd" id="4_camera"]
 [ext_resource type="Script" path="res://scripts/ui/hud.gd" id="5_hud"]
+[ext_resource type="PackedScene" path="res://assets/models/hub.glb" id="6_hub"]
 
 [sub_resource type="ProceduralSkyMaterial" id="sky_mat"]
-sky_top_color = Color(0.38, 0.6, 0.85, 1)
-sky_horizon_color = Color(0.75, 0.82, 0.88, 1)
+sky_top_color = Color(0.45, 0.58, 0.78, 1)
+sky_horizon_color = Color(0.82, 0.86, 0.92, 1)
 ground_bottom_color = Color(0.3, 0.38, 0.3, 1)
 ground_horizon_color = Color(0.75, 0.82, 0.88, 1)
 
@@ -24,30 +24,33 @@ tonemap_mode = 3
 ssao_enabled = true
 fog_enabled = true
 fog_light_color = Color(0.72, 0.8, 0.86, 1)
-fog_density = 0.004
+fog_density = 0.003
+
+[sub_resource type="Gradient" id="snow_ramp"]
+colors = PackedColorArray(0.78, 0.84, 0.93, 1, 0.97, 0.98, 1, 1)
+
+[sub_resource type="FastNoiseLite" id="snow_noise"]
+frequency = 0.05
+
+[sub_resource type="NoiseTexture2D" id="snow_tex"]
+width = 512
+height = 512
+seamless = true
+noise = SubResource("snow_noise")
+color_ramp = SubResource("snow_ramp")
 
 [sub_resource type="StandardMaterial3D" id="mat_grass"]
-albedo_color = Color(0.42, 0.62, 0.32, 1)
-roughness = 1.0
+albedo_color = Color(1, 1, 1, 1)
+albedo_texture = SubResource("snow_tex")
+roughness = 0.85
+uv1_scale = Vector3(6, 6, 6)
 
 [sub_resource type="PlaneMesh" id="mesh_ground"]
 material = SubResource("mat_grass")
-size = Vector2(80, 80)
+size = Vector2(420, 420)
 
 [sub_resource type="BoxShape3D" id="shape_ground"]
-size = Vector3(80, 1, 80)
-
-[sub_resource type="StandardMaterial3D" id="mat_dirt"]
-albedo_color = Color(0.58, 0.48, 0.34, 1)
-roughness = 1.0
-
-[sub_resource type="CylinderMesh" id="mesh_camp"]
-material = SubResource("mat_dirt")
-top_radius = 6.0
-bottom_radius = 6.0
-height = 0.02
-radial_segments = 10
-rings = 1
+size = Vector3(420, 1, 420)
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -68,18 +71,14 @@ collision_mask = 0
 [node name="Mesh" type="MeshInstance3D" parent="Ground"]
 mesh = SubResource("mesh_ground")
 
-[node name="Camp" type="MeshInstance3D" parent="Ground"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.01, 0)
-mesh = SubResource("mesh_camp")
-
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Ground"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("shape_ground")
 
-[node name="Workbench" parent="." instance=ExtResource("3_workbench")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.5, 0, -2.5)
+[node name="Hub" parent="." instance=ExtResource("6_hub")]
 
 [node name="Player" parent="." instance=ExtResource("2_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5)
 
 [node name="Spawned" type="Node3D" parent="."]
 
@@ -89,7 +88,7 @@ target_path = NodePath("../Player")
 
 [node name="Camera3D" type="Camera3D" parent="CameraRig"]
 fov = 40.0
-far = 200.0
+far = 260.0
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("5_hud")
