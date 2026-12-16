@@ -90,6 +90,8 @@ static func cell_id(cell: Vector2i) -> String:
 static func zone(id: String) -> Dictionary:
 	if id == "town":
 		return TOWN
+	if id == "island":
+		return Island.INFO
 	return zones.get(id, {})
 
 

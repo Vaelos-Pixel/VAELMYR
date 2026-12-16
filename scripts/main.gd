@@ -197,6 +197,7 @@ func _on_player_died() -> void:
 # --- Voyage entre la ville et les zones -----------------------------------------------
 
 var zone: Zone
+var island: Island
 var _travel_cooldown := 0.0
 
 
@@ -266,12 +267,20 @@ func travel(target: String, via: String = "") -> void:
 	player._clear_target()
 	player.cancel_craft()
 	_unload_zone()
+	var from_island := WorldMap.active == "island"
 	var point: Vector3
 	if target == "town":
 		var d: Vector2i = WorldMap.DIRS.get(arrive, Vector2i(0, 1))
 		point = Vector3(d.x, 0, d.y) * (GameData.HUB_RADIUS - 5.0) + Vector3(0, 0.1, 0)
 		if arrive == "":
 			point = player.spawn_position
+		var maren := get_node_or_null("Npc_Maren") as Node3D
+		if from_island and maren:
+			point = maren.global_position - maren.global_transform.basis.z * 2.0 + Vector3(0, 0.1, 0)
+	elif target == "island":
+		island = Island.create(player.island_level, player.mounts)
+		add_child(island)
+		point = island.arrival_point()
 	else:
 		zone = Zone.create(target)
 		add_child(zone)
@@ -296,6 +305,10 @@ func _on_zone_exit(dir: String) -> void:
 
 
 func _unload_zone() -> void:
+	if island != null:
+		remove_child(island)
+		island.queue_free()
+		island = null
 	if zone == null:
 		return
 	remove_child(zone)
@@ -303,11 +316,23 @@ func _unload_zone() -> void:
 	zone = null
 
 
+## Après une amélioration : l'île est reconstruite autour du joueur (nouvel îlot, passerelle).
+func rebuild_island() -> void:
+	if island == null:
+		return
+	var keep := player.global_position
+	remove_child(island)
+	island.queue_free()
+	island = Island.create(player.island_level, player.mounts)
+	add_child(island)
+	player.global_position = keep
+
+
 ## Ambiance : brouillard plus épais dans les marais, plus froid et bleuté en altitude.
 func _apply_zone_mood(info: Dictionary) -> void:
 	var env: Environment = $WorldEnvironment.environment
 	var tier := int(info.get("tier", 0))
-	env.fog_density = 0.0022 + 0.0007 * tier + (0.006 if info.get("biome", "") == "marais" else 0.0)
+	env.fog_density = 0.0022 + 0.0007 * tier + (0.0025 if info.get("biome", "") == "marais" else 0.0)
 	env.fog_light_color = Color(0.82, 0.86, 0.93).lerp(Color(0.62, 0.66, 0.82) if tier < 5 else Color(0.7, 0.62, 0.7), tier / 8.0)
 
 
@@ -331,6 +356,8 @@ func save_game() -> void:
 ## Habitants sur leurs repères dans la ville, tournés vers la place.
 func _spawn_npcs() -> void:
 	for npc_name in GameData.NPCS:
+		if GameData.NPCS[npc_name].get("where", "town") != "town":
+			continue
 		var spot := $Hub.find_child("Spot_" + npc_name, true, false) as Node3D
 		var npc := Npc.create(npc_name)
 		if spot:

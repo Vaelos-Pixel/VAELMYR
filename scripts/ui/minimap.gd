@@ -28,10 +28,14 @@ func _process(delta: float) -> void:
 func _area_origin() -> Vector2:
 	if WorldMap.active == "town":
 		return Vector2.ZERO
+	if WorldMap.active == "island":
+		return Vector2(Island.ORIGIN.x, Island.ORIGIN.z)
 	return Vector2(WorldMap.ORIGIN.x, WorldMap.ORIGIN.z)
 
 
 func _area_half() -> float:
+	if WorldMap.active == "island":
+		return 42.0
 	return WORLD_HALF if WorldMap.active == "town" else WorldMap.ZONE_SIZE / 2.0 + 6.0
 
 
@@ -72,6 +76,8 @@ func _draw() -> void:
 	var o := _area_origin()
 	if WorldMap.active == "town":
 		_draw_town(k, font)
+	elif WorldMap.active == "island":
+		_draw_island(k, o)
 	else:
 		var half := WorldMap.ZONE_SIZE / 2.0
 		var rect := Rect2(_w(o - Vector2(half, half)), Vector2(half * 2.0, half * 2.0) * k)
@@ -94,7 +100,8 @@ func _draw() -> void:
 				draw_circle(gate, 6.0, Color(target["color"]))
 				draw_arc(gate, 6.0, 0, TAU, 16, INK, 1.5)
 				if not centered:
-					_label(font, gate - Vector2(d.x, d.y) * 22.0, "%s %s" % [target["name"], WorldMap.tier_text(target)], 13, INK, Color(1, 1, 1, 0.7))
+					var lp := (gate - Vector2(d.x, d.y) * 26.0).clamp(Vector2(90, 40), size - Vector2(90, 30))
+					_label(font, lp, "%s %s" % [target["name"], WorldMap.tier_text(target)], 13, INK, Color(1, 1, 1, 0.7))
 	for f in _features:
 		var p := _w(f[0])
 		if p.x < -6 or p.y < -6 or p.x > s.x + 6 or p.y > s.y + 6:
@@ -181,6 +188,23 @@ func _draw_town(k: float, font: Font) -> void:
 		for station in get_tree().get_nodes_in_group("crafting_stations"):
 			var sp := to_map(station.global_position)
 			draw_rect(Rect2(sp - Vector2(3, 3), Vector2(6, 6)), Color(0.45, 0.3, 0.18))
+
+
+func _draw_island(k: float, o: Vector2) -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.3, 0.52, 0.66))
+	var level: int = player.island_level if player else 1
+	var centre := _w(o)
+	draw_line(centre, _w(o + Vector2(0, Island.DOCK_END)), Color(0.55, 0.42, 0.28), maxf(2.0, 2.6 * k))
+	for i in clampi(level - 1, 0, Island.ISLETS.size()):
+		var d: Vector2 = Island.ISLETS[i]["dir"]
+		var c := _w(o + d * Island.ISLET_DIST)
+		draw_line(centre, c, Color(0.55, 0.42, 0.28), maxf(2.0, 2.0 * k))
+		draw_circle(c, (Island.ISLET_R + 0.6) * k, Color(0.82, 0.9, 0.95))
+		draw_circle(c, Island.ISLET_R * k, Color(0.4, 0.62, 0.36))
+	draw_circle(centre, (Island.MAIN_R + 0.8) * k, Color(0.82, 0.9, 0.95))
+	draw_circle(centre, Island.MAIN_R * k, Color(0.4, 0.62, 0.36))
+	var house := _w(o + Vector2(0, -7))
+	draw_rect(Rect2(house - Vector2(3.2, 2.5) * k, Vector2(6.4, 5.0) * k), Color(0.62, 0.42, 0.3))
 
 
 ## Grande carte : la grille des 62 zones en bas à droite, la zone actuelle entourée.

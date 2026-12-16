@@ -188,7 +188,7 @@ func _build_border() -> void:
 		var p := Vector3(_rng.randf_range(-_half - 40, _half + 40), 0.0, _rng.randf_range(-_half - 40, _half + 40))
 		if absf(p.x) < _half - 2.0 and absf(p.z) < _half - 2.0:
 			continue
-		if _in_exit_corridor(p, 7.0):
+		if _in_exit_corridor(p, 1.5) and maxf(absf(p.x), absf(p.z)) < _half + 9.0:
 			continue
 		var s := _rng.randf_range(1.3, 2.6)
 		var basis := Basis(Vector3.UP, _rng.randf_range(0, TAU)).scaled(Vector3(s, s * _rng.randf_range(0.9, 1.2), s))

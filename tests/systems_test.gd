@@ -113,6 +113,43 @@ func _run() -> void:
 	main.leave_dungeon()
 	await physics_frame
 	_check(main.dungeon == null and player.in_dungeon == "" and player.global_position.distance_to(main.portal_spot()) < 6.0, "retour en ville près du portail")
+	# Or, premium d'une semaine, île personnelle
+	main._travel_cooldown = 0.0
+	player.gold = 0
+	player.premium_until = 0
+	player.island_level = 0
+	_check(not player.buy_premium() and not player.is_premium(), "premium refusé sans pièces d'or")
+	player.add_gold(Content.PREMIUM_GOLD + 50)
+	_check(player.buy_premium() and player.is_premium() and player.gold == 50, "premium acheté en pièces d'or")
+	_check(absf(player.premium_days_left() - 7.0) < 0.01 and player.island_level == 1, "7 jours de premium, l'île est débloquée")
+	var maren := main.get_node_or_null("Npc_Maren")
+	_check(maren != null and maren.role == "island", "Maren la passeuse est en ville")
+	main.travel("island")
+	await physics_frame
+	_check(main.island != null and WorldMap.active == "island" and GameData.zone_at(player.global_position)["id"] == "island", "traversée vers l'île")
+	_check(main.island.find_children("Bridge_*", "", true, false).is_empty(), "niveau 1 : pas encore d'îlot")
+	player.silver = 0
+	_check(not player.upgrade_island() and player.island_level == 1, "amélioration refusée sans argent")
+	player.add_silver(Content.ISLAND_LEVELS[1]["cost"] + Content.ISLAND_LEVELS[2]["cost"], false)
+	_check(player.upgrade_island() and player.upgrade_island() and player.island_level == 3 and player.silver == 0, "île améliorée deux fois avec des pièces d'argent")
+	main.rebuild_island()
+	await physics_frame
+	_check(main.island.find_children("Bridge_*", "", true, false).size() == 2, "deux îlots reliés par des passerelles")
+	var berries := player.inventory.count("berries")
+	_check(player.harvest_garden("2026-12-16") and not player.harvest_garden("2026-12-16") and player.inventory.count("berries") > berries, "potager : une récolte par jour")
+	var isle_save := player.to_save()
+	_check(isle_save["island_level"] == 3 and int(isle_save["premium_until"]) == player.premium_until and isle_save["gold"] == 50, "or, premium et île sauvegardés")
+	main._travel_cooldown = 0.0
+	main.travel("town")
+	await physics_frame
+	_check(main.island == null and WorldMap.active == "town" and player.global_position.distance_to(maren.global_position) < 4.0, "retour en ville auprès de Maren")
+	player.premium_until = 0
+	_check(not player.is_premium(), "premium expiré")
+	var hud = main.get_node("HUD")
+	hud._admin_action("gear6")
+	_check(player.equipment.values().has("sword_6") and player.equipment.values().has("armor_6"), "admin : équipement T6 porté")
+	hud._admin_action("premium")
+	_check(player.is_premium(), "admin : premium offert")
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
 

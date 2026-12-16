@@ -179,6 +179,11 @@ func setup(target: Player) -> void:
 	player.hit_landed.connect(_on_hit_landed)
 	player.killed_mob.connect(_on_killed_mob)
 	player.silver_changed.connect(func(amount: int): _silver_label.text = _silver_text(amount))
+	player.gold_changed.connect(func(_amount: int): _silver_label.text = _silver_text(player.silver))
+	player.premium_changed.connect(func():
+		_silver_label.text = _silver_text(player.silver)
+		_refresh_admin())
+	player.island_npc.connect(_on_island_npc)
 	player.stable_opened.connect(func():
 		_refresh_stable()
 		_stable_window.visible = true
@@ -218,6 +223,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle(_quest_window)
 	elif event.is_action_pressed("toggle_destiny"):
 		_toggle(_destiny_window)
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F9:
+		_toggle(_admin_window)
+		_refresh_admin()
 	elif event.is_action_pressed("toggle_map"):
 		_toggle(_world_map_window)
 	elif event.is_action_pressed("toggle_mount"):
@@ -256,8 +264,8 @@ func _build_pause_menu() -> void:
 	_pause_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	_pause_menu.offset_left = -170
 	_pause_menu.offset_right = 170
-	_pause_menu.offset_top = -190
-	_pause_menu.offset_bottom = 190
+	_pause_menu.offset_top = -215
+	_pause_menu.offset_bottom = 215
 	_pause_menu.visible = false
 	_pause_menu.z_index = 60
 	var box := VBoxContainer.new()
@@ -270,6 +278,10 @@ func _build_pause_menu() -> void:
 	box.add_child(_button("Paramètres", func():
 		_pause_menu.visible = false
 		_settings_menu.visible = true, Vector2(280, 44)))
+	box.add_child(_button("Panneau admin (F9)", func():
+		_pause_menu.visible = false
+		_admin_window.visible = true
+		_refresh_admin(), Vector2(280, 44)))
 	box.add_child(_button("Calendrier de l'Avent", func():
 		_pause_menu.visible = false
 		open_calendar(), Vector2(280, 44)))
@@ -300,7 +312,10 @@ func _build_pause_menu() -> void:
 # --- Argent, donjons, écurie, calendrier ----------------------------------------------
 
 func _silver_text(amount: int) -> String:
-	return "◉ %s argent" % _thousands(amount)
+	var text := "◉ %s argent   ✦ %s or" % [_thousands(amount), _thousands(player.gold if player else 0)]
+	if player and player.is_premium():
+		text += "   ★ Premium"
+	return text
 
 
 static func _thousands(n: int) -> String:
@@ -1401,6 +1416,7 @@ func _build() -> void:
 	_build_pause_menu()
 	_build_dungeon_picker()
 	_build_stable()
+	_build_admin()
 	_build_calendar()
 	_build_dungeon_tracker()
 
@@ -1708,7 +1724,7 @@ func _build_world_map() -> void:
 	map.clip_contents = true
 	frame.add_child(map)
 	body.add_child(frame)
-	body.add_child(_label("Ville au centre · T1 tout autour · T2 à l'est · lac au sud · T3 à l'ouest · T4 au nord", 13, TEXT_DIM))
+	body.add_child(_label("Ville au centre, fermée · ses portes mènent aux zones T1 · plus on s’éloigne, plus le tier monte (jusqu’au T6) · en bas à droite : tout le monde", 13, TEXT_DIM))
 
 
 func _build_target_frame() -> void:
@@ -2722,3 +2738,181 @@ func _clear(container: Node) -> void:
 	for child in container.get_children():
 		container.remove_child(child)
 		child.queue_free()
+
+
+# --- Île personnelle : la passeuse (ville) et l'intendante (île) -----------------------
+
+func _on_island_npc(npc: Node) -> void:
+	var speaker := "%s · %s" % [npc.display_name, npc.title]
+	var main := get_tree().current_scene
+	if npc.role == "island":
+		if player.is_premium():
+			var lvl: Dictionary = Content.ISLAND_LEVELS[player.island_level - 1]
+			_story_popup("Traversée vers ton île", speaker,
+				"Ton premium dure encore %s. Je t'emmène sur ton île ? (%s, niveau %d)" % [_days_text(player.premium_days_left()), lvl["name"], player.island_level],
+				"", [["Embarquer", func(): main.travel("island")], ["Plus tard", Callable()]])
+		else:
+			var text := "Ton île t'attend au large, mais il faut être premium pour y accoster. Le premium dure %d jours et coûte %s pièces d'or : tu en as %s." % [
+				Content.PREMIUM_DAYS, _thousands(Content.PREMIUM_GOLD), _thousands(player.gold)]
+			text += " Les pièces d'or s'achèteront aussi en argent réel dans une boutique, plus tard."
+			var buttons := [["Plus tard", Callable()]]
+			if player.gold >= Content.PREMIUM_GOLD:
+				buttons.push_front(["Premium 7 jours (%s or)" % _thousands(Content.PREMIUM_GOLD), func():
+					if player.buy_premium():
+						_on_island_npc(npc)])
+			_story_popup("Île personnelle · Premium", speaker, text, "", buttons)
+		return
+	# Hedda, l'intendante de l'île
+	var level := player.island_level
+	var now: Dictionary = Content.ISLAND_LEVELS[level - 1]
+	var text := "Ton île est au niveau %d sur %d : %s." % [level, Content.ISLAND_LEVELS.size(), now["name"]]
+	var buttons := []
+	if level < Content.ISLAND_LEVELS.size():
+		var next: Dictionary = Content.ISLAND_LEVELS[level]
+		text += " Niveau suivant, %s : %s Il coûte %s argent (tu en as %s)." % [next["name"], next["adds"], _thousands(int(next["cost"])), _thousands(player.silver)]
+		buttons.append(["Améliorer (%s argent)" % _thousands(int(next["cost"])), func():
+			if player.upgrade_island():
+				main.rebuild_island()
+				_on_island_npc(npc)])
+	else:
+		text += " Elle est complète : bravo !"
+	if level >= 2:
+		buttons.append(["Récolter le potager", func(): player.harvest_garden()])
+	buttons.append(["Retour en ville", func(): main.travel("town")])
+	buttons.append(["Fermer", Callable()])
+	var popup := _story_popup("Ton île", speaker, text, "", buttons)
+	popup.offset_left = -400
+	popup.offset_right = 400
+
+
+func _days_text(days: float) -> String:
+	if days >= 1.0:
+		return "%d jour%s" % [int(days), "s" if int(days) > 1 else ""]
+	return "%d heures" % maxi(1, int(days * 24.0))
+
+
+# --- Panneau admin (tests) ---------------------------------------------------------------
+
+var _admin_window: PanelContainer
+var _admin_status: Label
+var _admin_zones: OptionButton
+var _admin_zone_ids: Array = []
+
+
+func _build_admin() -> void:
+	_admin_window = _window("Panneau admin · test", Vector2(560, 80), true)
+	_admin_window.z_index = 60
+	_extra_windows.append(_admin_window)
+	var body: VBoxContainer = _admin_window.get_node("Body")
+	body.add_child(_label("Outils de test (F9). Ils n'existeront pas pour les joueurs.", 13, TEXT_DIM))
+	_admin_status = _label("", 14, TEXT)
+	_admin_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_admin_status.custom_minimum_size.x = 520
+	body.add_child(_admin_status)
+	var sections := [
+		["Monnaies", [["+1 000 or", "gold"], ["+10 000 argent", "silver"], ["+250 000 argent", "silver_big"]]],
+		["Premium et île", [["Premium 7 jours", "premium"], ["Retirer le premium", "premium_off"], ["Île +1 niveau", "island_up"], ["Aller sur l'île", "island_go"]]],
+		["Personnage", [["+5 niveaux", "level5"], ["Niveau max", "level_max"], ["Soins complets", "heal"], ["Invincible", "god"]]],
+		["Objets", [["Équipement T6", "gear6"], ["Outils T6", "tools6"], ["Ressources T6 ×50", "res6"], ["Montures, skins, titres", "unlock"]]],
+	]
+	for section in sections:
+		body.add_child(_label(section[0], 15, GOLD))
+		var row := HFlowContainer.new()
+		row.add_theme_constant_override("h_separation", 8)
+		row.add_theme_constant_override("v_separation", 6)
+		for entry in section[1]:
+			row.add_child(_button(entry[0], _admin_action.bind(entry[1]), Vector2(124, 34)))
+		body.add_child(row)
+	body.add_child(_label("Téléportation", 15, GOLD))
+	var tp := HBoxContainer.new()
+	tp.add_theme_constant_override("separation", 8)
+	_admin_zones = OptionButton.new()
+	_admin_zones.custom_minimum_size = Vector2(380, 34)
+	_admin_zone_ids = ["town", "island"]
+	_admin_zones.add_item("Ville de Vaelmyr")
+	_admin_zones.add_item("Ton île (premium)")
+	var ids: Array = WorldMap.zones.keys()
+	ids.sort_custom(func(a, b):
+		var za: Dictionary = WorldMap.zones[a]
+		var zb: Dictionary = WorldMap.zones[b]
+		return [za["tier"], za["name"]] < [zb["tier"], zb["name"]])
+	for id in ids:
+		var info: Dictionary = WorldMap.zones[id]
+		_admin_zones.add_item("%s · %s" % [WorldMap.tier_text(info), info["name"]])
+		_admin_zone_ids.append(id)
+	tp.add_child(_admin_zones)
+	tp.add_child(_button("Y aller", func():
+		var target: String = _admin_zone_ids[_admin_zones.selected]
+		var main := get_tree().current_scene
+		main._travel_cooldown = 0.0
+		main.travel(target)
+		_refresh_admin(), Vector2(124, 34), true))
+	body.add_child(tp)
+
+
+func _admin_action(action: String) -> void:
+	var main := get_tree().current_scene
+	match action:
+		"gold":
+			player.add_gold(1000)
+		"silver":
+			player.add_silver(10000)
+		"silver_big":
+			player.add_silver(250000)
+		"premium":
+			player.grant_premium(Content.PREMIUM_DAYS)
+		"premium_off":
+			player.premium_until = 0
+			player.premium_changed.emit()
+		"island_up":
+			player.island_level = clampi(player.island_level + 1, 1, Content.ISLAND_LEVELS.size())
+			player.premium_changed.emit()
+			main.rebuild_island()
+		"island_go":
+			if not player.is_premium():
+				player.grant_premium(Content.PREMIUM_DAYS)
+			main._travel_cooldown = 0.0
+			main.travel("island")
+		"level5", "level_max":
+			var goal := GameData.MAX_LEVEL if action == "level_max" else mini(GameData.MAX_LEVEL, player.level + 5)
+			var guard := 0
+			while player.level < goal and guard < 500:
+				player.gain_xp(2000)
+				guard += 1
+		"heal":
+			player.health.heal(INF)
+			player.mana = player.max_mana
+		"god":
+			player.god_mode = not player.god_mode
+			player.message.emit("Invincible : %s" % ("oui" if player.god_mode else "non"))
+		"gear6":
+			for base in GameData.GEAR:
+				var id: String = "%s_6" % base
+				if player.inventory.count(id) == 0:
+					player.inventory.add(id)
+				player.equip(id)
+		"tools6":
+			for tool_name in GameData.TOOLS:
+				player.inventory.add("%s_6" % tool_name)
+		"res6":
+			for family in ["wood", "stone", "fiber", "hide", "fish"]:
+				player.inventory.add(GameData.tier_id(family, 6), 50)
+			for family in ["plank", "block", "cloth", "leather"]:
+				player.inventory.add(GameData.tier_id(family, 6), 20)
+		"unlock":
+			for id in Content.MOUNTS:
+				player.give_mount(id)
+			for id in Content.SKINS:
+				player.give_skin(id)
+			for id in Content.TITLES:
+				player.give_title(id, {}, false)
+	_refresh_admin()
+
+
+func _refresh_admin() -> void:
+	if _admin_status == null or player == null:
+		return
+	var premium := "non" if not player.is_premium() else "oui (%s)" % _days_text(player.premium_days_left())
+	_admin_status.text = "Or %s · Argent %s · Premium %s · Île niveau %d · Niveau %d · Invincible %s · Zone : %s" % [
+		_thousands(player.gold), _thousands(player.silver), premium, player.island_level, player.level,
+		"oui" if player.god_mode else "non", WorldMap.zone(WorldMap.active).get("name", "?")]

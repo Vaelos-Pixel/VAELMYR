@@ -42,6 +42,18 @@ const TITLES := {
 	"explorateur": {"name": "Explorateur des donjons", "desc": "A terminé un premier donjon.", "source": "Terminer un donjon"},
 	"conquerant": {"name": "Conquérant du givre", "desc": "A vaincu le golem de la Citadelle de givre.", "source": "Terminer la Citadelle de givre"},
 }
+## Premium (comme Albion) : 7 jours, achetés en pièces d'or. Il ouvre l'accès à son île.
+const PREMIUM_DAYS := 7
+const PREMIUM_GOLD := 750
+## Île personnelle : chaque niveau (payé en pièces d'argent) ajoute un îlot relié par une passerelle.
+const ISLAND_LEVELS := [
+	{"name": "Île sauvage", "cost": 0, "adds": "Une petite île avec ta maison et un ponton.", "islet": ""},
+	{"name": "Île défrichée", "cost": 5000, "adds": "Un îlot potager : des baies à récolter chaque jour.", "islet": "garden"},
+	{"name": "Île habitée", "cost": 15000, "adds": "Un îlot atelier : établi et réserve de bois.", "islet": "workshop"},
+	{"name": "Île prospère", "cost": 40000, "adds": "Un îlot coffre : ton coffre de banque sur ton île.", "islet": "vault"},
+	{"name": "Île fortifiée", "cost": 90000, "adds": "Un îlot écurie : tes montures y paissent.", "islet": "stable"},
+	{"name": "Île légendaire", "cost": 200000, "adds": "Un îlot phare : une tour couronnée d'un cristal.", "islet": "lighthouse"},
+]
 const MONTHS := ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
 
 

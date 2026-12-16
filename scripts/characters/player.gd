@@ -37,6 +37,9 @@ signal stable_opened
 signal portal_used(portal: Node)
 signal mounts_changed
 signal collection_changed
+signal island_npc(npc: Node) ## la passeuse (ville) ou l'intendante (île)
+signal gold_changed(amount: int)
+signal premium_changed
 signal load_changed ## le poids porté ou la charge maximale a changé ## skins ou titres gagnés / changés
 signal advent_changed
 
@@ -128,6 +131,11 @@ var mounts: Array = [] ## montures possédées
 var mount_id := "" ## monture choisie
 var mounted: Mount = null ## monture sur laquelle on est assis
 var advent_opened: Array = [] ## cases du calendrier de l'Avent déjà ouvertes (1 à 24)
+var gold := 0 ## pièces d'or (monnaie premium)
+var premium_until := 0 ## fin du premium (secondes Unix, 0 = jamais eu)
+var island_level := 0 ## 0 = pas encore d'île, puis 1 à 6
+var garden_day := "" ## dernière récolte du potager (AAAA-MM-JJ)
+var god_mode := false ## panneau admin : invincible
 var skins: Dictionary = {} ## skin -> date d'obtention {year, month, day}
 var active_skin := "" ## "" = tenue de base
 var titles: Dictionary = {} ## titre -> date d'obtention
@@ -530,6 +538,68 @@ func open_advent(day: int, date: Dictionary = {}) -> bool:
 		give_title(reward["title"], date)
 	message.emit("Calendrier de l'Avent, jour %d : %s." % [day, Content.advent_text(day)])
 	advent_changed.emit()
+	return true
+
+
+# --- Or, premium, île --------------------------------------------------------------
+
+func add_gold(amount: int) -> void:
+	gold = maxi(0, gold + amount)
+	gold_changed.emit(gold)
+
+
+func is_premium() -> bool:
+	return premium_until > int(Time.get_unix_time_from_system())
+
+
+func premium_days_left() -> float:
+	return maxf(0.0, (premium_until - Time.get_unix_time_from_system()) / 86400.0)
+
+
+## 7 jours de premium contre des pièces d'or (prolonge le premium en cours).
+func buy_premium() -> bool:
+	if gold < Content.PREMIUM_GOLD:
+		message.emit("Il te faut %d pièces d'or pour le premium (tu en as %d)." % [Content.PREMIUM_GOLD, gold])
+		return false
+	add_gold(-Content.PREMIUM_GOLD)
+	grant_premium(Content.PREMIUM_DAYS)
+	Sfx.play("level")
+	return true
+
+
+func grant_premium(days: float) -> void:
+	var now := int(Time.get_unix_time_from_system())
+	premium_until = maxi(premium_until, now) + int(days * 86400.0)
+	if island_level == 0:
+		island_level = 1
+	message.emit("Premium actif : encore %.0f jours. Ton île t'attend (parle à Maren, la passeuse)." % premium_days_left())
+	premium_changed.emit()
+
+
+func upgrade_island() -> bool:
+	if island_level <= 0 or island_level >= Content.ISLAND_LEVELS.size():
+		return false
+	var next: Dictionary = Content.ISLAND_LEVELS[island_level]
+	if not spend_silver(int(next["cost"])):
+		return false
+	island_level += 1
+	message.emit("Ton île passe au niveau %d : %s" % [island_level, next["adds"]])
+	Sfx.play("level")
+	premium_changed.emit()
+	return true
+
+
+## Potager de l'île (niveau 2) : une récolte de baies par jour.
+func harvest_garden(today := "") -> bool:
+	if island_level < 2:
+		return false
+	var day := today if today != "" else Time.get_date_string_from_system()
+	if garden_day == day:
+		message.emit("Le potager a déjà été récolté aujourd'hui. Reviens demain !")
+		return false
+	garden_day = day
+	inventory.add("berries", 10 + 4 * island_level)
+	message.emit("Récolte du potager : %d baies." % (10 + 4 * island_level))
 	return true
 
 
@@ -1246,7 +1316,8 @@ func to_save() -> Dictionary:
 		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true),
 		"skill_choice": skill_choice.duplicate(), "silver": silver, "mounts": mounts.duplicate(), "mount_id": mount_id,
 		"advent": advent_opened.duplicate(), "skins": skins.duplicate(true), "active_skin": active_skin,
-		"titles": titles.duplicate(true), "active_title": active_title}
+		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until,
+		"island_level": island_level, "garden_day": garden_day}
 
 
 func load_save(data: Dictionary) -> void:
@@ -1265,6 +1336,10 @@ func load_save(data: Dictionary) -> void:
 	level = clampi(int(data.get("level", 1)), 1, GameData.MAX_LEVEL)
 	xp = int(data.get("xp", 0))
 	silver = maxi(0, int(data.get("silver", 0)))
+	gold = maxi(0, int(data.get("gold", 0)))
+	premium_until = int(data.get("premium_until", 0))
+	island_level = clampi(int(data.get("island_level", 0)), 0, Content.ISLAND_LEVELS.size())
+	garden_day = str(data.get("garden_day", ""))
 	mounts.clear()
 	for id in data.get("mounts", []):
 		if Content.MOUNTS.has(id) and not mounts.has(id):
@@ -1360,7 +1435,7 @@ func is_invisible() -> bool:
 
 
 func take_damage(amount: float, source: Node = null) -> void:
-	if _dead:
+	if _dead or god_mode:
 		return
 	if is_rolling() or is_dashing():
 		FloatingText.spawn(self, "Esquive !", Color(0.8, 0.9, 1.0))
