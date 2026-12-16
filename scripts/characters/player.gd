@@ -112,6 +112,7 @@ var _roll_dir := Vector3.ZERO
 var _dash: Dictionary = {} ## bond en cours (charge, saut...)
 var _invisible := 0.0
 var _push := Vector3.ZERO ## recul reçu
+var _skeleton: Skeleton3D
 var _turn_rate := 0.0 ## vitesse de rotation (rad/s), pour pencher dans les virages
 var _step_timer := 0.0 ## petites bouffées de neige sous les pas
 var _zone_timer := 0.0
@@ -134,6 +135,7 @@ var mount_id := "" ## monture choisie
 var mounted: Mount = null ## monture sur laquelle on est assis
 var advent_opened: Array = [] ## cases du calendrier de l'Avent déjà ouvertes (1 à 24)
 var gold := 0 ## pièces d'or (monnaie premium)
+var bank_chests := 1 ## coffres de banque achetés (1 à 6)
 var premium_until := 0 ## fin du premium (secondes Unix, 0 = jamais eu)
 var island_level := 0 ## 0 = pas encore d'île, puis 1 à 6
 var garden_day := "" ## dernière récolte du potager (AAAA-MM-JJ)
@@ -560,12 +562,16 @@ func premium_days_left() -> float:
 
 
 ## 7 jours de premium contre des pièces d'or (prolonge le premium en cours).
-func buy_premium() -> bool:
-	if gold < Content.PREMIUM_GOLD:
-		message.emit("Il te faut %d pièces d'or pour le premium (tu en as %d)." % [Content.PREMIUM_GOLD, gold])
+func buy_premium(days := Content.PREMIUM_DAYS) -> bool:
+	var price := Content.PREMIUM_GOLD
+	for offer in Content.PREMIUM_OFFERS:
+		if int(offer["days"]) == days:
+			price = int(offer["gold"])
+	if gold < price:
+		message.emit("Il te faut %d pièces d'or pour %d jours de premium (tu en as %d)." % [price, days, gold])
 		return false
-	add_gold(-Content.PREMIUM_GOLD)
-	grant_premium(Content.PREMIUM_DAYS)
+	add_gold(-price)
+	grant_premium(days)
 	Sfx.play("level")
 	return true
 
@@ -774,6 +780,27 @@ func play_attack(anim_name: String) -> void:
 
 func push_forward(force: float) -> void:
 	_push = -model.global_basis.z * force
+
+
+## Point de départ des sorts : le cristal du bâton (mage, prêtre), sinon la main.
+func cast_origin() -> Vector3:
+	var fallback := global_position + Vector3(0, 1.3, 0) - model.global_basis.z * 0.4
+	if hero == null:
+		return fallback
+	if not is_instance_valid(_skeleton) or not hero.is_ancestor_of(_skeleton):
+		var found := hero.find_children("*", "Skeleton3D", true, false)
+		_skeleton = found[0] if not found.is_empty() else null
+	if _skeleton == null:
+		return fallback
+	var bone := _skeleton.find_bone("forearm.R")
+	if bone < 0:
+		bone = _skeleton.find_bone("forearm_R")
+	if bone < 0 or GameData.selected_hero not in ["mage", "pretre"]:
+		return fallback
+	# Cristal du bâton en pose de repos (Blender (-0.315, 0.92, 1.58) -> Godot)
+	var tip_rest := Vector3(-0.315, 1.59, -0.93)
+	var pose := _skeleton.get_bone_global_pose(bone) * _skeleton.get_bone_global_rest(bone).affine_inverse()
+	return _skeleton.global_transform * (pose * tip_rest)
 
 
 func ring_effect(center: Vector3, radius: float, color: Color, duration := 0.5) -> void:
@@ -1024,11 +1051,54 @@ func is_near_bank() -> bool:
 
 
 ## Dépose des objets du sac dans le coffre (amount <= 0 : toute la pile).
+func bank_weight() -> float:
+	var total := 0.0
+	for id in bank.items:
+		total += GameData.item_weight(id) * int(bank.items[id])
+	return total
+
+
+func bank_capacity() -> float:
+	return Content.BANK_CHEST_KG * bank_chests
+
+
+func bank_slots() -> int:
+	return Content.BANK_CHEST_SLOTS * bank_chests
+
+
+func next_chest_cost() -> int:
+	return -1 if bank_chests >= Content.BANK_CHEST_COSTS.size() else int(Content.BANK_CHEST_COSTS[bank_chests])
+
+
+func buy_bank_chest() -> bool:
+	var cost := next_chest_cost()
+	if cost < 0:
+		message.emit("Tu as déjà tous les coffres.")
+		return false
+	if not spend_silver(cost):
+		return false
+	bank_chests += 1
+	message.emit("Nouveau coffre ! La banque garde maintenant %d emplacements et %d kg." % [bank_slots(), int(bank_capacity())])
+	Sfx.play("level")
+	bank.changed.emit()
+	return true
+
+
 func deposit(item_id: String, amount := 0) -> bool:
 	if not is_near_bank():
 		message.emit("Va voir Aldric à la banque pour ouvrir ton coffre.")
 		return false
 	var count := inventory.count(item_id) if amount <= 0 else mini(amount, inventory.count(item_id))
+	if not bank.items.has(item_id) and bank.items.size() >= bank_slots():
+		message.emit("Tes coffres sont pleins (%d emplacements). Achète un coffre de plus à la banque." % bank_slots())
+		return false
+	var each := GameData.item_weight(item_id)
+	if each > 0.0:
+		var room := int(floor((bank_capacity() - bank_weight()) / each + 0.0001))
+		if room <= 0:
+			message.emit("Tes coffres sont trop lourds (%d kg au plus). Achète un coffre de plus à la banque." % int(bank_capacity()))
+			return false
+		count = mini(count, room)
 	if count <= 0 or not inventory.remove(item_id, count):
 		return false
 	bank.add(item_id, count)
@@ -1317,7 +1387,7 @@ func gather_problem(node: ResourceNode) -> String:
 func to_save() -> Dictionary:
 	return {"inventory": inventory.items.duplicate(), "equipment": equipment.duplicate(), "quests": quests.duplicate(true),
 		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true),
-		"skill_choice": skill_choice.duplicate(), "silver": silver, "mounts": mounts.duplicate(), "mount_id": mount_id,
+		"skill_choice": skill_choice.duplicate(), "silver": silver, "bank_chests": bank_chests, "mounts": mounts.duplicate(), "mount_id": mount_id,
 		"advent": advent_opened.duplicate(), "skins": skins.duplicate(true), "active_skin": active_skin,
 		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until,
 		"island_level": island_level, "garden_day": garden_day}
@@ -1340,6 +1410,7 @@ func load_save(data: Dictionary) -> void:
 	xp = int(data.get("xp", 0))
 	silver = maxi(0, int(data.get("silver", 0)))
 	gold = maxi(0, int(data.get("gold", 0)))
+	bank_chests = clampi(int(data.get("bank_chests", 1)), 1, Content.BANK_CHEST_COSTS.size())
 	premium_until = int(data.get("premium_until", 0))
 	island_level = clampi(int(data.get("island_level", 0)), 0, Content.ISLAND_LEVELS.size())
 	garden_day = str(data.get("garden_day", ""))

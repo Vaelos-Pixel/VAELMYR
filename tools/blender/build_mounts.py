@@ -338,7 +338,7 @@ def main():
         p = Parts(mat)
         MOUNTS[name](p)
         if "--no-bake" not in args:
-            vlib.painted_bake(p.objs, f"mount_{name}", size=512, height=2.2, ao_dist=0.3)
+            vlib.painted_bake(p.objs, f"mount_{name}", size=1024, height=2.2, ao_dist=0.3)
         vlib.select_only(p.objs + [p.saddle])
         bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, name + ".glb"), export_format="GLB",
                                   use_selection=True, export_yup=True, export_apply=True)

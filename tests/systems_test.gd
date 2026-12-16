@@ -150,6 +150,39 @@ func _run() -> void:
 	_check(player.equipment.values().has("sword_6") and player.equipment.values().has("armor_6"), "admin : équipement T6 porté")
 	hud._admin_action("premium")
 	_check(player.is_premium(), "admin : premium offert")
+	# Banque : poids, coffres à acheter
+	player.global_position = main.get_node("Npc_Aldric").global_position + Vector3(0, 0, 2.0)
+	await physics_frame
+	player.bank.items.clear()
+	player.bank_chests = 1
+	_check(is_equal_approx(player.bank_capacity(), 1000.0) and player.bank_slots() == 40, "1 coffre : 40 emplacements, 1 000 kg")
+	player.inventory.add("stone", 400)
+	var stone_kg := GameData.item_weight("stone")
+	player.deposit("stone")
+	_check(player.bank_weight() <= player.bank_capacity() + 0.01 and player.bank.count("stone") == int(floor(1000.0 / stone_kg + 0.0001)), "le coffre s'arrête à 1 000 kg (%d pierres)" % player.bank.count("stone"))
+	player.silver = 0
+	_check(not player.buy_bank_chest() and player.bank_chests == 1, "coffre refusé sans argent")
+	player.add_silver(Content.BANK_CHEST_COSTS[1], false)
+	_check(player.buy_bank_chest() and player.bank_chests == 2 and is_equal_approx(player.bank_capacity(), 2000.0), "deuxième coffre acheté : 2 000 kg")
+	_check(player.to_save()["bank_chests"] == 2, "coffres sauvegardés")
+	hud._refresh_bank()
+	_check("kg" in hud._bank_weight.text and hud._bank_tabs.get_child_count() == Content.BANK_CHEST_COSTS.size(), "poids et onglets de coffres affichés à la banque")
+	# Boutique : premium 30 jours en or
+	player.premium_until = 0
+	player.gold = 2700
+	_check(player.buy_premium(30) and player.gold == 0 and absf(player.premium_days_left() - 30.0) < 0.01, "boutique : 30 jours de premium pour 2 700 or")
+	hud._refresh_shop()
+	_check(hud._shop_offers.get_child_count() > 4, "boutique affichée")
+	# Pas de zoom quand une fenêtre est ouverte
+	var rig = main.get_node("CameraRig")
+	var zoom_before: float = rig.distance
+	hud._inventory_window.visible = true
+	var wheel := InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel.pressed = true
+	rig._unhandled_input(wheel)
+	_check(is_equal_approx(rig.distance, zoom_before), "pas de zoom avec l'inventaire ouvert")
+	hud._inventory_window.visible = false
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
 

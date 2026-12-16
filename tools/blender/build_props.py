@@ -1243,7 +1243,7 @@ def bake_hub():
             bpy.data.objects[o].hide_render = True
     for i, o in enumerate(protos):  # écartés pour que l'occlusion ne se mélange pas
         o.location = (300 + (i % 6) * 25, (i // 6) * 25, 0)
-    vlib.painted_bake(protos, "hub_atlas", size=2048, height=8.0, ao_dist=1.2, samples=16)
+    vlib.painted_bake(protos, "hub_atlas", size=4096, height=8.0, ao_dist=1.2, samples=16)
     for o in protos:
         o.location = (0, 0, 0)
     for o in bpy.data.collections["Hub"].objects:
@@ -1257,14 +1257,14 @@ def bake_hub():
     if plaza_instance:
         plaza_instance.hide_render = True
     plaza.hide_render = False
-    vlib.painted_bake([plaza], "plaza_paint", size=2048, height=1.0, ao_dist=1.6, samples=24)
+    vlib.painted_bake([plaza], "plaza_paint", size=4096, height=1.0, ao_dist=1.6, samples=24)
     if plaza_instance:
         plaza_instance.hide_render = False
     plaza.hide_render = True
-    vlib.painted_bake([bpy.data.objects["Palisade"]], "palisade_paint", size=2048, height=4.0, ao_dist=1.0, samples=16)
+    vlib.painted_bake([bpy.data.objects["Palisade"]], "palisade_paint", size=4096, height=4.0, ao_dist=1.0, samples=16)
     for g in garlands:
         g.hide_render = False
-    vlib.painted_bake(garlands, "garland_paint", size=512, height=3.0, ao_dist=0.1, samples=8)
+    vlib.painted_bake(garlands, "garland_paint", size=1024, height=3.0, ao_dist=0.1, samples=8)
     for o in bpy.data.collections["Protos"].objects:
         o.hide_render = False
     for o in ("Tree", "Rock", "Workbench", "Bush"):
@@ -1281,7 +1281,7 @@ def main():
         for i, (obj, name) in enumerate(((tree, "tree_paint"), (rock, "rock_paint"), (bench, "workbench_paint"),
                                          (bush, "bush_paint"))):
             obj.location.x = -200 - i * 20  # isolés pendant la cuisson
-            vlib.painted_bake([obj], name, size=512, height=3.8 if obj is tree else 1.6, ao_dist=0.5)
+            vlib.painted_bake([obj], name, size=1024, height=3.8 if obj is tree else 1.6, ao_dist=0.5)
             obj.location.x = 0
     for obj, fn in ((tree, "tree.glb"), (rock, "rock.glb"), (bench, "workbench.glb"), (bush, "bush.glb")):
         if hub_only:
@@ -1296,7 +1296,7 @@ def main():
             continue
         if "--no-bake" not in args:
             obj.location.x = -300 - i * 20
-            vlib.painted_bake([obj], name + "_paint", size=512, height=2.0, ao_dist=0.4)
+            vlib.painted_bake([obj], name + "_paint", size=1024, height=2.0, ao_dist=0.4)
             obj.location.x = 0
         vlib.export_glb([obj], name + ".glb")
         obj.hide_render = True

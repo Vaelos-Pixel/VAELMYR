@@ -3,22 +3,23 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bqatkgrmgf3gi"
-path="res://.godot/imported/loup_mount_loup.png-b75a81aab96e1077545c5532fd93a9fd.ctex"
+path.s3tc="res://.godot/imported/loup_mount_loup.png-b75a81aab96e1077545c5532fd93a9fd.s3tc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc"],
+"vram_texture": true
 }
 generator_parameters={
-"md5": "abc09765b44556601bde57394297068a"
+"md5": "f2e89f9ea44ab3dd2b54c08f4212bcc8"
 }
 
 [deps]
 
 source_file="res://assets/models/mounts/loup_mount_loup.png"
-dest_files=["res://.godot/imported/loup_mount_loup.png-b75a81aab96e1077545c5532fd93a9fd.ctex"]
+dest_files=["res://.godot/imported/loup_mount_loup.png-b75a81aab96e1077545c5532fd93a9fd.s3tc.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -40,4 +41,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=1
+detect_3d/compress_to=0

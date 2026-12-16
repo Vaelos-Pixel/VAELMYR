@@ -517,8 +517,37 @@ func _setup_sky() -> void:
 	sun.light_color = Color(1.0, 0.9, 0.78)
 	sun.light_energy = 1.1
 	sun.rotation_degrees = Vector3(-38.0, -35.0, 0.0)
-	sun.shadow_blur = 1.5
-	sun.directional_shadow_max_distance = 70.0
+	# Ombres plus précises : moins loin mais en 4 cascades fondues, peu de flou, biais réduits.
+	sun.shadow_blur = 0.8
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 58.0
+	sun.directional_shadow_blend_splits = true
+	sun.shadow_bias = 0.02
+	sun.shadow_normal_bias = 0.6
+	env.ssao_detail = 0.7
+	env.ssil_enabled = true
+	env.ssil_radius = 3.0
+	env.ssil_intensity = 0.7
+	# Textures nettes de près comme de loin (filtrage anisotrope sur tous les modèles)
+	get_tree().node_added.connect(_sharpen_node)
+	for node in find_children("*", "MeshInstance3D", true, false):
+		_sharpen_node(node)
+
+
+var _sharpened := {}
+
+
+func _sharpen_node(node: Node) -> void:
+	if not node is MeshInstance3D:
+		return
+	var mesh := (node as MeshInstance3D).mesh
+	if mesh == null:
+		return
+	for i in mesh.get_surface_count():
+		var mat := mesh.surface_get_material(i)
+		if mat is BaseMaterial3D and not _sharpened.has(mat.get_instance_id()):
+			_sharpened[mat.get_instance_id()] = true
+			(mat as BaseMaterial3D).texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
 
 ## Carte de navigation : le personnage contourne les murs, maisons, arbres et rochers.

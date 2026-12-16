@@ -13,7 +13,7 @@ const REBINDABLE := [["ability_q", "Compétence Q"], ["ability_w", "Compétence 
 	["roll", "Roulade"], ["potion_health", "Potion de vie"], ["potion_mana", "Potion de mana"],
 	["toggle_inventory", "Sac"], ["toggle_craft", "Ateliers"], ["toggle_quests", "Quêtes"],
 	["toggle_destiny", "Panneau du destin"], ["toggle_map", "Carte"], ["toggle_mount", "Monture"],
-	["toggle_calendar", "Calendrier de l'Avent"]]
+	["toggle_calendar", "Calendrier de l'Avent"], ["toggle_shop", "Boutique"]]
 
 var _tabs: TabContainer
 var _waiting_action := ""

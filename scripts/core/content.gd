@@ -54,6 +54,24 @@ const ISLAND_LEVELS := [
 	{"name": "Île fortifiée", "cost": 90000, "adds": "Un îlot écurie : tes montures y paissent.", "islet": "stable"},
 	{"name": "Île légendaire", "cost": 200000, "adds": "Un îlot phare : une tour couronnée d'un cristal.", "islet": "lighthouse"},
 ]
+## Coffres de la banque (comme Albion) : chacun ajoute 40 emplacements et 1 000 kg.
+const BANK_CHEST_SLOTS := 40
+const BANK_CHEST_KG := 1000.0
+const BANK_CHEST_COSTS := [0, 20000, 60000, 150000, 350000, 800000]
+## Boutique : paquets de pièces d'or. Prix affichés à titre indicatif : aucun paiement réel
+## n'est branché (il faudra un vrai prestataire de paiement et un serveur).
+const GOLD_PACKS := [
+	{"gold": 500, "price": "4,99 €"},
+	{"gold": 1100, "price": "9,99 €", "bonus": "+10 %"},
+	{"gold": 2400, "price": "19,99 €", "bonus": "+20 %"},
+	{"gold": 6500, "price": "49,99 €", "bonus": "+30 %"},
+]
+## Durées de premium achetables en or.
+const PREMIUM_OFFERS := [
+	{"days": 7, "gold": 750},
+	{"days": 30, "gold": 2700},
+	{"days": 90, "gold": 7500},
+]
 const MONTHS := ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
 
 

@@ -157,6 +157,7 @@ var _dialog: PanelContainer
 
 
 func setup(target: Player) -> void:
+	add_to_group("hud")
 	player = target
 	_build()
 	player.health.changed.connect(_on_health_changed)
@@ -230,6 +231,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle(_world_map_window)
 	elif event.is_action_pressed("toggle_mount"):
 		player.toggle_mount()
+	elif event.is_action_pressed("toggle_shop"):
+		_toggle(_shop_window)
+		_refresh_shop()
 	elif event.is_action_pressed("toggle_calendar"):
 		if _calendar_window.visible:
 			_calendar_window.visible = false
@@ -248,6 +252,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+## Une fenêtre ou un dialogue est ouvert : la molette ne zoome plus la caméra.
+func is_busy() -> bool:
+	if is_instance_valid(_dialog) and _dialog.visible:
+		return true
+	for window in _windows():
+		if window and window.visible:
+			return true
+	return false
+
+
 ## Toutes les fenêtres qu'Échap (ou Start) referme.
 func _windows() -> Array:
 	return [_inventory_window, _craft_window, _bank_window, _quest_window, _destiny_window, _skill_chooser,
@@ -264,8 +278,8 @@ func _build_pause_menu() -> void:
 	_pause_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	_pause_menu.offset_left = -170
 	_pause_menu.offset_right = 170
-	_pause_menu.offset_top = -215
-	_pause_menu.offset_bottom = 215
+	_pause_menu.offset_top = -240
+	_pause_menu.offset_bottom = 240
 	_pause_menu.visible = false
 	_pause_menu.z_index = 60
 	var box := VBoxContainer.new()
@@ -278,6 +292,10 @@ func _build_pause_menu() -> void:
 	box.add_child(_button("Paramètres", func():
 		_pause_menu.visible = false
 		_settings_menu.visible = true, Vector2(280, 44)))
+	box.add_child(_button("Boutique (B)", func():
+		_pause_menu.visible = false
+		_shop_window.visible = true
+		_refresh_shop(), Vector2(280, 44)))
 	box.add_child(_button("Panneau admin (F9)", func():
 		_pause_menu.visible = false
 		_admin_window.visible = true
@@ -753,12 +771,13 @@ func _refresh_inventory() -> void:
 	_refresh_stats()
 
 
-func _fill_grid(grid: GridContainer, inv: Inventory) -> void:
+func _fill_grid(grid: GridContainer, inv: Inventory, first := 0) -> void:
 	var ids: Array = []
 	for id in inv.items:
 		if inv.count(id) > 0:
 			ids.append(id)
 	ids.sort_custom(func(a, b): return _sort_key(a) < _sort_key(b))
+	ids = ids.slice(first)
 	for i in grid.get_child_count():
 		var cell: Control = grid.get_child(i)
 		if i < ids.size():
@@ -1156,7 +1175,34 @@ func _refresh_craft_detail() -> void:
 # --- Banque -------------------------------------------------------------------------
 
 func _refresh_bank() -> void:
-	_fill_grid(_bank_grid, player.bank)
+	_bank_page = clampi(_bank_page, 0, player.bank_chests - 1)
+	_fill_grid(_bank_grid, player.bank, _bank_page * Content.BANK_CHEST_SLOTS)
+	var w := player.bank_weight()
+	var cap := player.bank_capacity()
+	var r := w / maxf(1.0, cap)
+	_bank_weight.text = "Poids  %s / %s kg   ·   %d / %d emplacements" % [_kg(w), _kg(cap), player.bank.items.size(), player.bank_slots()]
+	_bank_weight.add_theme_color_override("font_color", TEXT if r <= 0.8 else (Color(0.95, 0.75, 0.3) if r <= 1.0 else Color(0.95, 0.35, 0.3)))
+	_bank_bar.value = r * 100.0
+	_clear(_bank_tabs)
+	for i in Content.BANK_CHEST_COSTS.size():
+		if i < player.bank_chests:
+			var page := i
+			var tab := _button("Coffre %d" % (i + 1), func():
+				_bank_page = page
+				_refresh_bank(), Vector2(84, 30), i == _bank_page)
+			_bank_tabs.add_child(tab)
+		else:
+			var lock := _label("🔒", 15, TEXT_DIM)
+			lock.custom_minimum_size = Vector2(30, 30)
+			lock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			lock.tooltip_text = "Coffre %d : %s argent" % [i + 1, _thousands(int(Content.BANK_CHEST_COSTS[i]))]
+			lock.mouse_filter = Control.MOUSE_FILTER_STOP
+			_bank_tabs.add_child(lock)
+	var cost := player.next_chest_cost()
+	_bank_buy.visible = cost >= 0
+	if cost >= 0:
+		_bank_buy.text = "Acheter le coffre %d · %s argent" % [player.bank_chests + 1, _thousands(cost)]
+		_bank_buy.disabled = player.silver < cost
 
 
 # --- Quêtes ---------------------------------------------------------------------------
@@ -1417,6 +1463,7 @@ func _build() -> void:
 	_build_dungeon_picker()
 	_build_stable()
 	_build_admin()
+	_build_shop()
 	_build_calendar()
 	_build_dungeon_tracker()
 
@@ -1845,6 +1892,9 @@ func _build_bottom_bar() -> void:
 	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
 	menus.add_child(_menu_button("tree", "Panneau du destin : métiers et compétences (N)", func(): _toggle(_destiny_window)))
 	menus.add_child(_menu_button("horse", "Monture : monter / descendre (A)", func(): player.toggle_mount()))
+	menus.add_child(_menu_button("coin", "Boutique : pièces d'or et premium (B)", func():
+		_toggle(_shop_window)
+		_refresh_shop()))
 	menus.add_child(_menu_button("gift", "Calendrier de l'Avent (K)", func():
 		if _calendar_window.visible:
 			_calendar_window.visible = false
@@ -2022,6 +2072,11 @@ func _draw_menu_glyph(art: Control, glyph: String) -> void:
 			art.draw_rect(Rect2(c + Vector2(7, -13), Vector2(8, 5)), body)
 			art.draw_line(c + Vector2(-10, -2), c + Vector2(-14, 6), body.darkened(0.3), 2.0)
 			art.draw_rect(Rect2(c + Vector2(-6, -6), Vector2(8, 4)), Color(0.7, 0.25, 0.2))
+		"coin":
+			art.draw_circle(c + Vector2(3, 3), 9.0, Color(0.72, 0.52, 0.16))
+			art.draw_circle(c + Vector2(-2, -2), 9.0, Color(0.97, 0.8, 0.36))
+			art.draw_arc(c + Vector2(-2, -2), 6.0, 0, TAU, 16, Color(0.72, 0.52, 0.16), 1.5)
+			art.draw_line(c + Vector2(-2, -6), c + Vector2(-2, 2), Color(0.72, 0.52, 0.16), 2.0)
 		"gift":
 			art.draw_rect(Rect2(c + Vector2(-10, -5), Vector2(20, 15)), Color(0.75, 0.2, 0.2))
 			art.draw_rect(Rect2(c + Vector2(-11, -9), Vector2(22, 5)), Color(0.85, 0.25, 0.25))
@@ -2517,11 +2572,33 @@ func _build_craft() -> void:
 func _build_bank() -> void:
 	_bank_window = _window("Coffre de la banque · Aldric", Vector2(BAG_COLUMNS * (SLOT_SIZE + 6) + 36, 96), true)
 	var body: VBoxContainer = _bank_window.get_node("Body")
-	body.add_child(_label("Clique sur un objet de ton sac pour le ranger ici, et sur un objet du coffre pour le reprendre.\nClic droit : un seul objet. Le coffre garde tout, même quand tu meurs.", 13, TEXT_DIM))
+	body.add_child(_label("Clique sur un objet de ton sac pour le ranger ici, et sur un objet du coffre pour le reprendre.\nClic droit : un seul objet. Chaque coffre garde 40 objets et 1 000 kg, même quand tu meurs.", 13, TEXT_DIM))
+	_bank_tabs = HBoxContainer.new()
+	_bank_tabs.add_theme_constant_override("separation", 5)
+	body.add_child(_bank_tabs)
+	_bank_weight = _label("", 14, TEXT)
+	body.add_child(_bank_weight)
+	_bank_bar = ProgressBar.new()
+	_bank_bar.show_percentage = false
+	_bank_bar.custom_minimum_size = Vector2(0, 8)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color(0.85, 0.7, 0.35)
+	fill.set_corner_radius_all(3)
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.12, 0.1, 0.08)
+	bg.set_corner_radius_all(3)
+	_bank_bar.add_theme_stylebox_override("fill", fill)
+	_bank_bar.add_theme_stylebox_override("background", bg)
+	body.add_child(_bank_bar)
 	_bank_grid = _grid(func(cell, button): _on_bank_clicked(cell, button))
 	var center := CenterContainer.new()
 	center.add_child(_bank_grid)
 	body.add_child(center)
+	_bank_buy = _button("", func():
+		if player.buy_bank_chest():
+			_bank_page = player.bank_chests - 1
+		_refresh_bank(), Vector2(0, 36), true)
+	body.add_child(_bank_buy)
 
 
 func _build_quest_log() -> void:
@@ -2793,6 +2870,11 @@ func _days_text(days: float) -> String:
 
 # --- Panneau admin (tests) ---------------------------------------------------------------
 
+var _bank_page := 0
+var _bank_tabs: HBoxContainer
+var _bank_weight: Label
+var _bank_bar: ProgressBar
+var _bank_buy: Button
 var _admin_window: PanelContainer
 var _admin_status: Label
 var _admin_zones: OptionButton
@@ -2916,3 +2998,82 @@ func _refresh_admin() -> void:
 	_admin_status.text = "Or %s · Argent %s · Premium %s · Île niveau %d · Niveau %d · Invincible %s · Zone : %s" % [
 		_thousands(player.gold), _thousands(player.silver), premium, player.island_level, player.level,
 		"oui" if player.god_mode else "non", WorldMap.zone(WorldMap.active).get("name", "?")]
+
+
+# --- Boutique : pièces d'or et premium ------------------------------------------------
+
+var _shop_window: PanelContainer
+var _shop_status: Label
+var _shop_offers: VBoxContainer
+
+
+func _build_shop() -> void:
+	_shop_window = _window("Boutique de Vaelmyr", Vector2(600, 90), false)
+	_shop_window.z_index = 55
+	_extra_windows.append(_shop_window)
+	var body: VBoxContainer = _shop_window.get_node("Body")
+	_shop_status = _label("", 16, GOLD)
+	body.add_child(_shop_status)
+	_shop_offers = VBoxContainer.new()
+	_shop_offers.add_theme_constant_override("separation", 8)
+	body.add_child(_shop_offers)
+
+
+func _refresh_shop() -> void:
+	if _shop_offers == null or player == null:
+		return
+	var premium := "pas de premium" if not player.is_premium() else "premium encore %s" % _days_text(player.premium_days_left())
+	_shop_status.text = "✦ %s pièces d'or   ·   ★ %s" % [_thousands(player.gold), premium]
+	_clear(_shop_offers)
+	_shop_offers.add_child(_label("Premium", 18, GOLD))
+	_shop_offers.add_child(_label("Ton île personnelle, et d'autres avantages à venir. Les jours s'ajoutent à ton premium en cours.", 13, TEXT_DIM))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	for offer in Content.PREMIUM_OFFERS:
+		var days := int(offer["days"])
+		var price := int(offer["gold"])
+		var card := _shop_card("★ %d jours" % days, "%s or" % _thousands(price), player.gold >= price, func():
+			if player.buy_premium(days):
+				_show_banner("Premium activé", "Encore %s · ton île t'attend (Maren, porte sud)" % _days_text(player.premium_days_left()), GOLD)
+			_refresh_shop())
+		row.add_child(card)
+	_shop_offers.add_child(row)
+	_shop_offers.add_child(_separator())
+	_shop_offers.add_child(_label("Pièces d'or", 18, GOLD))
+	var note := _label("L'achat avec de l'argent réel n'est pas encore branché : il faudra un vrai service de paiement (Stripe, Steam…) et un serveur de jeu. Les boutons montrent la future boutique ; pour tester, utilise le panneau admin (F9).", 13, Color(0.95, 0.7, 0.45))
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.custom_minimum_size.x = 560
+	_shop_offers.add_child(note)
+	var packs := HBoxContainer.new()
+	packs.add_theme_constant_override("separation", 8)
+	for pack in Content.GOLD_PACKS:
+		var title := "✦ %s or" % _thousands(int(pack["gold"]))
+		if pack.has("bonus"):
+			title += "\n" + str(pack["bonus"]).replace(" ", " ") + " offert"
+		packs.add_child(_shop_card(title, str(pack["price"]), true, func():
+			_story_popup("Paiement pas encore disponible", "Boutique de Vaelmyr",
+				"Le paiement par carte n'est pas encore branché : aucun argent n'est demandé ni débité. Il faudra un prestataire de paiement et un serveur pour que l'or acheté soit sécurisé. En attendant, le panneau admin (F9) donne de l'or pour tester.",
+				"", [["Compris", Callable()], ["Ouvrir le panneau admin", func():
+					_admin_window.visible = true
+					_refresh_admin()]])))
+	_shop_offers.add_child(packs)
+
+
+func _shop_card(title: String, price: String, enabled: bool, callback: Callable) -> PanelContainer:
+	var card := PanelContainer.new()
+	var style := _frame_style(8.0)
+	style.bg_color = Color(0.1, 0.085, 0.07, 0.95)
+	card.add_theme_stylebox_override("panel", style)
+	card.custom_minimum_size = Vector2(134, 0)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	var head := _label(title, 15, GOLD)
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(head)
+	var buy := _button(price, callback, Vector2(118, 34), true)
+	buy.disabled = not enabled
+	box.add_child(buy)
+	card.add_child(box)
+	return card

@@ -17,7 +17,7 @@ import sys
 
 import bmesh
 import bpy
-from mathutils import Quaternion, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 sys.path.insert(0, os.path.dirname(__file__))
 import vlib  # noqa: E402
@@ -44,6 +44,7 @@ BONES = {
 GROUPS = list(BONES.keys())
 HAND_Z = 0.78
 HAND_X = 0.315
+STAFF_TILT = -48.0  # degrés : compense le bras levé de la pose « tenir le bâton »
 
 
 class Skinned:
@@ -248,6 +249,7 @@ def staff(sk, top="holy"):
     bm = sk.bm
     hx = -HAND_X
     y = 0.03
+    first = len(bm.verts)
     sk.bind(limb(bm, (hx, y, 0.06), (hx, y, 1.86), 0.025, 0.03, 6, "wood_light" if top == "holy" else "bark"),
             "forearm.R")
     sk.bind(cyl(bm, 0.038, 0.038, 0.12, 6, (hx, y, HAND_Z - 0.06), "leather"), "forearm.R")
@@ -265,6 +267,11 @@ def staff(sk, top="holy"):
             p = Vector((hx + math.cos(a) * 0.09, y + math.sin(a) * 0.09, 2.02))
             sk.bind(limb(bm, (hx, y, 1.82), p, 0.028, 0.012, 5, "bark_dark"), "forearm.R")
         sk.bind(ico(bm, 0.1, (hx, y, 1.98), "crystal", 1), "forearm.R")
+    # Le bras qui tient le bâton est levé vers l'avant dans la pose de repos du jeu (idle) :
+    # on incline le bâton vers l'arrière autour de la main pour qu'il se tienne droit en jeu.
+    bm.verts.ensure_lookup_table()
+    bmesh.ops.rotate(bm, verts=list(bm.verts[first:]), cent=(hx, y, HAND_Z),
+                     matrix=Matrix.Rotation(math.radians(STAFF_TILT), 3, "X"))
 
 
 def bow(sk):
@@ -1048,11 +1055,13 @@ def anim_attacks(arm, style):
         for name, lift in (("attack1", 1.0), ("attack2", 0.8)):
             _attack_keys(arm, name, [
                 (0, {"upper_arm.R": [(Y, 4), (X, 12)], "forearm.R": [(X, 22)]}, 0.0),
-                (6, {"upper_arm.R": [(X, 150 * lift), (Y, 15)], "forearm.R": [(X, 30)], "spine": [(X, 10), (Z, 15)],
-                     "head": [(X, -10)], "upper_arm.L": [(X, 60)], "forearm.L": [(X, 70)], "cape": [(X, -6)]}, 0.0),
-                (10, {"upper_arm.R": [(X, 75)], "forearm.R": [(X, 5)], "spine": [(X, -16), (Z, -10)],
+                # Le bâton (incliné de STAFF_TILT dans la main) se lève bien droit, cristal en haut...
+                (6, {"upper_arm.R": [(X, 40 * lift + 8), (Y, 18)], "forearm.R": [(X, 22)], "spine": [(X, 8), (Z, 12)],
+                     "head": [(X, -8)], "upper_arm.L": [(X, 60)], "forearm.L": [(X, 70)], "cape": [(X, -6)]}, 0.03),
+                # ... puis il est pointé vers la cible, cristal en avant
+                (10, {"upper_arm.R": [(X, 95)], "forearm.R": [(X, 30)], "spine": [(X, -16), (Z, -10)],
                       "upper_arm.L": [(X, 85), (Z, 20)], "forearm.L": [(X, 10)], "cape": [(X, -26)]}, -0.06),
-                (16, {"upper_arm.R": [(X, 65)], "forearm.R": [(X, 10)], "spine": [(X, -10)],
+                (16, {"upper_arm.R": [(X, 80)], "forearm.R": [(X, 26)], "spine": [(X, -10)],
                       "upper_arm.L": [(X, 60), (Z, 15)], "forearm.L": [(X, 20)]}, -0.04),
                 (24, {"upper_arm.R": [(Y, 4), (X, 12)], "forearm.R": [(X, 22)]}, 0.0),
             ])
@@ -1098,7 +1107,7 @@ def build_class(name, bake=True, skin=""):
     anim_ride(arm)
     anim_attacks(arm, ATTACK_STYLE.get(name, "melee"))
     if bake:
-        vlib.painted_bake(objs, f"hero_{name}{'_' + skin if skin else ''}", size=1024, height=2.0, rest_armature=arm)
+        vlib.painted_bake(objs, f"hero_{name}{'_' + skin if skin else ''}", size=2048, height=2.0, rest_armature=arm)
     arm.animation_data.action = bpy.data.actions["idle"]
     os.makedirs(out_dir, exist_ok=True)
     vlib.select_only([arm] + objs)

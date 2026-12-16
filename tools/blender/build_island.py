@@ -272,13 +272,13 @@ def main():
         o.hide_render = True
     os.makedirs(os.path.join(vlib.MODELS_DIR, "island"), exist_ok=True)
     builds = [
-        ("island_main", make_main(mat, tree, bush, rock), 2048, 6.0),
-        ("islet_garden", make_islet_garden(mat), 1024, 2.0),
-        ("islet_workshop", make_islet_workshop(mat), 1024, 3.0),
-        ("islet_vault", make_islet_vault(mat), 1024, 3.0),
-        ("islet_stable", make_islet_stable(mat), 1024, 3.0),
-        ("islet_lighthouse", make_islet_lighthouse(mat), 1024, 9.0),
-        ("bridge", make_bridge(mat), 512, 1.2),
+        ("island_main", make_main(mat, tree, bush, rock), 4096, 6.0),
+        ("islet_garden", make_islet_garden(mat), 2048, 2.0),
+        ("islet_workshop", make_islet_workshop(mat), 2048, 3.0),
+        ("islet_vault", make_islet_vault(mat), 2048, 3.0),
+        ("islet_stable", make_islet_stable(mat), 2048, 3.0),
+        ("islet_lighthouse", make_islet_lighthouse(mat), 2048, 9.0),
+        ("bridge", make_bridge(mat), 1024, 1.2),
     ]
     for i, (name, objs, size, height) in enumerate(builds):
         offset = Vector((i * 80.0, 300.0, 0))

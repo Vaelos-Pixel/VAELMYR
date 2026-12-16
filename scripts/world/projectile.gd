@@ -82,53 +82,7 @@ func _build() -> void:
 		feather.position.z = 0.32
 		add_child(feather)
 		return
-	var color: Color = COLORS.get(kind, Color.WHITE)
-	var orb := MeshInstance3D.new()
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.17 if kind != "shadow" else 0.24
-	sphere.height = sphere.radius * 2.0
-	var glow := StandardMaterial3D.new()
-	glow.albedo_color = color
-	glow.emission_enabled = true
-	glow.emission = color
-	glow.emission_energy_multiplier = 3.0
-	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	sphere.material = glow
-	orb.mesh = sphere
-	add_child(orb)
-	var light := OmniLight3D.new()
-	light.light_color = color
-	light.light_energy = 1.5
-	light.omni_range = 3.0
-	add_child(light)
-	# Traînée de particules lumineuses
-	var trail := CPUParticles3D.new()
-	trail.amount = 40
-	trail.lifetime = 0.4
-	trail.local_coords = false
-	trail.direction = Vector3.ZERO
-	trail.spread = 180.0
-	trail.initial_velocity_min = 0.2
-	trail.initial_velocity_max = 0.6
-	trail.gravity = Vector3.ZERO
-	trail.scale_amount_min = 0.3
-	trail.scale_amount_max = 0.8
-	var gradient := Gradient.new()
-	gradient.set_color(0, Color(color, 1.0))
-	gradient.set_color(1, Color(color, 0.0))
-	trail.color_ramp = gradient
-	var dot := SphereMesh.new()
-	dot.radius = 0.07
-	dot.height = 0.14
-	dot.radial_segments = 6
-	dot.rings = 3
-	var dot_mat := StandardMaterial3D.new()
-	dot_mat.vertex_color_use_as_albedo = true
-	dot_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	dot_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	dot.material = dot_mat
-	trail.mesh = dot
-	add_child(trail)
+	SpellFx.decorate(self, kind)
 
 
 func _physics_process(delta: float) -> void:
@@ -169,6 +123,9 @@ func _hit() -> void:
 
 
 func _impact() -> void:
+	if kind != "arrow":
+		SpellFx.impact(get_parent(), global_position, kind, effects.has("explode"))
+		return
 	var color: Color = COLORS.get(kind, Color.WHITE)
 	var burst := CPUParticles3D.new()
 	burst.one_shot = true
@@ -184,8 +141,6 @@ func _impact() -> void:
 	dot.size = Vector3.ONE * 0.07
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
-	mat.emission_enabled = kind != "arrow"
-	mat.emission = color
 	dot.material = mat
 	burst.mesh = dot
 	get_parent().add_child(burst)

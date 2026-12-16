@@ -63,6 +63,10 @@ func shake(amount: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
+		# Pas de zoom quand on est occupé : inventaire, artisanat, banque, dialogue, souris sur l'interface…
+		var hud := get_tree().get_first_node_in_group("hud")
+		if (hud and hud.is_busy()) or get_viewport().gui_get_hovered_control() != null:
+			return
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			distance = maxf(min_distance, distance - 1.5)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:

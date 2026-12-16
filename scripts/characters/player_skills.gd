@@ -32,7 +32,9 @@ static func cast(p: Player, s: Dictionary, aim: Vector3, picked: Mob) -> String:
 				if not is_instance_valid(p) or p.is_dead() or not is_instance_valid(mob) or mob.is_dead():
 					return
 				p.play_attack("attack1")
-				var hand := p.global_position + Vector3(0, 1.3, 0)
+				var hand := p.cast_origin()
+				if s["projectile"] != "arrow":
+					SpellFx.muzzle(p.get_parent(), hand, s["projectile"])
 				Projectile.launch(p.get_parent(), hand, mob, p, p.get_damage() * s["power"], s["projectile"], p.skill_effects(s, s["power"]))
 			if s.get("cast", 0.0) > 0.0:
 				p.ring_effect(p.global_position, 1.0, s["color"], s["cast"])
@@ -43,6 +45,7 @@ static func cast(p: Player, s: Dictionary, aim: Vector3, picked: Mob) -> String:
 		"nova":
 			p.play_attack("attack2")
 			p.ring_effect(p.global_position, s["radius"], s["color"])
+			SpellFx.nova(p.get_parent(), p.global_position, s["color"], s["radius"])
 			for mob in p.mobs_in_radius(p.global_position, s["radius"]):
 				p.hit_with(mob, s, s["power"])
 			p.shake(0.25)
@@ -51,6 +54,8 @@ static func cast(p: Player, s: Dictionary, aim: Vector3, picked: Mob) -> String:
 			p.face_now(point)
 			p.play_attack("attack2")
 			p.ring_effect(point, s["radius"], s["color"], s["delay"] + 0.2)
+			if int(s["ticks"]) == 1:
+				SpellFx.meteor(p.get_parent(), point, s["color"], s["radius"], s["delay"])
 			p.hold(minf(0.4, s["delay"]))
 			for i in int(s["ticks"]):
 				var when: float = s["delay"] + i * s["tick_time"]
