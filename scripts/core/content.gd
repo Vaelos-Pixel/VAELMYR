@@ -47,13 +47,44 @@ const PREMIUM_DAYS := 7
 const PREMIUM_GOLD := 750
 ## Île personnelle : chaque niveau (payé en pièces d'argent) ajoute un îlot relié par une passerelle.
 const ISLAND_LEVELS := [
-	{"name": "Île sauvage", "cost": 0, "adds": "Une petite île avec ta maison et un ponton.", "islet": ""},
-	{"name": "Île défrichée", "cost": 5000, "adds": "Un îlot potager : des baies à récolter chaque jour.", "islet": "garden"},
-	{"name": "Île habitée", "cost": 15000, "adds": "Un îlot atelier : établi et réserve de bois.", "islet": "workshop"},
-	{"name": "Île prospère", "cost": 40000, "adds": "Un îlot coffre : ton coffre de banque sur ton île.", "islet": "vault"},
-	{"name": "Île fortifiée", "cost": 90000, "adds": "Un îlot écurie : tes montures y paissent.", "islet": "stable"},
-	{"name": "Île légendaire", "cost": 200000, "adds": "Un îlot phare : une tour couronnée d'un cristal.", "islet": "lighthouse"},
+	{"name": "Île sauvage", "cost": 0, "plots": 4, "adds": "Ta maison, un ponton et 4 parcelles à bâtir.", "islet": ""},
+	{"name": "Île défrichée", "cost": 5000, "plots": 6, "adds": "2 parcelles de plus et une passerelle vers l'îlot potager (baies chaque jour).", "islet": "garden"},
+	{"name": "Île habitée", "cost": 15000, "plots": 7, "adds": "1 parcelle de plus et une passerelle vers l'îlot atelier (scierie).", "islet": "workshop"},
+	{"name": "Île prospère", "cost": 40000, "plots": 8, "adds": "1 parcelle de plus et une passerelle vers l'îlot coffre (ta banque sur l'île).", "islet": "vault"},
+	{"name": "Île fortifiée", "cost": 90000, "plots": 9, "adds": "1 parcelle de plus et une passerelle vers l'îlot écurie (tes montures y paissent).", "islet": "stable"},
+	{"name": "Île légendaire", "cost": 200000, "plots": 10, "adds": "La dernière parcelle et une passerelle vers l'îlot phare.", "islet": "lighthouse"},
 ]
+## Bâtiments des parcelles de l'île (prix en argent + matériaux du sac).
+const ISLAND_BUILDINGS := {
+	"house": {"name": "Maison", "silver": 5000, "items": {"plank": 20, "block": 10},
+		"desc": "Range des petits coffres, installe des lits et loge des travailleurs qui récoltent pour toi chaque jour."},
+	"farm": {"name": "Ferme", "silver": 2000, "items": {"plank": 10},
+		"desc": "Sème des baies, du coton ou du lin, puis récolte quand c'est mûr."},
+}
+## Meubles d'une maison : max par maison.
+const HOUSE_FURNITURE := {
+	"chest": {"name": "Petit coffre", "silver": 600, "items": {"plank": 8}, "max": 4,
+		"desc": "16 emplacements et 300 kg de plus dans le stockage de l'île."},
+	"bed": {"name": "Lit", "silver": 500, "items": {"plank": 6, "cloth": 4}, "max": 3,
+		"desc": "Un lit par travailleur."},
+}
+const ISLAND_CHEST_SLOTS := 16
+const ISLAND_CHEST_KG := 300.0
+const WORKER_COST := 2500
+## Travailleurs : métier, modèle, famille de ressource ramenée chaque jour.
+const WORKERS := {
+	"lumberjack": {"name": "Bûcheron", "model": "bucheron", "family": "wood"},
+	"miner": {"name": "Mineur", "model": "outilleur", "family": "stone"},
+	"harvester": {"name": "Cueilleuse", "model": "tisserande", "family": "fiber"},
+	"skinner": {"name": "Dépeceur", "model": "tanneur", "family": "hide"},
+	"angler": {"name": "Pêcheur", "model": "pecheur", "family": "fish"},
+}
+## Cultures de la ferme : objet récolté, quantité, temps de pousse (minutes réelles).
+const FARM_CROPS := {
+	"berries": {"name": "Baies rouges", "item": "berries", "yield": 14, "minutes": 20},
+	"cotton": {"name": "Coton", "item": "fiber", "yield": 12, "minutes": 30},
+	"flax": {"name": "Lin", "item": "fiber_2", "yield": 10, "minutes": 45},
+}
 ## Coffres de la banque (comme Albion) : chacun ajoute 40 emplacements et 1 000 kg.
 const BANK_CHEST_SLOTS := 40
 const BANK_CHEST_KG := 1000.0

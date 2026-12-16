@@ -1,10 +1,15 @@
 class_name Island
 extends Node3D
-## Île personnelle (premium) : une île principale avec sa maison et son ponton, puis un îlot de plus
-## à chaque niveau, relié par une passerelle. Modèles : tools/blender/build_island.py.
+## Île personnelle (débloquée par un premier premium, à toi pour toujours) : une grande île avec sa
+## maison, son ponton et dix parcelles carrées où bâtir maisons et fermes, puis un îlot de plus à
+## chaque niveau, relié par une passerelle. Modèles : tools/blender/build_island.py.
 
 const ORIGIN := Vector3(-4000, 0, 0)
-const MAIN_R := 15.0
+const MAIN_R := 22.0
+const PLOT := 6.0
+## Centres des parcelles (x, z), mêmes valeurs que PLOTS dans build_island.py (z = -y Blender)
+const PLOTS := [Vector2(-4.25, -2.5), Vector2(4.25, -2.5), Vector2(-11.75, -2.5), Vector2(11.75, -2.5),
+	Vector2(-4.25, 5.0), Vector2(4.25, 5.0), Vector2(-11.75, 5.0), Vector2(11.75, 5.0), Vector2(-4.25, 12.5), Vector2(4.25, 12.5)]
 const ISLET_R := 6.5
 const BRIDGE_LEN := 11.0
 const ISLET_DIST := MAIN_R - 0.5 + BRIDGE_LEN + ISLET_R - 0.5
@@ -56,14 +61,17 @@ void fragment() {
 
 var level := 1
 var mounts: Array = [] ## montures possédées, à faire paître sur l'îlot écurie
+var player: Player ## pour lire les parcelles (bâtiments, cultures, travailleurs)
+var _plot_nodes: Array = []
 var _walls: StaticBody3D
 
 
-static func create(island_level: int, owned_mounts: Array = []) -> Island:
+static func create(island_level: int, owned_mounts: Array = [], owner: Player = null) -> Island:
 	var island := Island.new()
 	island.name = "Island"
 	island.level = clampi(island_level, 1, Content.ISLAND_LEVELS.size())
 	island.mounts = owned_mounts
+	island.player = owner
 	island.position = ORIGIN
 	return island
 
@@ -98,7 +106,128 @@ func _ready() -> void:
 	for i in islet_count():
 		_build_islet(i)
 	_spawn_people()
+	for i in PLOTS.size():
+		var holder := Node3D.new()
+		holder.name = "Plot_%d" % i
+		holder.position = plot_center(i)
+		add_child(holder)
+		_plot_nodes.append(holder)
+		refresh_plot(i)
+	if player:
+		player.island_changed.connect(_on_island_changed)
 	_bake_navigation()
+
+
+func plot_center(index: int) -> Vector3:
+	return Vector3(PLOTS[index].x, 0, PLOTS[index].y)
+
+
+func plot_count() -> int:
+	return int(Content.ISLAND_LEVELS[level - 1]["plots"])
+
+
+func _on_island_changed() -> void:
+	for i in PLOTS.size():
+		refresh_plot(i)
+
+
+## (Re)construit le contenu d'une parcelle : panneau, maison avec coffres et travailleurs, ou ferme et plants.
+func refresh_plot(index: int) -> void:
+	var holder: Node3D = _plot_nodes[index]
+	for child in holder.get_children():
+		holder.remove_child(child)
+		child.queue_free()
+	var locked := index >= plot_count()
+	var data: Dictionary = player.plot(index) if player else {"b": ""}
+	var kind: String = "" if locked else data["b"]
+	var spot := IslandPlot.make(index, kind, locked)
+	holder.add_child(spot)
+	if locked:
+		var post := _sign(Color(0.5, 0.5, 0.55))
+		post.position = Vector3(0, 0, PLOT * 0.5 - 0.6)
+		holder.add_child(post)
+		return
+	match kind:
+		"house":
+			holder.add_child(_model("plot_house"))
+			var body := StaticBody3D.new()
+			var shape := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(4.7, 3.0, 3.7)
+			shape.shape = box
+			shape.position = Vector3(0, 1.5, -1.1)
+			body.add_child(shape)
+			holder.add_child(body)
+			for c in int(data["chests"]):
+				var chest := _model("chest_small")
+				chest.position = Vector3(-2.0 + c * 0.0, 0, 0.6 + c * 0.75)
+				chest.rotation.y = PI / 2
+				holder.add_child(chest)
+			for b in int(data["beds"]):
+				var bed := _model("bed")
+				bed.position = Vector3(2.05, 0, 0.2 + b * 1.15)
+				bed.rotation.y = PI / 2
+				bed.scale = Vector3.ONE * 0.85
+				holder.add_child(bed)
+			var workers: Array = data["workers"]
+			for k in workers.size():
+				var model_name: String = Content.WORKERS[workers[k]["trade"]]["model"]
+				var scene := load("res://assets/models/npcs/%s.glb" % model_name) as PackedScene
+				if scene:
+					var npc: Node3D = scene.instantiate()
+					npc.position = Vector3(-0.9 + k * 0.9, 0, 1.9)
+					npc.rotation.y = 0.3 * (k - 1)
+					holder.add_child(npc)
+					var anim := npc.find_child("AnimationPlayer", true, false) as AnimationPlayer
+					if anim and anim.has_animation("idle"):
+						anim.play("idle")
+						anim.seek(randf() * 2.0)
+		"farm":
+			holder.add_child(_model("plot_farm"))
+			if data["crop"] != "":
+				var grow := 0.15 + 0.85 * player.crop_progress(index)
+				for row in 5:
+					for k in 6:
+						var crop := _model("crop")
+						crop.position = Vector3(-1.9 + k * 0.84, 0.1, 2.0 - row * 1.0)
+						crop.rotation.y = (row * 7 + k) * 0.9
+						crop.scale = Vector3(0.9, grow * 1.2, 0.9) * (0.8 + 0.2 * grow)
+						holder.add_child(crop)
+		_:
+			var post := _sign(Color(0.95, 0.8, 0.35))
+			post.position = Vector3(0, 0, PLOT * 0.5 - 0.6)
+			holder.add_child(post)
+
+
+func _model(file: String) -> Node3D:
+	var scene: PackedScene = load("res://assets/models/island/%s.glb" % file)
+	return scene.instantiate()
+
+
+## Petit panneau de bois (parcelle libre ou verrouillée).
+func _sign(color: Color) -> Node3D:
+	var root := Node3D.new()
+	var post := MeshInstance3D.new()
+	var pole := BoxMesh.new()
+	pole.size = Vector3(0.12, 1.2, 0.12)
+	post.mesh = pole
+	post.position.y = 0.6
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.4, 0.27, 0.16)
+	pole.material = wood
+	root.add_child(post)
+	var board := MeshInstance3D.new()
+	var plank := BoxMesh.new()
+	plank.size = Vector3(0.9, 0.5, 0.08)
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = color
+	paint.emission_enabled = true
+	paint.emission = color * 0.25
+	plank.material = paint
+	board.mesh = plank
+	board.position.y = 1.15
+	root.add_child(board)
+	return root
 
 
 func _add_model(file: String, at: Vector3, yaw: float) -> Node3D:
@@ -183,7 +312,7 @@ func _dock() -> void:
 
 
 func _house_collider() -> void:
-	_floor_box(Vector3(0, 1.6, -7.0), Vector3(6.6, 3.2, 5.2), 0.0)
+	_floor_box(Vector3(0, 1.6, -14.5), Vector3(6.6, 3.2, 5.2), 0.0)
 
 
 func _build_islet(index: int) -> void:
@@ -239,7 +368,7 @@ func _build_islet(index: int) -> void:
 
 func _spawn_people() -> void:
 	var hedda := Npc.create("Hedda")
-	hedda.position = Vector3(2.2, 0, MAIN_R - 2.5)
+	hedda.position = Vector3(2.6, 0, MAIN_R - 3.2)
 	hedda.rotation.y = 0.5
 	add_child(hedda)
 
@@ -253,7 +382,7 @@ func _bake_navigation() -> void:
 	navmesh.agent_max_climb = 0.25
 	navmesh.cell_size = 0.25
 	navmesh.cell_height = 0.25
-	navmesh.filter_baking_aabb = AABB(Vector3(-50, -2, -50), Vector3(100, 6, 100))
+	navmesh.filter_baking_aabb = AABB(Vector3(-60, -2, -60), Vector3(120, 6, 120))
 	var source := NavigationMeshSourceGeometryData3D.new()
 	NavigationServer3D.parse_source_geometry_data(navmesh, source, self)
 	NavigationServer3D.bake_from_source_geometry_data(navmesh, source)

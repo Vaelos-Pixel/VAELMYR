@@ -282,7 +282,7 @@ func travel(target: String, via: String = "") -> void:
 		if from_island and maren:
 			point = maren.global_position - maren.global_transform.basis.z * 2.0 + Vector3(0, 0.1, 0)
 	elif target == "island":
-		island = Island.create(player.island_level, player.mounts)
+		island = Island.create(player.island_level, player.mounts, player)
 		add_child(island)
 		point = island.arrival_point()
 	else:
@@ -328,7 +328,7 @@ func rebuild_island() -> void:
 	var keep := player.global_position
 	remove_child(island)
 	island.queue_free()
-	island = Island.create(player.island_level, player.mounts)
+	island = Island.create(player.island_level, player.mounts, player)
 	add_child(island)
 	player.global_position = keep
 	player.reset_physics_interpolation()

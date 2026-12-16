@@ -94,7 +94,7 @@ func _nearest_interactable() -> Node3D:
 		return mob
 	var best: Node3D = null
 	var best_d := 4.5
-	for group in ["npcs", "crafting_stations", "resources", "carcasses", "portals"]:
+	for group in ["npcs", "crafting_stations", "island_plots", "resources", "carcasses", "portals"]:
 		for node in player.get_tree().get_nodes_in_group(group):
 			if node is Node3D and node.visible:
 				var d: float = (node as Node3D).global_position.distance_to(player.global_position)

@@ -3,18 +3,20 @@ extends RefCounted
 ## Métiers, comme sur la Table de destinée d'Albion Online.
 ## - Métiers de récolte : bûcheron, mineur, cueilleur, dépeceur, pêcheur.
 ## - Métiers d'artisan : un par atelier, chacun tenu par son artisan (forge, tannerie, laboratoire...).
-## Chaque métier monte jusqu'au niveau MAX_LEVEL en récoltant ou en fabriquant.
-## Quatre maîtrises (Novice, Compagnon, Adepte, Expert) se débloquent avec le niveau :
-## elles ouvrent les tiers 3 et 4 et donnent des bonus (vitesse, récolte ou fabrication en double).
+## Chaque métier a une progression par tier, comme la Table de destinée d'Albion : T1 à T6,
+## chacun de 1 à MAX_LEVEL (100). On progresse dans un tier en récoltant ou fabriquant à ce tier.
+## Le tier suivant s'ouvre quand le précédent atteint UNLOCK_LEVEL (T1 et T2 sont ouverts d'emblée).
+## Paliers de maîtrise à 25, 50, 75 et 100 : chances de doubler la récolte ou la fabrication.
 
-const MAX_LEVEL := 40
-## Niveau de métier requis pour récolter ou fabriquer chaque tier (T1 à T6).
-const TIER_LEVEL := [1, 1, 5, 12, 20, 30]
+const MAX_LEVEL := 100
+const TIERS := 6
+const UNLOCK_LEVEL := 20
 const MASTERIES := [
 	{"name": "Novice", "level": 1, "desc": "Tu connais les gestes de base."},
-	{"name": "Compagnon", "level": 5, "desc": "Débloque le tier 3. +5 % de chances de doubler."},
-	{"name": "Adepte", "level": 12, "desc": "Débloque le tier 4. +5 % de chances de doubler."},
-	{"name": "Expert", "level": 25, "desc": "Maître reconnu de la ville. +10 % de chances de doubler."},
+	{"name": "Compagnon", "level": 25, "desc": "+5 % de chances de doubler."},
+	{"name": "Adepte", "level": 50, "desc": "+5 % de chances de doubler."},
+	{"name": "Expert", "level": 75, "desc": "+5 % de chances de doubler."},
+	{"name": "Grand maître", "level": 100, "desc": "+10 % de chances de doubler. Maîtrise complète du tier."},
 ]
 
 ## kind : "gather" (récolte) ou "craft" (atelier). family : ressource récoltée ; station : atelier.
@@ -51,9 +53,9 @@ const GATHER_ORDER := ["lumberjack", "miner", "harvester", "skinner", "angler"]
 const CRAFT_ORDER := ["blacksmith", "tanner", "alchemist", "carpenter", "stonemason", "weaver", "toolsmith", "cook"]
 
 
-## Expérience de métier pour passer du niveau `level` au suivant.
-static func xp_needed(level: int) -> int:
-	return 25 + 15 * level
+## Expérience pour passer du niveau `level` au suivant, dans un tier donné (plus long aux hauts tiers).
+static func xp_needed(level: int, tier := 1) -> int:
+	return int((12 + 3 * level) * (1.0 + 0.15 * (tier - 1)))
 
 
 static func for_family(family: String) -> String:
@@ -72,31 +74,24 @@ static func for_station(station: String) -> String:
 	return ""
 
 
-static func tier_level(tier: int) -> int:
-	return TIER_LEVEL[clampi(tier, 1, TIER_LEVEL.size()) - 1]
+## Index (0 à 4) de la maîtrise atteinte à ce niveau.
+static func mastery_index(level: int) -> int:
+	var index := 0
+	for i in MASTERIES.size():
+		if level >= MASTERIES[i]["level"]:
+			index = i
+	return index
 
 
-## Nombre de maîtrises débloquées (1 à 4).
-static func mastery_count(level: int) -> int:
-	var count := 0
-	for m in MASTERIES:
-		if level >= m["level"]:
-			count += 1
-	return count
-
-
-## Vitesse de récolte ou de fabrication : +2 % par niveau.
+## Vitesse de récolte ou de fabrication : +0,5 % par niveau du tier (+50 % au niveau 100).
 static func speed_bonus(level: int) -> float:
-	return 1.0 + 0.02 * (level - 1)
+	return 1.0 + 0.005 * (level - 1)
 
 
-## Chances d'obtenir le double (maîtrises).
+## Chances d'obtenir le double (paliers de maîtrise).
 static func double_chance(level: int) -> float:
 	var chance := 0.0
-	if level >= MASTERIES[1]["level"]:
-		chance += 0.05
-	if level >= MASTERIES[2]["level"]:
-		chance += 0.05
-	if level >= MASTERIES[3]["level"]:
-		chance += 0.1
+	for i in range(1, MASTERIES.size()):
+		if level >= MASTERIES[i]["level"]:
+			chance += 0.1 if i == MASTERIES.size() - 1 else 0.05
 	return chance

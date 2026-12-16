@@ -40,6 +40,7 @@ signal collection_changed
 signal island_npc(npc: Node) ## la passeuse (ville) ou l'intendante (île)
 signal gold_changed(amount: int)
 signal premium_changed
+signal island_changed
 signal load_changed ## le poids porté ou la charge maximale a changé ## skins ou titres gagnés / changés
 signal advent_changed
 
@@ -139,6 +140,9 @@ var bank_chests := 1 ## coffres de banque achetés (1 à 6)
 var premium_until := 0 ## fin du premium (secondes Unix, 0 = jamais eu)
 var island_level := 0 ## 0 = pas encore d'île, puis 1 à 6
 var garden_day := "" ## dernière récolte du potager (AAAA-MM-JJ)
+## Parcelles de l'île : {"b": "" | "house" | "farm", "chests", "beds", "workers": [{"trade", "day"}], "crop", "planted"}
+var island_plots: Array = []
+var island_store: Inventory ## stockage de l'île : les petits coffres des maisons
 var god_mode := false ## panneau admin : invincible
 var skins: Dictionary = {} ## skin -> date d'obtention {year, month, day}
 var active_skin := "" ## "" = tenue de base
@@ -156,6 +160,7 @@ func _ready() -> void:
 	spawn_position = global_position
 	floor_snap_length = 0.4
 	bank = Inventory.new()
+	island_store = Inventory.new()
 	bank.name = "Bank"
 	add_child(bank)
 	health.died.connect(_on_died)
@@ -315,30 +320,67 @@ func use_ability(key: String, point: Variant = null, picked: Mob = null) -> bool
 
 # --- Métiers (Table de destinée) ------------------------------------------------------
 
-func profession_level(id: String) -> int:
-	return int(professions.get(id, {}).get("level", 1))
+## professions[id] = {"levels": [T1..T6], "xp": [T1..T6]} : 100 niveaux par tier.
+func _prof_entry(id: String) -> Dictionary:
+	if not professions.has(id):
+		var levels := []
+		var xps := []
+		for t in Professions.TIERS:
+			levels.append(1)
+			xps.append(0)
+		professions[id] = {"levels": levels, "xp": xps}
+	return professions[id]
 
 
-func profession_xp(id: String) -> int:
-	return int(professions.get(id, {}).get("xp", 0))
+func profession_level(id: String, tier := 1) -> int:
+	if not professions.has(id):
+		return 1
+	return int(professions[id]["levels"][clampi(tier, 1, Professions.TIERS) - 1])
 
 
-func gain_profession_xp(id: String, amount: int) -> void:
+func profession_xp(id: String, tier := 1) -> int:
+	if not professions.has(id):
+		return 0
+	return int(professions[id]["xp"][clampi(tier, 1, Professions.TIERS) - 1])
+
+
+## Le tier T s'ouvre quand le tier T-1 atteint Professions.UNLOCK_LEVEL (T1 et T2 sont ouverts).
+func tier_unlocked(id: String, tier: int) -> bool:
+	return tier <= 2 or profession_level(id, tier - 1) >= Professions.UNLOCK_LEVEL
+
+
+## Niveaux cumulés de tous les tiers (pour l'affichage d'ensemble).
+func profession_total(id: String) -> int:
+	var total := 0
+	for t in Professions.TIERS:
+		total += profession_level(id, t + 1)
+	return total
+
+
+func gain_profession_xp(id: String, amount: int, tier := 1) -> void:
 	if not Professions.LIST.has(id):
 		return
-	var entry: Dictionary = professions.get(id, {"level": 1, "xp": 0})
-	entry["xp"] += amount
+	tier = clampi(tier, 1, Professions.TIERS)
+	var entry := _prof_entry(id)
+	var i := tier - 1
+	entry["xp"][i] += amount
 	var name_text: String = Professions.LIST[id]["name"]
-	while entry["level"] < Professions.MAX_LEVEL and entry["xp"] >= Professions.xp_needed(entry["level"]):
-		entry["xp"] -= Professions.xp_needed(entry["level"])
-		entry["level"] += 1
-		FloatingText.spawn(self, "%s niveau %d !" % [name_text, entry["level"]], Professions.LIST[id]["color"], 1.3)
-		message.emit("%s : niveau %d !" % [name_text, entry["level"]])
+	var was_open := tier_unlocked(id, tier + 1) if tier < Professions.TIERS else true
+	while entry["levels"][i] < Professions.MAX_LEVEL and entry["xp"][i] >= Professions.xp_needed(entry["levels"][i], tier):
+		entry["xp"][i] -= Professions.xp_needed(entry["levels"][i], tier)
+		entry["levels"][i] += 1
+		var lvl: int = entry["levels"][i]
+		FloatingText.spawn(self, "%s T%d · niveau %d !" % [name_text, tier, lvl], Professions.LIST[id]["color"], 1.3)
+		message.emit("%s T%d : niveau %d !" % [name_text, tier, lvl])
 		for m in Professions.MASTERIES:
-			if m["level"] == entry["level"]:
-				message.emit("Nouvelle maîtrise : %s %s. %s" % [name_text, m["name"].to_lower(), m["desc"]])
+			if m["level"] == lvl and lvl > 1:
+				message.emit("Maîtrise %s T%d : %s. %s" % [name_text, tier, m["name"].to_lower(), m["desc"]])
 				_celebrate_small(Professions.LIST[id]["color"])
-	professions[id] = entry
+	if entry["levels"][i] >= Professions.MAX_LEVEL:
+		entry["xp"][i] = 0
+	if not was_open and tier_unlocked(id, tier + 1):
+		message.emit("%s : le tier %d est débloqué !" % [name_text, tier + 1])
+		_celebrate_small(Professions.LIST[id]["color"])
 	profession_changed.emit(id)
 
 
@@ -576,12 +618,17 @@ func buy_premium(days := Content.PREMIUM_DAYS) -> bool:
 	return true
 
 
+## Un seul premium suffit : l'île reste à toi pour toujours, même quand le premium expire.
+func has_island() -> bool:
+	return island_level >= 1
+
+
 func grant_premium(days: float) -> void:
 	var now := int(Time.get_unix_time_from_system())
 	premium_until = maxi(premium_until, now) + int(days * 86400.0)
 	if island_level == 0:
 		island_level = 1
-	message.emit("Premium actif : encore %.0f jours. Ton île t'attend (parle à Maren, la passeuse)." % premium_days_left())
+	message.emit("Premium actif : encore %.0f jours. Ton île est à toi pour toujours (parle à Maren, la passeuse)." % premium_days_left())
 	premium_changed.emit()
 
 
@@ -595,6 +642,204 @@ func upgrade_island() -> bool:
 	message.emit("Ton île passe au niveau %d : %s" % [island_level, next["adds"]])
 	Sfx.play("level")
 	premium_changed.emit()
+	return true
+
+
+# --- Parcelles de l'île : maisons, fermes, coffres, lits, travailleurs --------------------
+
+func island_plot_count() -> int:
+	return int(Content.ISLAND_LEVELS[island_level - 1]["plots"]) if island_level >= 1 else 0
+
+
+func plot(index: int) -> Dictionary:
+	while island_plots.size() <= index:
+		island_plots.append({"b": "", "chests": 0, "beds": 0, "workers": [], "crop": "", "planted": 0})
+	return island_plots[index]
+
+
+## Coût : {"silver": n, "items": {id: n}}. Texte des manques, "" si tout y est.
+func cost_problem(cost: Dictionary) -> String:
+	var missing := []
+	if silver < int(cost.get("silver", 0)):
+		missing.append("%d argent" % (int(cost["silver"]) - silver))
+	var items: Dictionary = cost.get("items", {})
+	for id in items:
+		if inventory.count(id) < int(items[id]):
+			missing.append("%d %s" % [int(items[id]) - inventory.count(id), GameData.item_name(id)])
+	return "" if missing.is_empty() else "Il manque : " + ", ".join(missing) + "."
+
+
+func _pay(cost: Dictionary) -> bool:
+	var problem := cost_problem(cost)
+	if problem != "":
+		message.emit(problem)
+		return false
+	spend_silver(int(cost.get("silver", 0)))
+	var items: Dictionary = cost.get("items", {})
+	for id in items:
+		inventory.remove(id, int(items[id]))
+	return true
+
+
+func build_on_plot(index: int, kind: String) -> bool:
+	if index < 0 or index >= island_plot_count() or not Content.ISLAND_BUILDINGS.has(kind) or plot(index)["b"] != "":
+		return false
+	if not _pay(Content.ISLAND_BUILDINGS[kind]):
+		return false
+	plot(index)["b"] = kind
+	message.emit("%s construite sur la parcelle %d." % [Content.ISLAND_BUILDINGS[kind]["name"], index + 1])
+	Sfx.play("level")
+	island_changed.emit()
+	return true
+
+
+## Rase le bâtiment : les meubles sont perdus, le stockage doit tenir dans les coffres restants.
+func demolish_plot(index: int) -> bool:
+	var p := plot(index)
+	if p["b"] == "":
+		return false
+	var chests_after := island_chest_count() - int(p["chests"])
+	if island_store.items.size() > chests_after * Content.ISLAND_CHEST_SLOTS or island_store_weight() > chests_after * Content.ISLAND_CHEST_KG + 0.01:
+		message.emit("Vide d'abord les coffres de cette maison.")
+		return false
+	island_plots[index] = {"b": "", "chests": 0, "beds": 0, "workers": [], "crop": "", "planted": 0}
+	island_changed.emit()
+	return true
+
+
+func add_furniture(index: int, kind: String) -> bool:
+	var p := plot(index)
+	var info: Dictionary = Content.HOUSE_FURNITURE.get(kind, {})
+	var key := "chests" if kind == "chest" else "beds"
+	if p["b"] != "house" or info.is_empty():
+		return false
+	if int(p[key]) >= int(info["max"]):
+		message.emit("Cette maison a déjà %d %s." % [int(info["max"]), info["name"].to_lower() + "s"])
+		return false
+	if not _pay(info):
+		return false
+	p[key] = int(p[key]) + 1
+	message.emit("%s installé dans la maison." % info["name"])
+	island_changed.emit()
+	return true
+
+
+func hire_worker(index: int, trade: String) -> bool:
+	var p := plot(index)
+	if p["b"] != "house" or not Content.WORKERS.has(trade):
+		return false
+	if p["workers"].size() >= int(p["beds"]):
+		message.emit("Chaque travailleur a besoin d'un lit : installe un lit de plus.")
+		return false
+	if not _pay({"silver": Content.WORKER_COST}):
+		return false
+	p["workers"].append({"trade": trade, "day": Time.get_date_string_from_system()})
+	message.emit("%s embauché : il ramènera des ressources chaque jour." % Content.WORKERS[trade]["name"])
+	island_changed.emit()
+	return true
+
+
+## Ressource ramenée par un travailleur : tier selon le niveau de l'île.
+func worker_item(trade: String) -> String:
+	var family: String = Content.WORKERS[trade]["family"]
+	var tier := clampi(1 + island_level / 2, 1, 4)
+	return family if tier == 1 else "%s_%d" % [family, tier]
+
+
+func worker_yield() -> int:
+	return 12 + 3 * island_level
+
+
+## Ramasse le travail du jour de chaque travailleur de la maison. Renvoie le nombre de travailleurs payés.
+func collect_workers(index: int, today := "") -> int:
+	var day := today if today != "" else Time.get_date_string_from_system()
+	var done := 0
+	for w in plot(index)["workers"]:
+		if w["day"] == day:
+			continue
+		w["day"] = day
+		var item := worker_item(w["trade"])
+		inventory.add(item, worker_yield())
+		message.emit("%s ramène %d %s." % [Content.WORKERS[w["trade"]]["name"], worker_yield(), GameData.item_name(item)])
+		done += 1
+	if done == 0:
+		message.emit("Les travailleurs reviennent demain avec leur récolte.")
+	island_changed.emit()
+	return done
+
+
+func plant(index: int, crop: String) -> bool:
+	var p := plot(index)
+	if p["b"] != "farm" or p["crop"] != "" or not Content.FARM_CROPS.has(crop):
+		return false
+	p["crop"] = crop
+	p["planted"] = int(Time.get_unix_time_from_system())
+	message.emit("%s semé. Récolte dans %d minutes." % [Content.FARM_CROPS[crop]["name"], int(Content.FARM_CROPS[crop]["minutes"])])
+	island_changed.emit()
+	return true
+
+
+## Pousse de 0 à 1.
+func crop_progress(index: int) -> float:
+	var p := plot(index)
+	if p["crop"] == "":
+		return 0.0
+	var minutes: float = Content.FARM_CROPS[p["crop"]]["minutes"]
+	return clampf((Time.get_unix_time_from_system() - float(p["planted"])) / (minutes * 60.0), 0.0, 1.0)
+
+
+func harvest_farm(index: int) -> bool:
+	var p := plot(index)
+	if p["crop"] == "" or crop_progress(index) < 1.0:
+		message.emit("Ce n'est pas encore mûr.")
+		return false
+	var info: Dictionary = Content.FARM_CROPS[p["crop"]]
+	inventory.add(info["item"], int(info["yield"]))
+	message.emit("Récolte : %d %s." % [int(info["yield"]), GameData.item_name(info["item"])])
+	p["crop"] = ""
+	p["planted"] = 0
+	island_changed.emit()
+	return true
+
+
+func island_chest_count() -> int:
+	var total := 0
+	for p in island_plots:
+		if p["b"] == "house":
+			total += int(p["chests"])
+	return total
+
+
+func island_store_weight() -> float:
+	var total := 0.0
+	for id in island_store.items:
+		total += GameData.item_weight(id) * int(island_store.items[id])
+	return total
+
+
+func island_store_deposit(item_id: String, amount := 0) -> bool:
+	var count := inventory.count(item_id) if amount <= 0 else mini(amount, inventory.count(item_id))
+	if not island_store.items.has(item_id) and island_store.items.size() >= island_chest_count() * Content.ISLAND_CHEST_SLOTS:
+		message.emit("Les coffres de l'île sont pleins : installe un petit coffre de plus dans une maison.")
+		return false
+	var each := GameData.item_weight(item_id)
+	if each > 0.0:
+		count = mini(count, int(floor((island_chest_count() * Content.ISLAND_CHEST_KG - island_store_weight()) / each + 0.0001)))
+	if count <= 0 or not inventory.remove(item_id, count):
+		if count <= 0:
+			message.emit("Les coffres de l'île sont trop lourds.")
+		return false
+	island_store.add(item_id, count)
+	island_changed.emit()
+	return true
+
+
+func island_store_withdraw(item_id: String, amount := 0) -> bool:
+	var count := island_store.count(item_id) if amount <= 0 else mini(amount, island_store.count(item_id))
+	if count <= 0 or not island_store.remove(item_id, count):
+		return false
+	inventory.add(item_id, count)
+	island_changed.emit()
 	return true
 
 
@@ -956,8 +1201,8 @@ func craft(recipe_id: String) -> bool:
 		return false
 	var prof := Professions.for_station(recipe["station"])
 	var tier := GameData.item_tier(recipe["output"])
-	if prof != "" and not recipe.has("class") and profession_level(prof) < Professions.tier_level(tier):
-		message.emit("Il faut être %s niveau %d pour fabriquer un objet de tier %d." % [Professions.LIST[prof]["name"], Professions.tier_level(tier), tier])
+	if prof != "" and not recipe.has("class") and not tier_unlocked(prof, tier):
+		message.emit("Il faut %s T%d niveau %d pour fabriquer un objet de tier %d." % [Professions.LIST[prof]["name"], tier - 1, Professions.UNLOCK_LEVEL, tier])
 		return false
 	if not inventory.has_all(recipe["inputs"]):
 		message.emit("Il manque des ressources : %s." % GameData.describe_inputs(recipe["inputs"]))
@@ -965,14 +1210,14 @@ func craft(recipe_id: String) -> bool:
 	for id in recipe["inputs"]:
 		inventory.remove(id, recipe["inputs"][id])
 	var made: int = recipe["amount"]
-	if prof != "" and GameData.item_slot(recipe["output"]) == "" and randf() < Professions.double_chance(profession_level(prof)):
+	if prof != "" and GameData.item_slot(recipe["output"]) == "" and randf() < Professions.double_chance(profession_level(prof, tier)):
 		made *= 2
 		FloatingText.spawn(self, "Fabrication double !", Color(1.0, 0.85, 0.3), 0.9)
 	inventory.add(recipe["output"], made)
 	message.emit("Fabriqué : %s." % GameData.item_name(recipe["output"]))
 	gain_xp(3 + 3 * tier)
 	if prof != "":
-		gain_profession_xp(prof, 5 + 5 * tier)
+		gain_profession_xp(prof, 5 + 5 * tier, tier)
 	_on_crafted(recipe["output"], recipe["amount"])
 	return true
 
@@ -1336,7 +1581,7 @@ func can_craft(recipe_id: String) -> bool:
 	if recipe.is_empty() or (recipe.has("class") and recipe["class"] != GameData.selected_hero):
 		return false
 	var prof := Professions.for_station(recipe["station"])
-	if prof != "" and not recipe.has("class") and profession_level(prof) < Professions.tier_level(GameData.item_tier(recipe["output"])):
+	if prof != "" and not recipe.has("class") and not tier_unlocked(prof, GameData.item_tier(recipe["output"])):
 		return false
 	return is_near_station(recipe["station"]) and inventory.has_all(recipe["inputs"])
 
@@ -1368,9 +1613,9 @@ func best_tool(kind: String) -> String:
 ## Raison pour laquelle on ne peut pas récolter ("" si c'est possible).
 func gather_problem(node: ResourceNode) -> String:
 	var prof := Professions.for_family(node.family)
-	if prof != "" and profession_level(prof) < Professions.tier_level(node.tier):
-		return "Il faut être %s niveau %d pour récolter : %s (T%d)." % [Professions.LIST[prof]["name"],
-			Professions.tier_level(node.tier), node.display_name, node.tier]
+	if prof != "" and not tier_unlocked(prof, node.tier):
+		return "Il faut %s T%d niveau %d pour récolter : %s (T%d)." % [Professions.LIST[prof]["name"],
+			node.tier - 1, Professions.UNLOCK_LEVEL, node.display_name, node.tier]
 	var tool_kind := node.tool_kind()
 	if not node.needs_tool():
 		return ""
@@ -1390,7 +1635,8 @@ func to_save() -> Dictionary:
 		"skill_choice": skill_choice.duplicate(), "silver": silver, "bank_chests": bank_chests, "mounts": mounts.duplicate(), "mount_id": mount_id,
 		"advent": advent_opened.duplicate(), "skins": skins.duplicate(true), "active_skin": active_skin,
 		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until,
-		"island_level": island_level, "garden_day": garden_day}
+		"island_level": island_level, "garden_day": garden_day,
+		"island_plots": island_plots.duplicate(true), "island_store": island_store.items.duplicate()}
 
 
 func load_save(data: Dictionary) -> void:
@@ -1414,6 +1660,16 @@ func load_save(data: Dictionary) -> void:
 	premium_until = int(data.get("premium_until", 0))
 	island_level = clampi(int(data.get("island_level", 0)), 0, Content.ISLAND_LEVELS.size())
 	garden_day = str(data.get("garden_day", ""))
+	island_plots = []
+	for p in data.get("island_plots", []):
+		if p is Dictionary:
+			island_plots.append({"b": str(p.get("b", "")), "chests": int(p.get("chests", 0)), "beds": int(p.get("beds", 0)),
+				"workers": (p.get("workers", []) as Array).duplicate(true), "crop": str(p.get("crop", "")), "planted": int(p.get("planted", 0))})
+	island_store.items.clear()
+	var isle_items: Dictionary = data.get("island_store", {})
+	for id in isle_items:
+		if GameData.ITEMS.has(id):
+			island_store.items[id] = int(isle_items[id])
 	mounts.clear()
 	for id in data.get("mounts", []):
 		if Content.MOUNTS.has(id) and not mounts.has(id):
@@ -1453,9 +1709,16 @@ func load_save(data: Dictionary) -> void:
 		skill_choice[i] = clampi(int(choice[i]), 0, 1)
 	var saved_prof: Dictionary = data.get("professions", {})
 	for id in saved_prof:
-		if Professions.LIST.has(id):
-			professions[id] = {"level": clampi(int(saved_prof[id].get("level", 1)), 1, Professions.MAX_LEVEL),
-				"xp": int(saved_prof[id].get("xp", 0))}
+		if not Professions.LIST.has(id):
+			continue
+		var src: Dictionary = saved_prof[id]
+		var entry := _prof_entry(id)
+		if src.has("levels"):
+			for t in mini(Professions.TIERS, src["levels"].size()):
+				entry["levels"][t] = clampi(int(src["levels"][t]), 1, Professions.MAX_LEVEL)
+				entry["xp"][t] = maxi(0, int(src.get("xp", [])[t]) if t < src.get("xp", []).size() else 0)
+		else:  # ancienne sauvegarde (un seul niveau sur 40) : reportée sur le T1
+			entry["levels"][0] = clampi(int(src.get("level", 1)) * 2, 1, Professions.MAX_LEVEL)
 	var saved: Dictionary = data.get("quests", {})
 	for quest_id in saved:
 		if GameData.QUESTS.has(quest_id):
@@ -1847,7 +2110,7 @@ func _update_crafting(delta: float) -> void:
 		cancel_craft()
 		return
 	var prof := Professions.for_station(recipe["station"])
-	_crafting["elapsed"] += delta * (Professions.speed_bonus(profession_level(prof)) if prof != "" else 1.0)
+	_crafting["elapsed"] += delta * (Professions.speed_bonus(profession_level(prof, GameData.item_tier(recipe["output"]))) if prof != "" else 1.0)
 	_work_anim_time = 0.2
 	craft_progress.emit(_crafting["elapsed"] / recipe["time"])
 	if _crafting["elapsed"] >= recipe["time"]:
@@ -1939,7 +2202,7 @@ func _gather(node: ResourceNode, delta: float) -> void:
 	var tool := best_tool(node.tool_kind()) if node.tool_kind() != "" else ""
 	var speed: float = GameData.ITEMS[tool]["gather_speed"] if tool != "" else 1.0
 	var prof := Professions.for_family(node.family)
-	var prof_level := profession_level(prof) if prof != "" else 1
+	var prof_level := profession_level(prof, node.tier) if prof != "" else 1
 	var duration := node.gather_time * (1.0 + 0.25 * (node.tier - 1)) / speed / Professions.speed_bonus(prof_level)
 	if not _is_gathering:
 		_set_gather_family(node.family if node.family != "" else "berries")
@@ -1956,7 +2219,7 @@ func _gather(node: ResourceNode, delta: float) -> void:
 		FloatingText.spawn(self, "+%d %s" % [amount, GameData.item_name(node.item_id)], Color(0.6, 1.0, 0.6))
 		gain_xp(2 + 2 * node.tier)
 		if prof != "":
-			gain_profession_xp(prof, 6 + 6 * node.tier)
+			gain_profession_xp(prof, 6 + 6 * node.tier, node.tier)
 		if not node.can_gather():
 			message.emit("%s épuisé." % node.display_name)
 

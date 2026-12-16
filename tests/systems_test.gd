@@ -137,7 +137,34 @@ func _run() -> void:
 	_check(main.island.find_children("Bridge_*", "", true, false).size() == 2, "deux îlots reliés par des passerelles")
 	var berries := player.inventory.count("berries")
 	_check(player.harvest_garden("2026-12-16") and not player.harvest_garden("2026-12-16") and player.inventory.count("berries") > berries, "potager : une récolte par jour")
+	# Parcelles : maison (coffres, lits, travailleurs), ferme
+	_check(player.island_plot_count() == 7 and main.island.find_children("PlotSpot_*", "", true, false).size() == 10, "7 parcelles ouvertes sur 10")
+	player.silver = 0
+	_check(not player.build_on_plot(0, "house"), "maison refusée sans argent ni matériaux")
+	player.add_silver(30000, false)
+	player.inventory.add("plank", 60)
+	player.inventory.add("block", 10)
+	player.inventory.add("cloth", 4)
+	_check(player.build_on_plot(0, "house") and player.plot(0)["b"] == "house", "maison construite")
+	_check(not player.build_on_plot(0, "farm"), "parcelle déjà occupée")
+	_check(not player.hire_worker(0, "lumberjack"), "pas de travailleur sans lit")
+	_check(player.add_furniture(0, "chest") and player.add_furniture(0, "bed") and player.hire_worker(0, "lumberjack"), "coffre, lit et bûcheron embauché")
+	var wood := player.inventory.count(player.worker_item("lumberjack"))
+	_check(player.collect_workers(0, "2099-01-01") == 1 and player.collect_workers(0, "2099-01-01") == 0 and player.inventory.count(player.worker_item("lumberjack")) > wood, "le bûcheron ramène du bois une fois par jour")
+	player.inventory.add("stone", 50)
+	_check(player.island_store_deposit("stone") and player.island_store.count("stone") > 0 and player.island_store_weight() <= Content.ISLAND_CHEST_KG + 0.01, "objets rangés dans le petit coffre de l'île")
+	_check(player.build_on_plot(1, "farm") and player.plant(1, "berries") and not player.harvest_farm(1), "ferme : semis, pas encore mûr")
+	player.plot(1)["planted"] = 0
+	var b2 := player.inventory.count("berries")
+	_check(player.harvest_farm(1) and player.inventory.count("berries") == b2 + 14, "ferme : récolte quand c'est mûr")
+	await physics_frame
+	_check(main.island.get_node("Plot_0").find_children("*", "", true, false).size() > 3, "la maison apparaît sur la parcelle")
+	var hud0 = main.get_node("HUD")
+	hud0.open_plot(0)
+	_check(hud0._plot_window.visible and hud0._store_grid != null, "fenêtre de la maison avec ses coffres")
+	hud0._plot_window.visible = false
 	var isle_save := player.to_save()
+	_check(isle_save["island_plots"][0]["b"] == "house" and isle_save["island_store"].has("stone"), "parcelles et coffres de l'île sauvegardés")
 	_check(isle_save["island_level"] == 3 and int(isle_save["premium_until"]) == player.premium_until and isle_save["gold"] == 50, "or, premium et île sauvegardés")
 	main._travel_cooldown = 0.0
 	main.travel("town")
@@ -145,6 +172,7 @@ func _run() -> void:
 	_check(main.island == null and WorldMap.active == "town" and player.global_position.distance_to(maren.global_position) < 4.0, "retour en ville auprès de Maren")
 	player.premium_until = 0
 	_check(not player.is_premium(), "premium expiré")
+	_check(player.has_island(), "l'île reste à toi après le premium")
 	var hud = main.get_node("HUD")
 	hud._admin_action("gear6")
 	_check(player.equipment.values().has("sword_6") and player.equipment.values().has("armor_6"), "admin : équipement T6 porté")
@@ -183,6 +211,24 @@ func _run() -> void:
 	rig._unhandled_input(wheel)
 	_check(is_equal_approx(rig.distance, zoom_before), "pas de zoom avec l'inventaire ouvert")
 	hud._inventory_window.visible = false
+	# Métiers : 100 niveaux par tier, le tier suivant s'ouvre au niveau 20
+	player.professions.clear()
+	_check(player.tier_unlocked("miner", 2) and not player.tier_unlocked("miner", 3), "T1 et T2 ouverts, T3 fermé")
+	for i in 200:
+		player.gain_profession_xp("miner", 200, 2)
+	_check(player.profession_level("miner", 2) >= Professions.UNLOCK_LEVEL and player.tier_unlocked("miner", 3) and player.profession_level("miner", 1) == 1, "mineur T2 monté : T3 débloqué")
+	for i in 3000:
+		player.gain_profession_xp("miner", 500, 2)
+	_check(player.profession_level("miner", 2) == 100, "100 niveaux par tier")
+	var prof_save := player.to_save()
+	player.professions.clear()
+	player.load_save(prof_save)
+	_check(player.profession_level("miner", 2) == 100, "niveaux par tier sauvegardés")
+	hud._destiny_window.visible = true
+	hud._destiny.refresh()
+	await process_frame
+	_check(hud._destiny.get_child_count() > 0, "panneau du destin affiché")
+	hud._destiny_window.visible = false
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
 

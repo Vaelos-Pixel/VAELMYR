@@ -26,7 +26,7 @@ const FOODS := ["berries", "grilled_fish", "fish_stew"]
 
 const GOLD := Color(0.86, 0.70, 0.38)
 const GOLD_DARK := Color(0.45, 0.34, 0.18)
-const PANEL_BG := Color(0.09, 0.075, 0.065, 0.94)
+const PANEL_BG := Color(0.07, 0.062, 0.056, 0.96)
 const SLOT_BG := Color(0.05, 0.045, 0.04, 0.95)
 const TEXT := Color(0.93, 0.89, 0.80)
 const TEXT_DIM := Color(0.62, 0.58, 0.50)
@@ -352,6 +352,8 @@ func _center_window(title: String, size: Vector2) -> PanelContainer:
 	window.offset_right = size.x * 0.5
 	window.offset_top = -size.y * 0.5
 	window.offset_bottom = size.y * 0.5
+	window.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	window.grow_vertical = Control.GROW_DIRECTION_BOTH
 	window.z_index = 20
 	return window
 
@@ -576,6 +578,12 @@ func _process(delta: float) -> void:
 			_refresh_craft()
 		if _bank_window.visible and not player.is_near_bank():
 			_bank_window.visible = false
+		if _plot_window and _plot_window.visible:
+			var spot := _plot_spot(_plot_index)
+			if spot == null or player.global_position.distance_to(spot.global_position) > 6.0:
+				_plot_window.visible = false
+			elif player.plot(_plot_index)["crop"] != "":
+				_refresh_plot()
 	if _tooltip.visible:
 		_place_tooltip()
 	_update_target_frame()
@@ -694,6 +702,9 @@ func _on_equipment_changed() -> void:
 
 
 func _on_station_opened(kind: String) -> void:
+	if kind.begins_with("plot_"):
+		open_plot(int(kind.trim_prefix("plot_")))
+		return
 	_station = kind
 	_select_quest_recipe()
 	_craft_window.visible = true
@@ -817,6 +828,8 @@ func _on_bag_clicked(cell: Control, button: int) -> void:
 		return
 	if _bank_window.visible:
 		player.deposit(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
+	elif _store_open():
+		player.island_store_deposit(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
 	elif GameData.item_slot(id) != "":
 		player.equip(id)
 	elif GameData.ITEMS[id].has("use"):
@@ -1239,44 +1252,109 @@ func _refresh_quests() -> void:
 
 func _refresh_quest_log() -> void:
 	_clear(_quest_log)
-	var sections := [["EN COURS", ["active", "ready"]], ["TERMINÉES", ["done"]]]
+	var sections := [["En cours", ["active", "ready"]], ["Terminées", ["done"]]]
 	for section in sections:
-		var any := false
+		var ids := []
 		for quest_id in player.quests:
-			if not player.quest_state(quest_id) in section[1]:
-				continue
-			if not any:
-				_quest_log.add_child(_label(section[0], 13, TEXT_DIM))
-				any = true
-			var quest: Dictionary = GameData.QUESTS[quest_id]
-			var done: bool = player.quest_state(quest_id) == "done"
-			_quest_log.add_child(_label("%s  ·  %s" % [quest["title"], quest["giver"]], 16, TEXT_DIM if done else GOLD))
-			if done:
-				continue
-			var steps: Array = quest["steps"]
-			var current: int = player.quests[quest_id]["step"]
-			var ready := player.quest_state(quest_id) == "ready"
-			for i in steps.size():
-				var finished := ready or i < current
-				var text := GameData.quest_step_text(steps[i])
-				if i == current and not ready:
-					var status := player.quest_status(quest_id)
-					if status.get("target", 1) > 1:
-						text += "  %d/%d" % [status["current"], status["target"]]
-				var row := _label(("✔  " if finished else "▸  " if i == current else "·  ") + text, 14,
-					GOOD if finished else TEXT if i == current else TEXT_DIM)
-				row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-				row.custom_minimum_size.x = 380
-				_quest_log.add_child(row)
-			_quest_log.add_child(_label(_rewards_text(quest), 13, XP_COLOR))
+			if player.quest_state(quest_id) in section[1]:
+				ids.append(quest_id)
+		if ids.is_empty():
+			continue
+		_quest_log.add_child(_section_title("%s  (%d)" % [section[0], ids.size()]))
+		for quest_id in ids:
+			_quest_log.add_child(_quest_card(quest_id))
 	# Quêtes que l'on peut encore aller chercher
 	var hints: PackedStringArray = []
 	for npc_name in GameData.NPCS:
 		if player.quest_to_offer(npc_name) != "":
 			hints.append(npc_name)
 	if not hints.is_empty():
-		_quest_log.add_child(_separator())
-		_quest_log.add_child(_label("Quêtes disponibles chez : %s" % ", ".join(hints), 14, GOLD))
+		_quest_log.add_child(_section_title("Disponibles"))
+		var hint := _label("Va parler à : %s" % ", ".join(hints), 14, TEXT)
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.custom_minimum_size.x = 380
+		_quest_log.add_child(hint)
+
+
+## Titre de section : petites capitales dorées suivies d'un filet.
+func _section_title(text: String) -> Control:
+	var box := HBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	var label := _label(text.to_upper(), 12, Color(GOLD, 0.9))
+	box.add_child(label)
+	var line := _separator()
+	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	box.add_child(line)
+	return box
+
+
+## Carte d'une quête : bandeau coloré à gauche, titre, donneur, étapes et récompense.
+func _quest_card(quest_id: String) -> PanelContainer:
+	var quest: Dictionary = GameData.QUESTS[quest_id]
+	var state := player.quest_state(quest_id)
+	var done := state == "done"
+	var ready := state == "ready"
+	var accent := GOOD if ready else (TEXT_DIM if done else GOLD)
+	var card := PanelContainer.new()
+	var style := _flat_style(Color(0.1, 0.088, 0.078, 0.95), 10.0)
+	style.content_margin_left = 16
+	style.border_color = accent.darkened(0.2)
+	style.border_width_left = 4
+	style.set_corner_radius_all(3)
+	card.add_theme_stylebox_override("panel", style)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 3)
+	var head := HBoxContainer.new()
+	var title := _label(quest["title"], 16, TEXT_DIM if done else Color(0.98, 0.86, 0.6))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var tag := _label("À rendre" if ready else ("Terminée" if done else "En cours"), 11, accent)
+	head.add_child(tag)
+	box.add_child(head)
+	box.add_child(_label("Donnée par %s" % quest["giver"], 12, TEXT_DIM))
+	if not done:
+		var steps: Array = quest["steps"]
+		var current: int = player.quests[quest_id]["step"]
+		for i in steps.size():
+			var finished := ready or i < current
+			var text := GameData.quest_step_text(steps[i])
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 6)
+			row.add_child(_label("✔" if finished else ("◆" if i == current else "◇"), 12, GOOD if finished else (GOLD if i == current else TEXT_DIM)))
+			var step := _label(text, 14, GOOD if finished else (TEXT if i == current else TEXT_DIM))
+			step.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			step.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			step.custom_minimum_size.x = 300
+			row.add_child(step)
+			box.add_child(row)
+			if i == current and not ready:
+				var status := player.quest_status(quest_id)
+				var target: int = status.get("target", 1)
+				if target > 1:
+					var bar := ProgressBar.new()
+					bar.max_value = target
+					bar.value = status.get("current", 0)
+					bar.show_percentage = false
+					bar.custom_minimum_size = Vector2(0, 8)
+					var bg := _flat_style(Color(0.04, 0.035, 0.03))
+					bg.set_corner_radius_all(2)
+					var fill := _flat_style(GOLD.darkened(0.1))
+					fill.set_corner_radius_all(2)
+					bar.add_theme_stylebox_override("background", bg)
+					bar.add_theme_stylebox_override("fill", fill)
+					var prog := HBoxContainer.new()
+					prog.add_theme_constant_override("separation", 8)
+					bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+					prog.add_child(bar)
+					prog.add_child(_label("%d / %d" % [status.get("current", 0), target], 12, TEXT))
+					box.add_child(prog)
+		var reward := _label(_rewards_text(quest), 12, XP_COLOR)
+		reward.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(reward)
+	card.add_child(box)
+	return card
 
 
 func _rewards_text(quest: Dictionary) -> String:
@@ -1464,6 +1542,7 @@ func _build() -> void:
 	_build_stable()
 	_build_admin()
 	_build_shop()
+	_build_plot()
 	_build_calendar()
 	_build_dungeon_tracker()
 
@@ -2237,17 +2316,18 @@ func _build_inventory() -> void:
 	var titles := VBoxContainer.new()
 	titles.add_theme_constant_override("separation", -2)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	titles.add_child(_label(GameData.player_name, 22, GOLD))
+	titles.add_child(_outlined(_label(GameData.player_name, 22, Color(0.98, 0.86, 0.6))))
 	_inv_title = _label("", 13, Color(0.95, 0.8, 0.55))
 	titles.add_child(_inv_title)
 	_inv_subtitle = _label("", 13, TEXT_DIM)
 	titles.add_child(_inv_subtitle)
 	header.add_child(titles)
-	header.add_child(_button("✕", func():
+	header.add_child(_close_button(func():
 		_inventory_window.visible = false
-		_hide_tooltip(), Vector2(34, 30)))
+		_hide_tooltip()))
 	body.add_child(header)
 	body.add_child(_separator())
+	_add_chrome(_inventory_window, 12.0)
 
 	# Poupée : emplacements à gauche et à droite, le héros en 3D au centre
 	var doll := HBoxContainer.new()
@@ -2662,18 +2742,64 @@ func _window(title: String, size: Vector2, left: bool) -> PanelContainer:
 	body.add_theme_constant_override("separation", 8)
 	var header := HBoxContainer.new()
 	header.name = "Header"
-	var title_l := _label(title, 22, GOLD)
+	var title_l := _outlined(_label(title, 21, Color(0.98, 0.86, 0.6)))
 	title_l.name = "Title"
 	title_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title_l)
-	header.add_child(_button("✕", func():
+	header.add_child(_close_button(func():
 		window.visible = false
-		_hide_tooltip(), Vector2(34, 30)))
+		_hide_tooltip()))
 	body.add_child(header)
 	body.add_child(_separator())
 	window.add_child(body)
+	# Habillage : bandeau de titre, double filet et équerres dorées aux coins
+	_add_chrome(window, 14.0)
 	root.add_child(window)
 	return window
+
+
+func _add_chrome(window: PanelContainer, padding: float) -> void:
+	var chrome := Control.new()
+	chrome.name = "Chrome"
+	chrome.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chrome.draw.connect(_draw_chrome.bind(chrome, padding))
+	window.add_child(chrome)
+
+
+func _draw_chrome(c: Control, p: float) -> void:
+	var outer := Rect2(Vector2(-p, -p), c.size + Vector2(p, p) * 2.0)
+	# Bandeau du titre : dégradé doré qui s'efface vers le bas
+	for i in 12:
+		c.draw_rect(Rect2(outer.position + Vector2(2, 2 + i * 4), Vector2(outer.size.x - 4, 4)), Color(0.85, 0.62, 0.3, 0.075 * (1.0 - i / 12.0)))
+	# Filet intérieur
+	c.draw_rect(outer.grow(-5), Color(GOLD, 0.14), false, 1.0)
+	# Équerres et losanges aux quatre coins
+	var arm := 22.0
+	for corner in [outer.position, Vector2(outer.end.x, outer.position.y), outer.end, Vector2(outer.position.x, outer.end.y)]:
+		var sx := 1.0 if corner.x <= outer.position.x + 1 else -1.0
+		var sy := 1.0 if corner.y <= outer.position.y + 1 else -1.0
+		var k: Vector2 = corner + Vector2(sx, sy) * 1.0
+		c.draw_line(k, k + Vector2(arm * sx, 0), GOLD, 2.0)
+		c.draw_line(k, k + Vector2(0, arm * sy), GOLD, 2.0)
+		c.draw_line(k + Vector2(4 * sx, 4 * sy), k + Vector2(arm * 0.6 * sx, 4 * sy), Color(GOLD, 0.5), 1.0)
+		c.draw_line(k + Vector2(4 * sx, 4 * sy), k + Vector2(4 * sx, arm * 0.6 * sy), Color(GOLD, 0.5), 1.0)
+		var d: Vector2 = k + Vector2(sx, sy) * 2.0
+		c.draw_colored_polygon(PackedVector2Array([d + Vector2(0, -3), d + Vector2(3, 0), d + Vector2(0, 3), d + Vector2(-3, 0)]), Color(1.0, 0.9, 0.62))
+
+
+func _close_button(callback: Callable) -> Button:
+	var button := _button("✕", callback, Vector2(30, 30))
+	var base := _flat_style(Color(0.12, 0.09, 0.08), 2.0)
+	base.border_color = Color(0.45, 0.3, 0.2)
+	base.set_border_width_all(1)
+	base.set_corner_radius_all(15)
+	var hover := base.duplicate() as StyleBoxFlat
+	hover.bg_color = Color(0.55, 0.16, 0.12)
+	hover.border_color = Color(1.0, 0.6, 0.45)
+	button.add_theme_stylebox_override("normal", base)
+	button.add_theme_stylebox_override("hover", hover)
+	button.add_theme_stylebox_override("pressed", hover)
+	return button
 
 
 ## Case d'objet : fond sombre, icône, quantité en bas à droite, badge du tier.
@@ -2730,28 +2856,34 @@ func _fill_slot(slot: Control, id: String, count: int, placeholder := "") -> voi
 	tier_label.text = ""
 	if id != "":
 		var tier := GameData.item_tier(id)
-		border = GameData.TIER_COLORS.get(tier, border).darkened(0.3)
+		border = GameData.TIER_COLORS.get(tier, border).darkened(0.15)
 		tier_label.text = "T%d" % tier
 		tier_label.add_theme_color_override("font_color", GameData.TIER_COLORS.get(tier, Color.WHITE))
-	slot.add_theme_stylebox_override("panel", _slot_style(border))
+	slot.add_theme_stylebox_override("panel", _slot_style(border, id != ""))
 
 
-func _slot_style(border: Color) -> StyleBoxFlat:
+## Case : fond sombre légèrement bombé, filet fin, et liseré épais en bas à la couleur du tier.
+func _slot_style(border: Color, filled := false) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.bg_color = SLOT_BG
+	style.bg_color = Color(0.085, 0.075, 0.068, 0.96) if filled else SLOT_BG
 	style.border_color = border
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(4)
+	style.set_border_width_all(1)
+	style.border_width_bottom = 3 if filled else 1
+	style.set_corner_radius_all(3)
+	style.shadow_color = Color(0, 0, 0, 0.35)
+	style.shadow_size = 2
+	style.shadow_offset = Vector2(0, 1)
 	return style
 
 
 func _frame_style(padding: float) -> StyleBoxFlat:
 	var style := _flat_style(PANEL_BG, padding)
-	style.border_color = GOLD_DARK
+	style.border_color = Color(0.36, 0.27, 0.15)
 	style.set_border_width_all(2)
-	style.set_corner_radius_all(6)
-	style.shadow_color = Color(0, 0, 0, 0.5)
-	style.shadow_size = 8
+	style.set_corner_radius_all(3)
+	style.shadow_color = Color(0, 0, 0, 0.6)
+	style.shadow_size = 14
+	style.shadow_offset = Vector2(0, 5)
 	return style
 
 
@@ -2791,12 +2923,19 @@ func _button(text: String, callback: Callable, min_size := Vector2(0, 32), prima
 	button.text = text
 	button.custom_minimum_size = min_size
 	button.focus_mode = Control.FOCUS_NONE
-	var base := _flat_style(Color(0.42, 0.28, 0.12) if primary else Color(0.2, 0.16, 0.12), 6.0)
-	base.border_color = GOLD if primary else GOLD_DARK
+	var base := _flat_style(Color(0.46, 0.31, 0.12) if primary else Color(0.15, 0.125, 0.1), 6.0)
+	base.content_margin_left = 10
+	base.content_margin_right = 10
+	base.border_color = GOLD if primary else Color(0.42, 0.32, 0.18)
 	base.set_border_width_all(1)
-	base.set_corner_radius_all(4)
+	base.border_width_bottom = 2
+	base.set_corner_radius_all(3)
+	base.shadow_color = Color(0, 0, 0, 0.35)
+	base.shadow_size = 2
+	base.shadow_offset = Vector2(0, 1)
 	var hover := base.duplicate() as StyleBoxFlat
-	hover.bg_color = base.bg_color.lightened(0.15)
+	hover.bg_color = base.bg_color.lightened(0.12)
+	hover.border_color = Color(1.0, 0.86, 0.55)
 	var disabled := base.duplicate() as StyleBoxFlat
 	disabled.bg_color = Color(0.14, 0.13, 0.12)
 	disabled.border_color = Color(0.25, 0.22, 0.2)
@@ -2823,15 +2962,15 @@ func _on_island_npc(npc: Node) -> void:
 	var speaker := "%s · %s" % [npc.display_name, npc.title]
 	var main := get_tree().current_scene
 	if npc.role == "island":
-		if player.is_premium():
+		if player.has_island():
 			var lvl: Dictionary = Content.ISLAND_LEVELS[player.island_level - 1]
 			_story_popup("Traversée vers ton île", speaker,
-				"Ton premium dure encore %s. Je t'emmène sur ton île ? (%s, niveau %d)" % [_days_text(player.premium_days_left()), lvl["name"], player.island_level],
+				"Ton île est à toi pour toujours. Je t'y emmène ? (%s, niveau %d, %d parcelles)" % [lvl["name"], player.island_level, player.island_plot_count()],
 				"", [["Embarquer", func(): main.travel("island")], ["Plus tard", Callable()]])
 		else:
-			var text := "Ton île t'attend au large, mais il faut être premium pour y accoster. Le premium dure %d jours et coûte %s pièces d'or : tu en as %s." % [
+			var text := "Ton île t'attend au large. Il suffit d'avoir été premium une seule fois : ensuite elle est à toi pour toujours. Le premium dure %d jours et coûte %s pièces d'or : tu en as %s." % [
 				Content.PREMIUM_DAYS, _thousands(Content.PREMIUM_GOLD), _thousands(player.gold)]
-			text += " Les pièces d'or s'achèteront aussi en argent réel dans une boutique, plus tard."
+			text += " La boutique (touche B) vend aussi le premium."
 			var buttons := [["Plus tard", Callable()]]
 			if player.gold >= Content.PREMIUM_GOLD:
 				buttons.push_front(["Premium 7 jours (%s or)" % _thousands(Content.PREMIUM_GOLD), func():
@@ -2847,7 +2986,7 @@ func _on_island_npc(npc: Node) -> void:
 	if level < Content.ISLAND_LEVELS.size():
 		var next: Dictionary = Content.ISLAND_LEVELS[level]
 		text += " Niveau suivant, %s : %s Il coûte %s argent (tu en as %s)." % [next["name"], next["adds"], _thousands(int(next["cost"])), _thousands(player.silver)]
-		buttons.append(["Améliorer (%s argent)" % _thousands(int(next["cost"])), func():
+		buttons.append(["Construire la passerelle (%s argent)" % _thousands(int(next["cost"])), func():
 			if player.upgrade_island():
 				main.rebuild_island()
 				_on_island_npc(npc)])
@@ -2951,7 +3090,7 @@ func _admin_action(action: String) -> void:
 			player.premium_changed.emit()
 			main.rebuild_island()
 		"island_go":
-			if not player.is_premium():
+			if not player.has_island():
 				player.grant_premium(Content.PREMIUM_DAYS)
 			main._travel_cooldown = 0.0
 			main.travel("island")
@@ -3074,6 +3213,230 @@ func _shop_card(title: String, price: String, enabled: bool, callback: Callable)
 	box.add_child(head)
 	var buy := _button(price, callback, Vector2(118, 34), true)
 	buy.disabled = not enabled
+	box.add_child(buy)
+	card.add_child(box)
+	return card
+
+
+# --- Parcelles de l'île : construire, meubler, embaucher, semer -----------------------------
+
+var _plot_window: PanelContainer
+var _plot_body: VBoxContainer
+var _plot_index := -1
+var _store_grid: GridContainer
+
+
+func _build_plot() -> void:
+	_plot_window = _center_window("Parcelle", Vector2(760, 240))
+	_plot_window.z_index = 25
+	_extra_windows.append(_plot_window)
+	var body: VBoxContainer = _plot_window.get_node("Body")
+	_plot_body = VBoxContainer.new()
+	_plot_body.add_theme_constant_override("separation", 10)
+	body.add_child(_plot_body)
+	player.island_changed.connect(func():
+		if _plot_window.visible:
+			_refresh_plot())
+
+
+func open_plot(index: int) -> void:
+	_plot_index = index
+	_plot_window.visible = true
+	if player.plot(index)["b"] == "house" and player.island_chest_count() > 0:
+		_inventory_window.visible = true
+		_refresh_inventory()
+	_refresh_plot()
+	Sfx.play("open")
+
+
+func _plot_spot(index: int) -> Node3D:
+	for spot in get_tree().get_nodes_in_group("island_plots"):
+		if spot.index == index:
+			return spot
+	return null
+
+
+func _store_open() -> bool:
+	return _plot_window != null and _plot_window.visible and _plot_index >= 0 and player.plot(_plot_index)["b"] == "house" \
+		and player.island_chest_count() > 0
+
+
+func _refresh_plot() -> void:
+	_clear(_plot_body)
+	_store_grid = null
+	var index := _plot_index
+	var title := _plot_window.get_node("Body/Header/Title") as Label
+	if index >= player.island_plot_count():
+		title.text = "Parcelle %d · verrouillée" % (index + 1)
+		_plot_body.add_child(_wrap_label("Agrandis ton île auprès de Hedda, l'intendante, pour débloquer cette parcelle.", 14, TEXT_DIM))
+		return
+	var data := player.plot(index)
+	match data["b"]:
+		"":
+			title.text = "Parcelle %d · libre" % (index + 1)
+			_plot_body.add_child(_wrap_label("Une parcelle carrée de 6 m sur 6. Choisis ce que tu veux y bâtir : les matériaux sont pris dans ton sac.", 14, TEXT_DIM))
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 12)
+			for kind in ["house", "farm"]:
+				var info: Dictionary = Content.ISLAND_BUILDINGS[kind]
+				row.add_child(_offer_card(info["name"], info["desc"], info, "Construire", func(): player.build_on_plot(index, kind)))
+			_plot_body.add_child(row)
+		"house":
+			title.text = "Maison · parcelle %d" % (index + 1)
+			_house_panel(index, data)
+		"farm":
+			title.text = "Ferme · parcelle %d" % (index + 1)
+			_farm_panel(index, data)
+	if data["b"] != "":
+		var bottom := HBoxContainer.new()
+		bottom.alignment = BoxContainer.ALIGNMENT_END
+		bottom.add_child(_button("Raser le bâtiment", func():
+			_story_popup("Raser le bâtiment ?", "Parcelle %d" % (index + 1),
+				"Le bâtiment et ses meubles seront perdus (les ressources ne sont pas rendues).", "",
+				[["Raser", func(): player.demolish_plot(index)], ["Annuler", Callable()]]), Vector2(0, 30)))
+		_plot_body.add_child(bottom)
+
+
+func _house_panel(index: int, data: Dictionary) -> void:
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 12)
+	for kind in ["chest", "bed"]:
+		var info: Dictionary = Content.HOUSE_FURNITURE[kind]
+		var have := int(data["chests" if kind == "chest" else "beds"])
+		var card := _offer_card("%s  %d / %d" % [info["name"], have, int(info["max"])], info["desc"], info,
+			"Installer" if have < int(info["max"]) else "Complet", func(): player.add_furniture(index, kind))
+		if have >= int(info["max"]):
+			(card.get_node("Box/Buy") as Button).disabled = true
+		top.add_child(card)
+	_plot_body.add_child(top)
+	# Travailleurs
+	_plot_body.add_child(_section_title("Travailleurs  %d / %d lits" % [data["workers"].size(), int(data["beds"])]))
+	var workers := HBoxContainer.new()
+	workers.add_theme_constant_override("separation", 8)
+	for w in data["workers"]:
+		var info: Dictionary = Content.WORKERS[w["trade"]]
+		var ready: bool = w["day"] != Time.get_date_string_from_system()
+		workers.add_child(_label("%s %s" % ["●" if ready else "○", info["name"]], 14, GOOD if ready else TEXT_DIM))
+	if data["workers"].is_empty():
+		workers.add_child(_label("Personne pour l'instant.", 14, TEXT_DIM))
+	_plot_body.add_child(workers)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 6)
+	if data["workers"].size() > 0:
+		actions.add_child(_button("Récolter le travail du jour", func(): player.collect_workers(index), Vector2(0, 32), true))
+	if data["workers"].size() < int(data["beds"]):
+		for trade in Content.WORKERS:
+			var t: String = trade
+			var b := _button("Embaucher %s" % Content.WORKERS[t]["name"].to_lower(), func(): player.hire_worker(index, t), Vector2(0, 30))
+			b.tooltip_text = "%s argent · ramène %d %s par jour" % [_thousands(Content.WORKER_COST), player.worker_yield(), GameData.item_name(player.worker_item(t))]
+			b.disabled = player.silver < Content.WORKER_COST
+			actions.add_child(b)
+	elif data["workers"].size() >= int(data["beds"]):
+		actions.add_child(_label("Installe un lit pour loger un travailleur de plus (%s argent l'embauche)." % _thousands(Content.WORKER_COST), 13, TEXT_DIM))
+	var scroll := ScrollContainer.new()
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.custom_minimum_size = Vector2(720, 44)
+	scroll.add_child(actions)
+	_plot_body.add_child(scroll)
+	# Stockage de l'île (tous les petits coffres des maisons)
+	var chests := player.island_chest_count()
+	_plot_body.add_child(_section_title("Coffres de l'île  ·  %.0f / %.0f kg  ·  %d / %d emplacements" % [player.island_store_weight(),
+		chests * Content.ISLAND_CHEST_KG, player.island_store.items.size(), chests * Content.ISLAND_CHEST_SLOTS]))
+	if chests == 0:
+		_plot_body.add_child(_label("Installe un petit coffre pour ranger des objets sur ton île.", 13, TEXT_DIM))
+		return
+	_plot_body.add_child(_label("Clic sur un objet de ton sac pour le ranger, sur un objet du coffre pour le reprendre (clic droit : un seul).", 12, TEXT_DIM))
+	_store_grid = _grid(func(cell, button):
+		var id: String = cell.get_meta("item", "")
+		if id != "":
+			player.island_store_withdraw(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
+			_hide_tooltip(), 46.0)
+	for i in range(_store_grid.get_child_count() - 1, chests * Content.ISLAND_CHEST_SLOTS - 1, -1):
+		_store_grid.get_child(i).queue_free()
+	_store_grid.columns = 12
+	_fill_grid(_store_grid, player.island_store)
+	_plot_body.add_child(_store_grid)
+
+
+func _farm_panel(index: int, data: Dictionary) -> void:
+	if data["crop"] == "":
+		_plot_body.add_child(_wrap_label("La terre est prête. Que veux-tu semer ?", 14, TEXT))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 12)
+		for crop in Content.FARM_CROPS:
+			var info: Dictionary = Content.FARM_CROPS[crop]
+			var c: String = crop
+			row.add_child(_offer_card(info["name"], "%d %s en %d minutes." % [int(info["yield"]), GameData.item_name(info["item"]), int(info["minutes"])],
+				{}, "Semer", func(): player.plant(index, c)))
+		_plot_body.add_child(row)
+		return
+	var info: Dictionary = Content.FARM_CROPS[data["crop"]]
+	var progress := player.crop_progress(index)
+	_plot_body.add_child(_label("%s · %d %%" % [info["name"], roundi(progress * 100)], 18, GOLD))
+	var bar := ProgressBar.new()
+	bar.max_value = 1.0
+	bar.value = progress
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(700, 14)
+	var bg := _flat_style(Color(0.04, 0.035, 0.03))
+	var fill := _flat_style(Color(0.45, 0.75, 0.35))
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fill)
+	_plot_body.add_child(bar)
+	if progress >= 1.0:
+		_plot_body.add_child(_button("Récolter %d %s" % [int(info["yield"]), GameData.item_name(info["item"])], func(): player.harvest_farm(index), Vector2(260, 36), true))
+	else:
+		var left := int(ceil((1.0 - progress) * float(info["minutes"]) * 60.0))
+		_plot_body.add_child(_label("Mûr dans %d min %02d s." % [left / 60, left % 60], 14, TEXT_DIM))
+
+
+func _wrap_label(text: String, size: int, color: Color) -> Label:
+	var label := _label(text, size, color)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size.x = 700
+	return label
+
+
+## Carte d'achat : titre, description, coût (argent + matériaux, en rouge s'il manque) et bouton.
+func _offer_card(title: String, desc: String, cost: Dictionary, action: String, callback: Callable) -> PanelContainer:
+	var card := PanelContainer.new()
+	var style := _flat_style(Color(0.1, 0.088, 0.078, 0.95), 12.0)
+	style.border_color = Color(0.36, 0.27, 0.15)
+	style.set_border_width_all(1)
+	style.border_width_top = 3
+	style.set_corner_radius_all(3)
+	card.add_theme_stylebox_override("panel", style)
+	card.custom_minimum_size = Vector2(220, 0)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var box := VBoxContainer.new()
+	box.name = "Box"
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(_label(title, 17, Color(0.98, 0.86, 0.6)))
+	var d := _label(desc, 12, TEXT_DIM)
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.custom_minimum_size.x = 190
+	box.add_child(d)
+	if not cost.is_empty():
+		var parts := []
+		var silver_cost := int(cost.get("silver", 0))
+		if silver_cost > 0:
+			parts.append("[color=#%s]%s argent[/color]" % ["e8e0d0" if player.silver >= silver_cost else "e07060", _thousands(silver_cost)])
+		var items: Dictionary = cost.get("items", {})
+		for id in items:
+			parts.append("[color=#%s]%d %s[/color]" % ["e8e0d0" if player.inventory.count(id) >= int(items[id]) else "e07060", int(items[id]), GameData.item_name(id)])
+		var price := RichTextLabel.new()
+		price.bbcode_enabled = true
+		price.fit_content = true
+		price.scroll_active = false
+		price.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		price.custom_minimum_size.x = 190
+		price.add_theme_font_size_override("normal_font_size", 13)
+		price.text = " · ".join(parts)
+		box.add_child(price)
+	var buy := _button(action, callback, Vector2(0, 34), true)
+	buy.name = "Buy"
+	if not cost.is_empty():
+		buy.disabled = player.cost_problem(cost) != ""
 	box.add_child(buy)
 	card.add_child(box)
 	return card

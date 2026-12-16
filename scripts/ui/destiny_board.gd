@@ -3,8 +3,8 @@ extends Control
 ## Panneau du destin (inspiré d'Albion Online, dessin original) :
 ## un médaillon central d'où rayonnent les branches. Combat vers le haut (Q W E et leurs deux
 ## compétences, puis les passifs), Récolte à gauche, Artisanat à droite. Chaque métier est un rayon :
-## le nœud du métier, puis ses quatre maîtrises, puis un éventail de tiers (T1 à T4).
-## Les chemins débloqués sont tracés en couleur vive, les autres en chaînes grises.
+## son blason, puis six médaillons T1 à T6 posés sur des anneaux concentriques, chacun avec sa
+## jauge de 100 niveaux. À droite, une fiche détaille le métier sélectionné (clic sur un blason).
 ## Glisser (clic gauche ou droit) pour déplacer, molette pour zoomer, clic sur une compétence pour l'équiper.
 
 signal hovered(text: String)
@@ -20,12 +20,13 @@ const ACTIVE := Color(0.86, 0.16, 0.14) ## chemin débloqué (rouge vif comme da
 const COMBAT := Color(0.95, 0.35, 0.3)
 const GATHER := Color(0.55, 0.82, 0.42)
 const CRAFT := Color(0.96, 0.68, 0.28)
-const PROF_R := 235.0
-const MASTERY_R := [335.0, 420.0, 505.0, 590.0]
-const FAN_R := 680.0
+const PROF_R := 205.0
+const TIER_R := [300.0, 375.0, 450.0, 525.0, 600.0, 675.0]
+const PANEL_W := 340.0
+const MASTERY_COLORS := [Color(0.7, 0.7, 0.7), Color(0.55, 0.85, 0.45), Color(0.4, 0.7, 1.0), Color(0.8, 0.5, 1.0), Color(1.0, 0.75, 0.3)]
 
 var player: Player
-var zoom := 0.5
+var zoom := 0.54
 var offset := Vector2.ZERO
 var _nodes: Array[Dictionary] = [] ## {pos (monde), r, text, action}
 var _icons: Array = [] ## [Control, position monde, taille]
@@ -36,6 +37,7 @@ var _time := 0.0
 var _dragging := false
 var _drag_moved := 0.0
 var _centered := false
+var selected := "lumberjack" ## métier détaillé dans la fiche de droite
 
 
 func _init() -> void:
@@ -53,7 +55,7 @@ func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		return
 	if not _centered and size.x > 0:
-		offset = size * 0.5 + Vector2(0, 40)
+		offset = Vector2((size.x - PANEL_W) * 0.5, size.y * 0.5 + 30)
 		_centered = true
 	_time += delta
 	_place_icons()
@@ -121,7 +123,7 @@ func refresh() -> void:
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(icon)
-		_icons.append([icon, _at(row["angle"], PROF_R), 34.0])
+		_icons.append([icon, _at(row["angle"], PROF_R), 30.0])
 	for slot in 3:
 		var options := ClassData.slot_options(GameData.selected_hero, slot)
 		for option in 2:
@@ -144,6 +146,7 @@ func _place_icons() -> void:
 		control.pivot_offset = Vector2.ZERO
 		control.scale = Vector2.ONE * zoom
 		control.position = offset + (entry[1] - Vector2(s, s) * 0.5) * zoom
+		control.visible = control.position.x + s * zoom < size.x - PANEL_W
 
 
 # --- Dessin -------------------------------------------------------------------------
@@ -152,95 +155,185 @@ func _draw() -> void:
 	if player == null:
 		return
 	_nodes.clear()
-	# Fond : ardoise sombre texturée
-	draw_rect(Rect2(Vector2.ZERO, size), SLATE)
+	var board := Rect2(Vector2.ZERO, Vector2(size.x - PANEL_W, size.y))
+	# Fond : nuit bleutée avec un halo doux au centre
+	draw_rect(Rect2(Vector2.ZERO, size), Color(0.075, 0.08, 0.095))
+	for k in 14:
+		draw_circle(offset, (14 - k) * 70.0 * zoom, Color(0.2, 0.18, 0.14, 0.035))
 	draw_set_transform(offset, 0.0, Vector2(zoom, zoom))
-	for s in _speckles:
-		draw_circle(s[0], s[1], Color(1, 1, 1, 0.025) if s[2] > 0 else Color(0, 0, 0, 0.09))
-	for k in 6:
-		draw_arc(Vector2.ZERO, 150.0 + k * 110.0, 0, TAU, 96, Color(0, 0, 0, 0.12), 2.0, true)
-	# Colonne centrale verticale (comme l'axe du panneau d'Albion)
-	draw_rect(Rect2(Vector2(-14, -900), Vector2(28, 1800)), Color(0.11, 0.11, 0.115))
-	draw_line(Vector2(-14, -900), Vector2(-14, 900), Color(0, 0, 0, 0.6), 2.0)
-	draw_line(Vector2(14, -900), Vector2(14, 900), Color(0, 0, 0, 0.6), 2.0)
-	draw_line(Vector2(-6, -900), Vector2(-6, 900), Color(STEEL, 0.35), 1.5)
-	draw_line(Vector2(6, -900), Vector2(6, 900), Color(STEEL, 0.35), 1.5)
-	var y := -880.0
-	while y < 880.0:
-		draw_rect(Rect2(Vector2(-10, y), Vector2(20, 6)), Color(0.2, 0.2, 0.21))
-		y += 40.0
-	# Métiers
+	for sp in _speckles:
+		if sp[2] > 0.03:
+			draw_circle(sp[0], 1.2, Color(1, 0.95, 0.8, 0.12))
+	# Anneaux de tiers (seulement sur les secteurs Récolte et Artisanat)
+	for t in TIER_R.size():
+		var r: float = TIER_R[t]
+		for sector in [[deg_to_rad(140.0), deg_to_rad(232.0)], [deg_to_rad(-62.0), deg_to_rad(122.0)]]:
+			draw_arc(Vector2.ZERO, r, sector[0], sector[1], 128, Color(0, 0, 0, 0.45), 7.0, true)
+			draw_arc(Vector2.ZERO, r, sector[0], sector[1], 128, Color(GOLD, 0.09 + 0.02 * t), 1.5, true)
+		for a in [deg_to_rad(232.0) + 0.03, deg_to_rad(-62.0) - 0.03]:
+			var at := _at(a, r)
+			draw_string_outline(_font, at + Vector2(-14, 5), "T%d" % (t + 1), HORIZONTAL_ALIGNMENT_CENTER, 28, 13, 4, Color.BLACK)
+			draw_string(_font, at + Vector2(-14, 5), "T%d" % (t + 1), HORIZONTAL_ALIGNMENT_CENTER, 28, 13, Color(GOLD, 0.75))
+	# Titres des branches
+	_branch_title(_at(deg_to_rad(184.0), 735.0), "RÉCOLTE", GATHER)
+	_branch_title(_at(deg_to_rad(28.0), 745.0), "ARTISANAT", CRAFT)
+	_branch_title(Vector2(0, -640), "COMBAT", COMBAT)
 	for row in _rows():
 		_draw_profession(row)
 	_draw_combat()
 	_draw_hub()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	# Vignette et bandeau d'aide
-	for i in 8:
-		draw_rect(Rect2(Vector2.ZERO, size).grow(-i * 6), Color(0, 0, 0, 0.06), false, 6.0)
-	var bar := Rect2(Vector2(0, size.y - 26), Vector2(size.x, 26))
-	draw_rect(bar, Color(0.05, 0.05, 0.05, 0.85))
-	draw_line(bar.position, Vector2(bar.end.x, bar.position.y), Color(GOLD, 0.5), 1.0)
-	draw_string(_font, Vector2(14, size.y - 8), "Glisser pour déplacer · molette pour zoomer · clic sur une compétence pour l'équiper sur Q, W ou E",
+	# Vignette du plateau
+	for i in 10:
+		draw_rect(board.grow(-i * 5), Color(0, 0, 0, 0.05), false, 5.0)
+	_draw_panel()
+	var bar := Rect2(Vector2(0, size.y - 26), Vector2(board.size.x, 26))
+	draw_rect(bar, Color(0.04, 0.04, 0.05, 0.9))
+	draw_line(bar.position, Vector2(bar.end.x, bar.position.y), Color(GOLD, 0.4), 1.0)
+	draw_string(_font, Vector2(14, size.y - 8), "Glisser : déplacer · molette : zoom · clic sur un métier : sa fiche · clic sur une compétence : l'équiper",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
-	_legend()
 
 
-func _legend() -> void:
-	var x := size.x - 300.0
-	for entry in [["Combat", COMBAT], ["Récolte", GATHER], ["Artisanat", CRAFT]]:
-		draw_circle(Vector2(x, size.y - 13), 5.0, entry[1])
-		draw_string(_font, Vector2(x + 10, size.y - 8), entry[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT)
-		x += 95.0
+func _branch_title(at: Vector2, text: String, color: Color) -> void:
+	var w := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
+	draw_string_outline(_font, at + Vector2(-w * 0.5, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, 6, Color(0, 0, 0, 0.8))
+	draw_string(_font, at + Vector2(-w * 0.5, 0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(color, 0.85))
+	draw_line(at + Vector2(-w * 0.5, 8), at + Vector2(w * 0.5, 8), Color(color, 0.5), 2.0)
 
 
 func _draw_profession(row: Dictionary) -> void:
-	var info: Dictionary = Professions.LIST[row["id"]]
+	var id: String = row["id"]
+	var info: Dictionary = Professions.LIST[id]
 	var color: Color = info["color"]
-	var branch: Color = row["branch"]
-	var lvl := player.profession_level(row["id"])
 	var angle: float = row["angle"]
 	var node := _at(angle, PROF_R)
-	# Lien centre -> métier, puis le long des maîtrises
-	_path(_at(angle, 52.0), node, ACTIVE if lvl > 1 else branch.darkened(0.25), lvl > 1)
+	var started := player.profession_total(id) > Professions.TIERS
+	_path(_at(angle, 78.0), node, ACTIVE, true)
 	var prev := node
-	for m in 4:
-		var p := _at(angle, MASTERY_R[m])
-		var on: bool = lvl >= Professions.MASTERIES[m]["level"]
-		_path(prev, p, ACTIVE, on)
+	for t in Professions.TIERS:
+		var p := _at(angle, TIER_R[t])
+		var open := player.tier_unlocked(id, t + 1)
+		_path(prev, p, Color(color, 0.9), open)
 		prev = p
-	# Éventail final : les quatre tiers que le métier permet
-	var tip := _at(angle, MASTERY_R[3])
-	for t in 4:
-		var fan_angle := angle + deg_to_rad((t - 1.5) * 5.5)
-		var end := _at(fan_angle, FAN_R)
-		var open := lvl >= Professions.tier_level(t + 1)
+	for t in Professions.TIERS:
+		_tier_medal(id, t + 1, _at(angle, TIER_R[t]), color)
+	var is_sel := id == selected
+	if is_sel:
+		draw_circle(node, 44.0 + 2.0 * sin(_time * 3.0), Color(color, 0.16))
+	_crest(node, 26.0, color, true, _nodes.size() == _hover or is_sel, true)
+	_nodes.append({"pos": node, "r": 26.0, "text": _profession_text(id), "select": id})
+	var label_at := node + Vector2.from_angle(angle) * -0.0 + Vector2(0, 44)
+	var title: String = info["name"]
+	var w := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+	draw_rect(Rect2(label_at - Vector2(w * 0.5 + 7, 12), Vector2(w + 14, 18)), Color(0, 0, 0, 0.6))
+	draw_string(_font, label_at + Vector2(-w * 0.5, 2), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, GOLD_LIGHT if started or is_sel else TEXT)
+
+
+## Médaillon d'un tier : anneau de progression (niveau / 100) et numéro du niveau.
+func _tier_medal(id: String, tier: int, p: Vector2, color: Color) -> void:
+	var open := player.tier_unlocked(id, tier)
+	var lvl := player.profession_level(id, tier)
+	var r := 15.0
+	var hot := _nodes.size() == _hover
+	draw_circle(p + Vector2(0, 2), r + 4, Color(0, 0, 0, 0.75))
+	draw_circle(p, r + 2, Color(0.1, 0.1, 0.11))
+	if open:
+		var frac := float(lvl) / Professions.MAX_LEVEL
+		draw_arc(p, r, 0, TAU, 32, Color(color, 0.18), 4.0, true)
+		draw_arc(p, r, -PI / 2, -PI / 2 + TAU * frac, 32, color, 4.0, true)
+		var m := Professions.mastery_index(lvl)
+		draw_circle(p, r - 4, Color(color.darkened(0.6), 0.95))
+		if m > 0:
+			draw_arc(p, r + 3.5, 0, TAU, 32, Color(MASTERY_COLORS[m], 0.8), 1.5, true)
+		var text := str(lvl)
+		draw_string(_font, p + Vector2(-16, 4), text, HORIZONTAL_ALIGNMENT_CENTER, 32, 11 if lvl < 100 else 10, GOLD_LIGHT if lvl > 1 else TEXT)
+	else:
+		draw_arc(p, r, 0, TAU, 32, DIM, 2.0, true)
+		# petit cadenas
+		draw_rect(Rect2(p + Vector2(-5, -1), Vector2(10, 8)), DIM.lightened(0.2))
+		draw_arc(p + Vector2(0, -1), 3.5, PI, TAU, 8, DIM.lightened(0.2), 2.0)
+	if hot:
+		draw_arc(p, r + 7, 0, TAU, 32, GOLD_LIGHT, 1.5, true)
+	_nodes.append({"pos": p, "r": r + 2, "text": _tier_text(id, tier), "select": id})
+
+
+# --- Fiche du métier sélectionné ---------------------------------------------------------
+
+func _draw_panel() -> void:
+	var x0 := size.x - PANEL_W
+	var rect := Rect2(Vector2(x0, 0), Vector2(PANEL_W, size.y))
+	draw_rect(rect, Color(0.055, 0.052, 0.05))
+	draw_line(Vector2(x0, 0), Vector2(x0, size.y), Color(GOLD, 0.55), 2.0)
+	draw_line(Vector2(x0 + 4, 0), Vector2(x0 + 4, size.y), Color(0, 0, 0, 0.6), 2.0)
+	var info: Dictionary = Professions.LIST[selected]
+	var color: Color = info["color"]
+	var x := x0 + 22.0
+	var w := PANEL_W - 44.0
+	var y := 34.0
+	draw_string(_font, Vector2(x, y), ("Métier de récolte" if info["kind"] == "gather" else "Métier d'artisan").to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(color, 0.85))
+	y += 30.0
+	draw_string(_font, Vector2(x + 54, y), info["name"], HORIZONTAL_ALIGNMENT_LEFT, -1, 24, GOLD_LIGHT)
+	draw_string(_font, Vector2(x + 54, y + 20), "Niveau total %d / %d" % [player.profession_total(selected), Professions.MAX_LEVEL * Professions.TIERS],
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
+	_crest(Vector2(x + 20, y), 22.0, color, true, false, true)
+	draw_texture_rect(GameData.item_icon(info["icon"]), Rect2(Vector2(x + 5, y - 17), Vector2(30, 30)), false)
+	y += 44.0
+	y = _wrapped(info["desc"], Vector2(x, y), w, 13, TEXT_DIM)
+	y += 10.0
+	draw_line(Vector2(x, y), Vector2(x + w, y), Color(GOLD, 0.25), 1.0)
+	y += 22.0
+	for t in range(1, Professions.TIERS + 1):
+		var open := player.tier_unlocked(selected, t)
+		var lvl := player.profession_level(selected, t)
+		var m := Professions.mastery_index(lvl)
+		draw_string(_font, Vector2(x, y + 4), "T%d" % t, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, GOLD_LIGHT if open else DIM)
+		var bar := Rect2(Vector2(x + 34, y - 8), Vector2(w - 34, 12))
+		draw_rect(bar.grow(1), Color(0, 0, 0, 0.7))
+		draw_rect(bar, Color(0.13, 0.12, 0.11))
 		if open:
-			draw_line(tip, end, Color(branch, 0.55), 2.0, true)
+			var frac := float(lvl) / Professions.MAX_LEVEL
+			var xp_frac := 0.0 if lvl >= Professions.MAX_LEVEL else float(player.profession_xp(selected, t)) / Professions.xp_needed(lvl, t)
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * frac, bar.size.y)), color.darkened(0.15))
+			draw_rect(Rect2(bar.position, Vector2(bar.size.x * frac, 4)), Color(color.lightened(0.35), 0.8))
+			draw_rect(Rect2(bar.position + Vector2(0, bar.size.y - 2), Vector2(bar.size.x * xp_frac, 2)), Color(1, 1, 1, 0.55))
+			for q in [0.25, 0.5, 0.75]:
+				draw_line(bar.position + Vector2(bar.size.x * q, 0), bar.position + Vector2(bar.size.x * q, bar.size.y), Color(0, 0, 0, 0.5), 1.0)
+			draw_string(_font, Vector2(x + 34, y + 22), "Niveau %d / %d" % [lvl, Professions.MAX_LEVEL], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT)
+			draw_string(_font, Vector2(x + 34, y + 22), Professions.MASTERIES[m]["name"], HORIZONTAL_ALIGNMENT_RIGHT, w - 34, 12, MASTERY_COLORS[m])
 		else:
-			_chain(tip, end)
-		draw_circle(end, 9.0, Color(0, 0, 0, 0.75))
-		draw_circle(end, 7.0, branch if open else DIM.darkened(0.3))
-		draw_string(_font, end + Vector2(-14, 4), "T%d" % (t + 1), HORIZONTAL_ALIGNMENT_CENTER, 28, 9, Color.BLACK if open else TEXT_DIM)
-		_nodes.append({"pos": end, "r": 9.0, "text": "[color=#%s]%s · tier %d[/color]\n%s" % [color.to_html(false), info["name"], t + 1,
-			"Accessible" if open else "Demande %s niveau %d" % [info["name"], Professions.tier_level(t + 1)]]})
-	# Maîtrises (blasons)
-	for m in 4:
-		var mastery: Dictionary = Professions.MASTERIES[m]
-		var p := _at(angle, MASTERY_R[m])
-		var on: bool = lvl >= mastery["level"]
-		_crest(p, 15.0, color if on else DIM, on, _nodes.size() == _hover)
-		_nodes.append({"pos": p, "r": 16.0, "text": "[font_size=18][color=#%s]%s %s[/color][/font_size]\n%s\n[color=#%s]%s niveau %d %s[/color]" % [
-			color.to_html(false), info["name"], mastery["name"].to_lower(), mastery["desc"],
-			TEXT_DIM.to_html(false), info["name"], mastery["level"], "(débloquée)" if on else "requis"]})
-	# Nœud du métier (gros blason avec l'icône) et son nom
-	_crest(node, 26.0, color, lvl > 1, _nodes.size() == _hover, true)
-	_nodes.append({"pos": node, "r": 26.0, "text": _profession_text(row["id"])})
-	var label_at := _at(angle, PROF_R) + Vector2(0, 44)
-	var title := "%s %d" % [info["name"], lvl]
-	var w := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
-	draw_rect(Rect2(label_at - Vector2(w * 0.5 + 6, 12), Vector2(w + 12, 18)), Color(0, 0, 0, 0.55))
-	draw_string(_font, label_at + Vector2(-w * 0.5, 2), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, GOLD_LIGHT if lvl > 1 else TEXT)
+			draw_string(_font, Vector2(x + 40, y + 3), "Verrouillé", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, DIM.lightened(0.3))
+			draw_string(_font, Vector2(x + 34, y + 22), "T%d niveau %d requis" % [t - 1, Professions.UNLOCK_LEVEL], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.85, 0.5, 0.4))
+		y += 50.0
+	draw_line(Vector2(x, y - 8), Vector2(x + w, y - 8), Color(GOLD, 0.25), 1.0)
+	y += 12.0
+	draw_string(_font, Vector2(x, y), "PALIERS DE MAÎTRISE (par tier)", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(GOLD, 0.8))
+	y += 20.0
+	for i in range(1, Professions.MASTERIES.size()):
+		var mm: Dictionary = Professions.MASTERIES[i]
+		draw_circle(Vector2(x + 5, y - 4), 4.0, MASTERY_COLORS[i])
+		draw_string(_font, Vector2(x + 16, y), "%d · %s" % [mm["level"], mm["name"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT)
+		draw_string(_font, Vector2(x + 140, y), mm["desc"].split(".")[0], HORIZONTAL_ALIGNMENT_LEFT, w - 140, 11, TEXT_DIM)
+		y += 18.0
+	y += 6.0
+	_wrapped("Chaque niveau d'un tier rend la récolte ou la fabrication de ce tier 0,5 % plus rapide.", Vector2(x, y), w, 11, TEXT_DIM)
+
+
+## Texte sur plusieurs lignes ; renvoie la hauteur atteinte.
+func _wrapped(text: String, at: Vector2, width: float, font_size: int, color: Color) -> float:
+	var line := ""
+	var y := at.y
+	for word in text.split(" "):
+		var test := word if line == "" else line + " " + word
+		if _font.get_string_size(test, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > width and line != "":
+			draw_string(_font, Vector2(at.x, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+			y += font_size + 5
+			line = word
+		else:
+			line = test
+	if line != "":
+		draw_string(_font, Vector2(at.x, y), line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+		y += font_size + 5
+	return y
 
 
 func _draw_combat() -> void:
@@ -311,7 +404,7 @@ func _draw_hub() -> void:
 	draw_string(_font, Vector2(-40, 12), lvl, HORIZONTAL_ALIGNMENT_CENTER, 80, 34, GOLD_LIGHT)
 	draw_string_outline(_font, Vector2(-80, r + 44), "AVENTURIER", HORIZONTAL_ALIGNMENT_CENTER, 160, 15, 5, Color.BLACK)
 	draw_string(_font, Vector2(-80, r + 44), "AVENTURIER", HORIZONTAL_ALIGNMENT_CENTER, 160, 15, GOLD_LIGHT)
-	_nodes.append({"pos": Vector2.ZERO, "r": r, "text": "[font_size=18][color=#%s]%s[/color][/font_size]\n%s · niveau %d\nChaque métier progresse quand tu l'exerces : récolter, dépecer, fabriquer. Les maîtrises ouvrent les tiers 3 et 4." % [
+	_nodes.append({"pos": Vector2.ZERO, "r": r, "text": "[font_size=18][color=#%s]%s[/color][/font_size]\n%s · niveau %d\nChaque métier progresse quand tu l'exerces : récolter, dépecer, fabriquer. Chaque tier, de T1 à T6, a 100 niveaux." % [
 		GOLD.to_html(false), GameData.player_name, GameData.hero_name(GameData.selected_hero), player.level]})
 
 
@@ -380,18 +473,31 @@ func _star(c: Vector2, r: float) -> void:
 
 func _profession_text(id: String) -> String:
 	var info: Dictionary = Professions.LIST[id]
-	var lvl := player.profession_level(id)
-	var lines := ["[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s]niveau %d / %d[/color]" % [
-		info["color"].to_html(false), info["name"], GOLD.to_html(false), lvl, Professions.MAX_LEVEL], info["desc"]]
+	var lines := ["[font_size=19][color=#%s]%s[/color][/font_size]  [color=#%s]niveau total %d[/color]" % [
+		info["color"].to_html(false), info["name"], GOLD.to_html(false), player.profession_total(id)], info["desc"]]
+	var tiers := []
+	for t in range(1, Professions.TIERS + 1):
+		if player.tier_unlocked(id, t):
+			tiers.append("T%d %d" % [t, player.profession_level(id, t)])
+	lines.append("[color=#%s]%s[/color]" % [TEXT_DIM.to_html(false), " · ".join(tiers)])
+	lines.append("[color=#9ee07a]Clic : voir la fiche du métier[/color]")
+	return "\n".join(lines)
+
+
+func _tier_text(id: String, tier: int) -> String:
+	var info: Dictionary = Professions.LIST[id]
+	var lvl := player.profession_level(id, tier)
+	var head := "[font_size=18][color=#%s]%s · T%d[/color][/font_size]" % [info["color"].to_html(false), info["name"], tier]
+	if not player.tier_unlocked(id, tier):
+		return head + "\n[color=#e07a60]Verrouillé : il faut %s T%d au niveau %d.[/color]" % [info["name"], tier - 1, Professions.UNLOCK_LEVEL]
+	var lines := [head + "  [color=#%s]niveau %d / %d · %s[/color]" % [GOLD.to_html(false), lvl, Professions.MAX_LEVEL,
+		Professions.MASTERIES[Professions.mastery_index(lvl)]["name"]]]
 	if lvl < Professions.MAX_LEVEL:
-		lines.append("[color=#%s]Expérience : %d / %d[/color]" % [TEXT_DIM.to_html(false), player.profession_xp(id), Professions.xp_needed(lvl)])
+		lines.append("[color=#%s]Expérience : %d / %d[/color]" % [TEXT_DIM.to_html(false), player.profession_xp(id, tier), Professions.xp_needed(lvl, tier)])
 	lines.append("[color=#9ee07a]Vitesse +%d %% · double : %d %%[/color]" % [roundi((Professions.speed_bonus(lvl) - 1.0) * 100),
 		roundi(Professions.double_chance(lvl) * 100)])
-	var tiers := []
-	for t in range(1, GameData.MAX_TIER + 1):
-		if lvl >= Professions.tier_level(t):
-			tiers.append("T%d" % t)
-	lines.append("[color=#%s]Tiers accessibles : %s[/color]" % [TEXT_DIM.to_html(false), ", ".join(tiers)])
+	if tier < Professions.TIERS and lvl < Professions.UNLOCK_LEVEL:
+		lines.append("[color=#%s]Niveau %d : débloque le T%d[/color]" % [TEXT_DIM.to_html(false), Professions.UNLOCK_LEVEL, tier + 1])
 	return "\n".join(lines)
 
 
@@ -424,6 +530,11 @@ func _gui_input(event: InputEvent) -> void:
 					_click()
 			accept_event()
 	elif event is InputEventMouseMotion:
+		if event.position.x > size.x - PANEL_W and not _dragging:
+			if _hover != -1:
+				_hover = -1
+				hovered.emit("")
+			return
 		if _dragging:
 			offset += event.relative
 			_drag_moved += event.relative.length()
@@ -439,6 +550,9 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _click() -> void:
+	if _hover >= 0 and _hover < _nodes.size() and _nodes[_hover].has("select"):
+		selected = _nodes[_hover]["select"]
+		queue_redraw()
 	if _hover >= 0 and _hover < _nodes.size() and _nodes[_hover].has("action"):
 		var action: Array = _nodes[_hover]["action"]
 		if player.choose_skill(action[0], action[1]):
