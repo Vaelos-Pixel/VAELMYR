@@ -1235,8 +1235,267 @@ def build_class(name, bake=True, skin=""):
     return arm, objs
 
 
+# --- Armes de classe (Arsenal) : un .glb par arme, sur le squelette des héros -------------------
+
+WEAPON_DIR = os.path.join(vlib.MODELS_DIR, "weapons")
+
+
+def _tilted(sk, first):
+    """Incline les pièces d'un bâton comme staff() (pose « tenir le bâton »)."""
+    bm = sk.bm
+    bm.verts.ensure_lookup_table()
+    bmesh.ops.rotate(bm, verts=list(bm.verts[first:]), cent=(-HAND_X, 0.03, HAND_Z),
+                     matrix=Matrix.Rotation(math.radians(STAFF_TILT), 3, "X"))
+
+
+def staff_of(sk, shaft, head, gem, accent="gold"):
+    """Bâton de mage ou de prêtre : hampe, bague, et une tête selon l'élément."""
+    bm = sk.bm
+    hx, y = -HAND_X, 0.03
+    first = len(bm.verts)
+    b = "forearm.R"
+    sk.bind(limb(bm, (hx, y, 0.06), (hx, y, 1.84), 0.025, 0.032, 6, shaft), b)
+    sk.bind(cyl(bm, 0.038, 0.038, 0.12, 6, (hx, y, HAND_Z - 0.06), "leather"), b)
+    sk.bind(cyl(bm, 0.042, 0.036, 0.06, 6, (hx, y, 1.78), accent), b)
+    sk.bind(cyl(bm, 0.03, 0.0, 0.1, 5, (hx, y, 0.02), accent, rot=(math.pi, 0, 0)), b)
+    if head == "flame":  # trois griffes de fer autour d'un cœur de magma, flammes au-dessus
+        for k in range(3):
+            a = k / 3 * math.tau
+            tip = Vector((hx + math.cos(a) * 0.13, y + math.sin(a) * 0.13, 2.08))
+            sk.bind(limb(bm, (hx, y, 1.8), tip, 0.03, 0.012, 5, "obsidian"), b)
+        sk.bind(ico(bm, 0.1, (hx, y, 1.96), gem, 1), b)
+        for k in range(3):
+            a = k / 3 * math.tau + 0.5
+            sk.bind(cyl(bm, 0.045, 0.0, 0.2, 5, (hx + math.cos(a) * 0.04, y + math.sin(a) * 0.04, 2.1), "ember"), b)
+    elif head == "wind":  # anneau de plumes autour d'un cristal vert d'eau
+        sk.bind(ico(bm, 0.085, (hx, y, 1.98), gem, 1), b)
+        for k in range(8):
+            a = k / 8 * math.tau
+            p = (hx, y + math.cos(a) * 0.17, 1.98 + math.sin(a) * 0.17)
+            sk.bind(box(bm, (0.02, 0.05, 0.16), p, "feather" if k % 2 else "cloud", rot=(-a, 0, 0)), b)
+    elif head == "storm":  # fourche de métal, éclair entre les dents
+        for s in (1, -1):
+            sk.bind(limb(bm, (hx, y, 1.8), (hx, y + 0.14 * s, 1.98), 0.026, 0.022, 5, "metal_dark"), b)
+            sk.bind(limb(bm, (hx, y + 0.14 * s, 1.98), (hx, y + 0.1 * s, 2.18), 0.022, 0.008, 5, "metal_dark"), b)
+        for k, (dy, z) in enumerate(((0.04, 1.9), (-0.04, 1.98), (0.04, 2.06), (-0.02, 2.14))):
+            sk.bind(box(bm, (0.03, 0.1, 0.03), (hx, y + dy * 0.5, z), gem, rot=(0.9 if k % 2 else -0.9, 0, 0)), b)
+        sk.bind(ico(bm, 0.05, (hx, y, 2.0), "cloud", 1), b)
+    elif head == "earth":  # gros rocher moussu sertie d'ambre
+        sk.bind(rounded_box(bm, (0.2, 0.22, 0.24), (hx, y, 1.96), "rock_dark", roundness=0.4), b)
+        sk.bind(rounded_box(bm, (0.12, 0.14, 0.08), (hx, y + 0.02, 2.08), "moss", roundness=0.5), b)
+        sk.bind(ico(bm, 0.06, (hx - 0.1, y, 1.95), gem, 1), b)
+        sk.bind(ico(bm, 0.04, (hx + 0.08, y + 0.08, 1.9), gem, 1), b)
+    elif head == "astral":  # étoile dans un anneau d'or, petites étoiles autour
+        for k in range(14):
+            a = k / 14 * math.tau
+            sk.bind(box(bm, (0.03, 0.05, 0.03), (hx, y + math.cos(a) * 0.16, 2.0 + math.sin(a) * 0.16), accent, rot=(-a, 0, 0)), b)
+        sk.bind(ico(bm, 0.08, (hx, y, 2.0), gem, 1), b)
+        for a in (0, math.pi / 2):
+            sk.bind(box(bm, (0.02, 0.03, 0.26), (hx, y, 2.0), "star", rot=(a + math.pi / 4, 0, 0)), b)
+        sk.bind(ico(bm, 0.03, (hx, y + 0.2, 2.18), "star", 1), b)
+    elif head == "sun":  # soleil aux rayons d'or
+        sk.bind(ico(bm, 0.09, (hx, y, 2.0), gem, 1), b)
+        for k in range(12):
+            a = k / 12 * math.tau
+            r = 0.2 if k % 2 == 0 else 0.15
+            sk.bind(box(bm, (0.025, 0.035, r), (hx, y + math.cos(a) * 0.1, 2.0 + math.sin(a) * 0.1), accent,
+                        rot=(-a + math.pi / 2, 0, 0)), b)
+    elif head == "wave":  # vague de corail enroulée sur une perle
+        for k in range(9):
+            t = k / 8
+            a = t * math.tau * 0.85
+            r = 0.17 - 0.09 * t
+            sk.bind(ico(bm, 0.05 - 0.025 * t, (hx, y + math.cos(a) * r, 1.98 + math.sin(a) * r), "sea" if k % 2 else "foam", 1), b)
+        sk.bind(ico(bm, 0.06, (hx, y, 1.98), gem, 1), b)
+        sk.bind(cyl(bm, 0.05, 0.02, 0.12, 5, (hx, y - 0.06, 1.84), "coral", rot=(0.5, 0, 0)), b)
+    elif head == "tree":  # branches feuillues et une fleur de lumière
+        for k in range(4):
+            a = k / 4 * math.tau + 0.3
+            tip = Vector((hx + math.cos(a) * 0.12, y + math.sin(a) * 0.12, 2.06))
+            sk.bind(limb(bm, (hx, y, 1.8), tip, 0.02, 0.01, 5, "bark"), b)
+            sk.bind(ico(bm, 0.06, tip, "leaf_light" if k % 2 else "leaf", 1), b)
+        sk.bind(ico(bm, 0.06, (hx, y, 2.02), gem, 1), b)
+    elif head == "hammer":  # tête de marteau dorée et braise
+        sk.bind(box(bm, (0.12, 0.34, 0.16), (hx, y, 1.96), accent), b)
+        for s in (1, -1):
+            sk.bind(box(bm, (0.14, 0.05, 0.2), (hx, y + 0.18 * s, 1.96), "gold_dark"), b)
+        sk.bind(ico(bm, 0.06, (hx + 0.07, y, 1.96), gem, 1), b)
+        sk.bind(cyl(bm, 0.04, 0.0, 0.14, 5, (hx, y, 2.1), "ember"), b)
+    elif head == "starcrown":  # couronne d'étoiles
+        sk.bind(cyl(bm, 0.13, 0.13, 0.04, 10, (hx, y, 1.9), accent), b)
+        for k in range(6):
+            a = k / 6 * math.tau
+            sk.bind(cyl(bm, 0.03, 0.0, 0.16, 4, (hx + math.cos(a) * 0.12, y + math.sin(a) * 0.12, 2.0), "star"), b)
+        sk.bind(ico(bm, 0.08, (hx, y, 2.0), gem, 1), b)
+    _tilted(sk, first)
+
+
+def sword_of(sk, blade, guard, accent, length=0.66, width=0.075, wings=False, gem="gold", curved=False):
+    bm = sk.bm
+    hx, b = -HAND_X, "forearm.R"
+    sk.bind(box(bm, (0.035, 0.16, 0.035), (hx, 0.01, HAND_Z), "leather"), b)
+    sk.bind(ico(bm, 0.04, (hx, -0.1, HAND_Z), gem, 1), b)
+    sk.bind(box(bm, (0.05, 0.045, 0.26 if wings else 0.22), (hx, 0.11, HAND_Z), guard), b)
+    if wings:
+        for s in (1, -1):
+            sk.bind(box(bm, (0.04, 0.08, 0.06), (hx, 0.14, HAND_Z + 0.15 * s), guard, rot=(0.6 * s, 0, 0)), b)
+    v, _ = box(bm, (0.02, length, width), (hx, 0.13 + length / 2, HAND_Z), blade)
+    for vert in v:
+        t = (vert.co.y - 0.13) / length
+        if curved:
+            vert.co.z += 0.08 * t * t
+        if t > 0.82:
+            vert.co.z = HAND_Z + (vert.co.z - HAND_Z) * 0.2 + (0.08 if curved else 0.0)
+    sk.bind(v, b)
+    sk.bind(box(bm, (0.026, length * 0.68, width * 0.28), (hx, 0.15 + length * 0.36, HAND_Z + (0.01 if curved else 0.0)), accent), b)
+
+
+def axe_of(sk, haft, blade, blade_dark, accent, shape="double"):
+    bm = sk.bm
+    hx, y, b = -HAND_X, 0.03, "forearm.R"
+    sk.bind(limb(bm, (hx, y, 0.3), (hx, y, 1.72), 0.03, 0.034, 6, haft), b)
+    for z in (HAND_Z - 0.04, 1.05):
+        sk.bind(cyl(bm, 0.042, 0.042, 0.08, 6, (hx, y, z), "leather"), b)
+    if shape == "hammer":
+        sk.bind(box(bm, (0.2, 0.42, 0.24), (hx, y, 1.58), blade), b)
+        for s in (1, -1):
+            sk.bind(box(bm, (0.22, 0.05, 0.26), (hx, y + 0.21 * s, 1.58), blade_dark), b)
+            sk.bind(ico(bm, 0.05, (hx + 0.1, y + 0.12 * s, 1.58), accent, 1), b)
+        sk.bind(box(bm, (0.03, 0.3, 0.05), (hx + 0.1, y, 1.58), accent), b)
+        return
+    wide = 1.25 if shape == "big" else 1.0
+    blade_pts = [(0.04, 0.14), (0.3 * wide, 0.26 * wide), (0.37 * wide, 0.0), (0.3 * wide, -0.26 * wide), (0.04, -0.12)]
+    sk.bind(slab(bm, blade_pts, 0.04, "YZ", (hx, y, 1.56), blade, blade_dark), b)
+    if shape != "single":
+        sk.bind(slab(bm, [(-u, v) for u, v in reversed(blade_pts)], 0.04, "YZ", (hx, y, 1.56), blade, blade_dark), b)
+    else:
+        sk.bind(cyl(bm, 0.04, 0.0, 0.18, 5, (hx, y - 0.1, 1.56), blade_dark, rot=(math.pi / 2, 0, 0)), b)
+    sk.bind(box(bm, (0.07, 0.1, 0.3), (hx, y, 1.56), accent), b)
+    sk.bind(box(bm, (0.046, 0.5 * wide, 0.04), (hx, y, 1.56), accent), b)
+    sk.bind(cyl(bm, 0.035, 0.0, 0.12, 5, (hx, y, 1.72), blade_dark), b)
+
+
+def dagger_of(sk, bone, s, blade, grip, accent, curved=False, length=0.32):
+    bm = sk.bm
+    hx = HAND_X * s
+    sk.bind(box(bm, (0.035, 0.13, 0.035), (hx, 0.01, HAND_Z), grip), bone)
+    sk.bind(box(bm, (0.04, 0.035, 0.17), (hx, 0.09, HAND_Z), accent), bone)
+    sk.bind(ico(bm, 0.03, (hx, -0.07, HAND_Z), accent, 1), bone)
+    v, _ = box(bm, (0.018, length, 0.06), (hx, 0.1 + length / 2, HAND_Z + 0.01), blade)
+    for vert in v:
+        t = (vert.co.y - 0.1) / length
+        if curved:
+            vert.co.z += 0.1 * t * t
+        if t > 0.8:
+            vert.co.z = HAND_Z + 0.04 + (0.1 * t * t if curved else 0.0)
+    sk.bind(v, bone)
+
+
+def bow_of(sk, limb_col, grip, accent, gem, tips="ball", string="cloth_white"):
+    bm = sk.bm
+    hx, hz, b = HAND_X, HAND_Z, "forearm.L"
+    pts = []
+    for k in range(9):
+        t = -1 + k / 4
+        pts.append(Vector((hx, 0.08 - 0.15 * t * t, hz + 0.64 * t)))
+    for k in range(8):
+        r = 0.034 if 2 <= k <= 5 else 0.022
+        sk.bind(limb(bm, pts[k], pts[k + 1], r, r, 5, accent if k in (0, 7) else limb_col), b)
+    sk.bind(box(bm, (0.05, 0.055, 0.16), (hx, 0.08, hz), grip), b)
+    sk.bind(ico(bm, 0.04, (hx, 0.12, hz), gem, 1), b)
+    for p in (pts[0], pts[8]):
+        if tips == "ball":
+            sk.bind(ico(bm, 0.035, p, gem, 1), b)
+        elif tips == "leaf":
+            sk.bind(box(bm, (0.015, 0.08, 0.14), p + Vector((0, -0.03, 0)), "leaf", rot=(0.4, 0, 0)), b)
+        elif tips == "flame":
+            sk.bind(cyl(bm, 0.03, 0.0, 0.12, 5, p, "ember"), b)
+        elif tips == "feather":
+            sk.bind(box(bm, (0.015, 0.05, 0.16), p, "feather"), b)
+    sk.bind(limb(bm, pts[0], pts[8], 0.006, 0.006, 4, string), b)
+
+
+WEAPON_BUILDERS = {
+    # Gardien (le bouclier du héros reste dans l'autre main)
+    "lame_aurore": lambda w, o: sword_of(w, "steel", "gold", "holy", wings=True, gem="holy"),
+    "lame_givre": lambda w, o: sword_of(w, "crystal", "steel_blue", "foam", length=0.7, gem="crystal"),
+    "lame_braise": lambda w, o: sword_of(w, "obsidian", "magma_dark", "lava", length=0.68, width=0.085, gem="ember"),
+    "lame_tempete": lambda w, o: sword_of(w, "storm", "metal_dark", "astral", length=0.7, wings=True, gem="astral"),
+    "lame_serment": lambda w, o: sword_of(w, "shadow_light", "blood", "nebula", length=0.74, width=0.09, gem="blood", curved=True),
+    # Berserker
+    "hache_sang": lambda w, o: axe_of(w, "bark_dark", "steel_dark", "blood", "blood", "single"),
+    "hache_givre": lambda w, o: axe_of(w, "steel_blue", "crystal", "water_light", "foam", "double"),
+    "hache_volcan": lambda w, o: axe_of(w, "basalt", "obsidian", "magma_dark", "lava", "big"),
+    "marteau_tonnerre": lambda w, o: axe_of(w, "metal_dark", "storm", "storm_dark", "astral", "hammer"),
+    "hache_titan": lambda w, o: axe_of(w, "bark", "rock", "rock_dark", "moss", "big"),
+    # Assassin (une dague par main)
+    "dagues_venin": lambda w, o: (dagger_of(w, "forearm.R", -1, "seaweed", "shadow", "leaf_light"),
+                                  dagger_of(o, "forearm.L", 1, "seaweed", "shadow", "leaf_light")),
+    "dagues_givre": lambda w, o: (dagger_of(w, "forearm.R", -1, "crystal", "steel_dark", "foam", length=0.36),
+                                  dagger_of(o, "forearm.L", 1, "crystal", "steel_dark", "foam", length=0.36)),
+    "dagues_braise": lambda w, o: (dagger_of(w, "forearm.R", -1, "obsidian", "magma_dark", "lava", curved=True),
+                                   dagger_of(o, "forearm.L", 1, "obsidian", "magma_dark", "lava", curved=True)),
+    "dagues_vent": lambda w, o: (dagger_of(w, "forearm.R", -1, "wind", "cloud", "feather", length=0.3),
+                                 dagger_of(o, "forearm.L", 1, "wind", "cloud", "feather", length=0.3)),
+    "dagues_lune": lambda w, o: (dagger_of(w, "forearm.R", -1, "bauble_silver", "void", "nebula_light", curved=True, length=0.36),
+                                 dagger_of(o, "forearm.L", 1, "bauble_silver", "void", "nebula_light", curved=True, length=0.36)),
+    # Archer
+    "arc_braise": lambda w, o: bow_of(w, "magma_dark", "obsidian", "lava", "ember", "flame"),
+    "arc_givre": lambda w, o: bow_of(w, "steel_blue", "steel_dark", "foam", "crystal", "ball", "foam"),
+    "arc_vent": lambda w, o: bow_of(w, "cloud", "leather", "wind", "wind", "feather"),
+    "arc_tonnerre": lambda w, o: bow_of(w, "storm_dark", "metal_dark", "astral", "astral", "ball", "astral"),
+    "arc_sylvestre": lambda w, o: bow_of(w, "bark", "moss", "leaf", "leaf_light", "leaf", "pine_light"),
+    # Mage
+    "baton_feu": lambda w, o: staff_of(w, "basalt", "flame", "lava", "magma_dark"),
+    "baton_vent": lambda w, o: staff_of(w, "wood_light", "wind", "wind", "cloud"),
+    "baton_foudre": lambda w, o: staff_of(w, "storm_dark", "storm", "astral", "steel"),
+    "baton_tellurique": lambda w, o: staff_of(w, "bark_dark", "earth", "ember", "moss"),
+    "baton_astral": lambda w, o: staff_of(w, "void", "astral", "nebula_light", "gold"),
+    # Prêtre
+    "baton_aube": lambda w, o: staff_of(w, "robe_white", "sun", "holy", "gold"),
+    "baton_marees": lambda w, o: staff_of(w, "sea", "wave", "foam", "coral"),
+    "baton_vie": lambda w, o: staff_of(w, "bark", "tree", "holy", "leaf"),
+    "baton_jugement": lambda w, o: staff_of(w, "wood_light", "hammer", "ember", "gold"),
+    "baton_etoile": lambda w, o: staff_of(w, "nebula", "starcrown", "astral", "gold"),
+}
+
+
+def build_weapon(wid, bake=True):
+    mat = vlib.setup()
+    arm = make_armature()
+    weapon, offhand = Skinned(), Skinned()
+    WEAPON_BUILDERS[wid](weapon, offhand)
+    objs = []
+    for part_name, part in (("Weapon", weapon), ("Offhand", offhand)):
+        if len(part.bm.verts):
+            objs.append(skinned_object(part_name, part, mat, arm))
+        else:
+            part.bm.free()
+    if bake:
+        vlib.painted_bake(objs, f"weapon_{wid}", size=512, height=2.0, rest_armature=arm)
+    os.makedirs(WEAPON_DIR, exist_ok=True)
+    for o in [o for o in bpy.data.objects if o.type == "MESH" and o not in objs]:
+        bpy.data.objects.remove(o, do_unlink=True)  # sphère d'éclairage laissée par la cuisson
+    vlib.select_only([arm] + objs)
+    bpy.ops.export_scene.gltf(
+        filepath=os.path.join(WEAPON_DIR, wid + ".glb"), export_format="GLB", use_selection=True,
+        export_yup=True, export_apply=True, export_animations=False, export_def_bones=True)
+    print(f"[Vaelmyr] weapons/{wid}.glb : " + ", ".join(f"{o.name} {len(o.data.polygons)} faces" for o in objs))
+    return arm, objs
+
+
 def main():
     args = vlib.cli_args()
+    if "--weapons" in args:
+        which = args[args.index("--weapons") + 1] if args.index("--weapons") + 1 < len(args) else "all"
+        ids = list(WEAPON_BUILDERS) if which == "all" else which.split(",")
+        for wid in ids:
+            arm, objs = build_weapon(wid, bake="--no-bake" not in args)
+        if "--preview" in args:
+            path = args[args.index("--preview") + 1]
+            vlib.preview_setup(path, (2.2, 3.6, 2.0), (0, 0, 1.2), res=(700, 900), lens=50, ground=8, sun_z=160)
+            bpy.ops.render.render(write_still=True)
+        return
     which = args[args.index("--class") + 1] if "--class" in args else "all"
     names = CLASSES if which == "all" else list(NPC_BUILDERS) if which == "npcs" else [which]
     skin = args[args.index("--skin") + 1] if "--skin" in args else ""

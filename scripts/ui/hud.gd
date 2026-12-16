@@ -15,7 +15,11 @@ const PANEL_W := 300.0
 const PANEL_H := 150.0
 const PANEL_X := 244.0
 const ORB_FRAME := Vector2(282, 250)
-const INV_WIDTH := 452.0
+const INV_WIDTH := 452.0 ## colonne du sac (mode compact)
+const INV_FULL := 860.0 ## fenêtre complète : héros + sac
+const INV_LEFT := 380.0
+const BAG_FILTERS := [["all", "Tout", []], ["gear", "Équipement", ["Arme", "Arme de classe", "Bouclier", "Tête", "Torse", "Pieds", "Outil", "Monture"]],
+	["use", "Consommables", ["Potion", "Nourriture"]], ["mat", "Matériaux", ["Matériau", "Ressource", "Trophée"]], ["misc", "Divers", []]]
 const BAG_SLOT := 49.0
 const SLOT_KEYS := ["q", "w", "e", "rmb"]
 const BAR_W := 780.0
@@ -121,7 +125,6 @@ var _banner: VBoxContainer
 var _inventory_window: PanelContainer
 var _bag_grid: GridContainer
 var _equip_slots := {}
-var _stats_label: RichTextLabel
 var _destiny_window: PanelContainer
 var _destiny: DestinyBoard
 var _preview: CharacterPreview
@@ -134,7 +137,21 @@ var _collection_view: Control
 var _collection_list: VBoxContainer
 var _inv_tab := "bag"
 var _inv_tab_buttons := {}
-var _inv_doll_parts: Array = [] ## poupée, stats et passifs : masqués dans les onglets Gemmes et Poussières
+var _inv_left: VBoxContainer ## colonne du héros (cachée en mode compact)
+var _inv_compact := false
+var _inv_stats: GridContainer
+var _inv_level_badge: Label
+var _inv_xp_bar: ProgressBar
+var _inv_money: HBoxContainer
+var _inv_weapon_card: VBoxContainer
+var _inv_hint: Label
+var _bag_filter := "all"
+var _bag_filter_buttons := {}
+var _bag_selected := ""
+var _bag_click_ms := 0
+var _item_detail: PanelContainer
+var _weapons_view: Control
+var _weapons_list: VBoxContainer
 var _inv_title: Label
 var _portrait_title: Label
 
@@ -167,6 +184,7 @@ func setup(target: Player) -> void:
 	player.inventory.changed.connect(_refresh_panels)
 	player.bank.changed.connect(_refresh_panels)
 	player.equipment_changed.connect(_on_equipment_changed)
+	player.weapon_progress.connect(func(_id): if _inventory_window.visible: _refresh_stats())
 	player.message.connect(add_message)
 	player.gather_progress.connect(_on_progress.bind("Récolte"))
 	player.craft_progress.connect(_on_progress.bind("Fabrication"))
@@ -675,6 +693,7 @@ func _toggle(window: Control) -> void:
 func _process(delta: float) -> void:
 	if player == null:
 		return
+	_update_down_overlay()
 	# Compétences : recharge, mana suffisant
 	for key in SLOT_KEYS:
 		var slot: Dictionary = _skill_slots[key]
@@ -897,14 +916,62 @@ func _refresh_skill_counts() -> void:
 # --- Inventaire ---------------------------------------------------------------
 
 func _refresh_inventory() -> void:
+	var compact := _bank_window.visible or _store_open()
+	if compact != _inv_compact:
+		_set_inv_compact(compact)
 	for slot in _equip_slots:
 		_fill_slot(_equip_slots[slot], player.equipment[slot], 0, GameData.SLOT_NAMES[slot])
-	_fill_grid(_bag_grid, player.inventory, 0, ["Poussière"])
+	var ids := _bag_ids()
+	for i in _bag_grid.get_child_count():
+		var cell: Control = _bag_grid.get_child(i)
+		if i < ids.size():
+			_fill_slot(cell, ids[i], player.inventory.count(ids[i]))
+		else:
+			_fill_slot(cell, "", 0)
+		if i < ids.size() and ids[i] == _bag_selected and not _inv_compact:
+			var st := _slot_style(GOLD, true)
+			st.set_border_width_all(2)
+			st.border_width_bottom = 3
+			cell.add_theme_stylebox_override("panel", st)
+	for f in _bag_filter_buttons:
+		_style_tab(_bag_filter_buttons[f], f == _bag_filter)
+	if _bag_selected != "" and player.inventory.count(_bag_selected) <= 0:
+		_bag_selected = ""
+	_refresh_item_detail()
 	_refresh_stats()
 	if _gem_view and _gem_view.visible:
 		_refresh_gem_tab()
 	elif _dust_view and _dust_view.visible:
 		_refresh_dust_tab()
+	elif _weapons_view and _weapons_view.visible:
+		_refresh_weapons_tab()
+
+
+## Objets du sac à afficher (sans les poussières, rangées dans leur onglet), selon le filtre choisi.
+func _bag_ids() -> Array:
+	var ids: Array = []
+	var allowed: Array = []
+	for entry in BAG_FILTERS:
+		if entry[0] == _bag_filter:
+			allowed = entry[2]
+	for id in player.inventory.items:
+		if player.inventory.count(id) <= 0:
+			continue
+		var t: String = GameData.ITEMS.get(id, {}).get("type", "")
+		if t == "Poussière":
+			continue
+		if _bag_filter == "misc":
+			var known := false
+			for entry in BAG_FILTERS:
+				if (entry[2] as Array).has(t):
+					known = true
+			if known:
+				continue
+		elif not allowed.is_empty() and not allowed.has(t):
+			continue
+		ids.append(id)
+	ids.sort_custom(func(a, b): return _sort_key(a) < _sort_key(b))
+	return ids
 
 
 func _fill_grid(grid: GridContainer, inv: Inventory, first := 0, hide_types: Array = []) -> void:
@@ -930,14 +997,26 @@ func _sort_key(id: String) -> String:
 
 
 func _refresh_stats() -> void:
-	if _stats_label == null:
+	if _inv_stats == null:
 		return
 	_inv_subtitle.text = "%s · Niveau %d · %d / %d XP" % [GameData.hero_name(GameData.selected_hero), player.level, player.xp, player.xp_needed()]
-	var g := TEXT_DIM.to_html(false)
-	_stats_label.text = "[center][color=#ff6a5a]♥[/color] [color=#%s]Vie[/color] %d/%d   [color=#6a8cff]◆[/color] [color=#%s]Mana[/color] %d/%d   [color=#e0b060]⚔[/color] [color=#%s]Dégâts[/color] %d\n[color=#%s]Critique[/color] %d %%   [color=#%s]Vitesse[/color] %.1f   [color=#%s]Bouclier[/color] %d[/center]" % [
-		g, roundi(player.health.current), roundi(player.health.max_health),
-		g, roundi(player.mana), roundi(player.max_mana),
-		g, roundi(player.get_damage()), g, roundi(player.crit_chance() * 100), g, player.move_speed * player.speed_multiplier(), g, roundi(player.shield)]
+	_inv_level_badge.text = str(player.level)
+	_inv_xp_bar.value = float(player.xp) / maxf(1.0, player.xp_needed()) * 100.0
+	_clear(_inv_money)
+	_inv_money.add_child(_pill("◉ %s argent" % _thousands(player.silver), Color(0.85, 0.85, 0.9)))
+	_inv_money.add_child(_pill("✦ %s or" % _thousands(player.gold), GOLD))
+	_clear(_inv_stats)
+	var spd := player.attack_speed() if player.has_method("attack_speed") else 1.0
+	for t in [["♥", "Vie", "%d / %d" % [roundi(player.health.current), roundi(player.health.max_health)], Color(1.0, 0.42, 0.38)],
+			["◆", "Mana", "%d / %d" % [roundi(player.mana), roundi(player.max_mana)], Color(0.45, 0.6, 1.0)],
+			["⚔", "Dégâts", str(roundi(player.get_damage())), Color(0.95, 0.72, 0.4)],
+			["✦", "Critique", "%d %%" % roundi(player.crit_chance() * 100), Color(1.0, 0.85, 0.4)],
+			["»", "Vitesse d'attaque", "%d %%" % roundi(spd * 100), Color(0.6, 1.0, 0.8)],
+			["➶", "Déplacement", "%.1f" % (player.move_speed * player.speed_multiplier()), Color(0.75, 0.9, 1.0)],
+			["⛨", "Réduction", "%d %%" % roundi((1.0 - player.damage_taken_multiplier()) * 100), Color(0.7, 0.8, 1.0)],
+			["◈", "Bouclier", str(roundi(player.shield)), Color(1.0, 0.9, 0.55)]]:
+		var tile := _stat_tile(t[0], t[1], t[2], t[3])
+		_inv_stats.add_child(tile)
 	var used := 0
 	for id in player.inventory.items:
 		if player.inventory.count(id) > 0 and GameData.ITEMS.get(id, {}).get("type", "") != "Poussière":
@@ -945,6 +1024,210 @@ func _refresh_stats() -> void:
 	_bag_count.text = "%d / %d emplacements" % [used, BAG_SLOTS]
 	if _preview:
 		_preview.show_weapon(player.equipment["weapon"] != "")
+		_preview.set_weapon(player.active_weapon())
+	_refresh_inv_weapon_card()
+
+
+## Petite carte de l'arme de classe équipée (colonne de gauche).
+func _refresh_inv_weapon_card() -> void:
+	if _inv_weapon_card == null:
+		return
+	_clear(_inv_weapon_card)
+	var w := player.active_weapon()
+	if w == "":
+		var none := _label("Aucune arme de classe équipée. Onglet « Armes » pour voir les six armes de ton héros.", 12, TEXT_DIM)
+		none.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inv_weapon_card.add_child(none)
+		return
+	_inv_weapon_card.add_child(_weapon_progress_row(w, true))
+
+
+## Ligne « icône, nom, rang, niveau et barre d'expérience » d'une arme de classe.
+func _weapon_progress_row(w: String, compact: bool) -> Control:
+	var lvl := player.weapon_level(w)
+	var tint := Arsenal.color(w)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var cell := _make_slot(Vector2(56, 56) if compact else Vector2(76, 76))
+	_fill_slot(cell, w, 0)
+	var cs := _slot_style(tint, true)
+	cs.set_border_width_all(2)
+	cell.add_theme_stylebox_override("panel", cs)
+	cell.mouse_filter = Control.MOUSE_FILTER_STOP
+	_attach_item_tooltip(cell)
+	row.add_child(cell)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 2)
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 8)
+	var title := _label(GameData.item_name(w), 16 if compact else 18, tint.lightened(0.25))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_row.add_child(title)
+	name_row.add_child(_pill("%s · %s" % [Arsenal.element_name(w), Arsenal.rank_name(lvl)], Arsenal.rank_color(lvl)))
+	v.add_child(name_row)
+	var bar_row := HBoxContainer.new()
+	bar_row.add_theme_constant_override("separation", 8)
+	bar_row.add_child(_label("Niv. %d" % lvl, 13, TEXT))
+	var bar := ProgressBar.new()
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(0, 8)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
+	var fill := _flat_style(Arsenal.rank_color(lvl))
+	bar.add_theme_stylebox_override("fill", fill)
+	bar.max_value = 1.0
+	bar.step = 0.001
+	bar.value = 1.0 if lvl >= Arsenal.MAX_LEVEL else float(player.weapon_xp(w)) / Arsenal.xp_to_next(lvl)
+	bar_row.add_child(bar)
+	bar_row.add_child(_label("MAX" if lvl >= Arsenal.MAX_LEVEL else "%d / %d" % [player.weapon_xp(w), Arsenal.xp_to_next(lvl)], 11, TEXT_DIM))
+	v.add_child(bar_row)
+	var skill_id: String = GameData.ITEMS[w].get("weapon_skill", "")
+	if skill_id != "":
+		var sk: Dictionary = ClassData.SKILLS[skill_id]
+		var srow := HBoxContainer.new()
+		srow.add_theme_constant_override("separation", 6)
+		var icon := SkillIcon.new()
+		icon.custom_minimum_size = Vector2(22, 22)
+		icon.setup(sk["glyph"], sk["color"])
+		srow.add_child(icon)
+		srow.add_child(_label("%s  ·  +%d %% de dégâts" % [sk["name"], roundi((Arsenal.damage_mult(lvl) - 1.0) * 100)], 12, TEXT_DIM))
+		v.add_child(srow)
+	row.add_child(v)
+	return row
+
+
+## Onglet « Armes » : les six armes de la classe, leur niveau, leur compétence et comment les obtenir.
+func _refresh_weapons_tab() -> void:
+	_clear(_weapons_list)
+	var intro := _label("Chaque arme a sa propre compétence (clic droit) et monte jusqu'au niveau 100 en combattant : +1,2 % de dégâts par niveau, et un rang tous les 25 niveaux (recharge plus rapide, lueur de l'arme).", 12, TEXT_DIM)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_weapons_list.add_child(intro)
+	var l := Arsenal.list(GameData.selected_hero)
+	for i in l.size():
+		_weapons_list.add_child(_weapon_card(l[i]["id"], i))
+
+
+func _weapon_card(w: String, index: int) -> PanelContainer:
+	var item: Dictionary = GameData.ITEMS[w]
+	var tint := Arsenal.color(w)
+	var equipped: bool = player.equipment["weapon"] == w
+	var in_bag := player.inventory.count(w) > 0
+	var in_bank := player.bank.count(w) > 0
+	var owned := equipped or in_bag or in_bank
+	var card := PanelContainer.new()
+	var st := _flat_style(Color(0.1, 0.085, 0.07, 0.98) if owned else Color(0.06, 0.055, 0.05, 0.96), 10.0)
+	st.border_color = GOLD if equipped else (Color(tint, 0.55) if owned else Color(0.26, 0.22, 0.18))
+	st.set_border_width_all(2 if equipped else 1)
+	st.set_corner_radius_all(6)
+	card.add_theme_stylebox_override("panel", st)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+	v.add_child(_weapon_progress_row(w, false))
+	var desc := _label(String(item.get("desc", "")), 12, TEXT_DIM)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(desc)
+	var skill_id: String = item.get("weapon_skill", "")
+	if skill_id != "":
+		var sk: Dictionary = ClassData.SKILLS[skill_id]
+		var sdesc := _label("Compétence · %s : %s" % [sk["name"], sk["desc"]], 12, Color(sk["color"]).lightened(0.35))
+		sdesc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(sdesc)
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 8)
+	var stats := "⚔ %d dégâts" % roundi(float(item.get("damage", 0.0)))
+	if item.has("max_health"):
+		stats += "  ·  ♥ +%d vie" % roundi(float(item["max_health"]))
+	if item.has("speed"):
+		stats += "  ·  ➶ +%.1f vitesse" % float(item["speed"])
+	var req := int(item.get("level_req", 1))
+	var status := _label(stats, 12, TEXT)
+	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	foot.add_child(status)
+	if equipped:
+		foot.add_child(_pill("Équipée", GOOD))
+	elif in_bag:
+		var b := _button("Équiper", func():
+			player.equip(w)
+			Sfx.play("equip")
+			_refresh_weapons_tab(), Vector2(110, 30), true)
+		b.disabled = player.level < req
+		if b.disabled:
+			b.text = "Niveau %d" % req
+		foot.add_child(b)
+	elif in_bank:
+		foot.add_child(_pill("Au coffre de la banque", TEXT_DIM))
+	elif index == 0:
+		foot.add_child(_pill("Quête de classe chez Brann", GOLD))
+	else:
+		var recipe := GameData.get_recipe(w)
+		var need := "Forge de Brann · niveau %d\n%s" % [req, GameData.describe_inputs(recipe.get("inputs", {}))]
+		var lab := _label(need, 11, Color(0.95, 0.75, 0.45) if player.level >= req else TEXT_DIM)
+		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lab.custom_minimum_size.x = 210
+		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		foot.add_child(lab)
+	v.add_child(foot)
+	return card
+
+
+## Fiche de l'objet choisi dans le sac : icône, description complète et actions.
+func _refresh_item_detail() -> void:
+	if _item_detail == null:
+		return
+	_clear(_item_detail)
+	var id := _bag_selected
+	if id == "" or _inv_compact:
+		_item_detail.visible = not _inv_compact
+		var empty := _label("Choisis un objet pour voir ses détails.", 13, TEXT_DIM)
+		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_item_detail.add_child(empty)
+		return
+	_item_detail.visible = true
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	_item_detail.add_child(row)
+	var cell := _make_slot(Vector2(72, 72))
+	_fill_slot(cell, id, player.inventory.count(id))
+	cell.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(cell)
+	var text := RichTextLabel.new()
+	text.bbcode_enabled = true
+	text.fit_content = false
+	text.scroll_active = true
+	text.custom_minimum_size = Vector2(0, 108)
+	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text.add_theme_font_size_override("normal_font_size", 12)
+	text.add_theme_color_override("default_color", TEXT)
+	text.text = _item_tooltip(id)
+	row.add_child(text)
+	var actions := VBoxContainer.new()
+	actions.add_theme_constant_override("separation", 6)
+	actions.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var verb := _item_action_name(id)
+	if verb != "":
+		actions.add_child(_button(verb, func(): _item_action(id), Vector2(120, 32), true))
+	row.add_child(actions)
+
+
+func _item_action_name(id: String) -> String:
+	if GameData.item_slot(id) != "":
+		return "Équiper"
+	if GameData.ITEMS.get(id, {}).has("use"):
+		return "Utiliser"
+	return ""
+
+
+func _item_action(id: String) -> void:
+	if GameData.item_slot(id) != "":
+		player.equip(id)
+		Sfx.play("equip")
+	elif GameData.ITEMS.get(id, {}).has("use"):
+		player.use_item(id)
+	_hide_tooltip()
 
 
 func _on_bag_clicked(cell: Control, button: int) -> void:
@@ -955,10 +1238,16 @@ func _on_bag_clicked(cell: Control, button: int) -> void:
 		player.deposit(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
 	elif _store_open():
 		player.island_store_deposit(id, 1 if button == MOUSE_BUTTON_RIGHT else 0)
-	elif GameData.item_slot(id) != "":
-		player.equip(id)
-	elif GameData.ITEMS[id].has("use"):
-		player.use_item(id)
+	elif button == MOUSE_BUTTON_RIGHT:
+		_item_action(id)
+	else:
+		var now := Time.get_ticks_msec()
+		if id == _bag_selected and now - _bag_click_ms < 380:
+			_item_action(id)
+		_bag_selected = id
+		_bag_click_ms = now
+		Sfx.play("click", -10.0)
+		_refresh_inventory()
 	_hide_tooltip()
 
 
@@ -2441,72 +2730,111 @@ func _on_slot_hover(kind: String, key_text: String) -> void:
 
 
 func _build_inventory() -> void:
-	# Fenêtre collée au bord droit de l'écran, comme dans Albion Online
+	# Grande fenêtre à droite de l'écran : le héros et ses statistiques à gauche, le sac à droite.
+	# Avec la banque ou un coffre d'île ouverts, seule la colonne du sac reste (mode compact).
 	_inventory_window = PanelContainer.new()
 	_inventory_window.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
 	_inventory_window.anchor_left = 1.0
-	_inventory_window.offset_left = -INV_WIDTH - 12
 	_inventory_window.offset_right = -12
 	_inventory_window.offset_top = 12
-	_inventory_window.offset_bottom = -262
-	var frame := _frame_style(12.0)
-	frame.bg_color = Color(0.07, 0.06, 0.055, 0.97)
+	var frame := _frame_style(14.0)
+	frame.bg_color = Color(0.065, 0.058, 0.052, 0.98)
 	frame.border_color = OrnateFrame.BRONZE
 	frame.set_border_width_all(2)
-	frame.set_corner_radius_all(4)
+	frame.set_corner_radius_all(5)
 	_inventory_window.add_theme_stylebox_override("panel", frame)
 	_inventory_window.visible = false
+	_inventory_window.visibility_changed.connect(func():
+		if _inventory_window.visible:
+			_set_inv_compact(_bank_window.visible or _store_open()))
 	root.add_child(_inventory_window)
 	var body := VBoxContainer.new()
 	body.name = "Body"
-	body.add_theme_constant_override("separation", 8)
+	body.add_theme_constant_override("separation", 10)
 	_inventory_window.add_child(body)
 
-	# En-tête : nom du héros, classe et niveau
+	# En-tête : nom, titre, classe et niveau ; monnaies ; fermer
 	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 10)
+	var crest := PanelContainer.new()
+	var crest_style := _flat_style(Color(0.12, 0.09, 0.06), 0.0)
+	crest_style.border_color = GOLD
+	crest_style.set_border_width_all(2)
+	crest_style.set_corner_radius_all(22)
+	crest.add_theme_stylebox_override("panel", crest_style)
+	crest.custom_minimum_size = Vector2(44, 44)
+	_inv_level_badge = _outlined(_label("1", 20, Color(0.98, 0.86, 0.6)))
+	_inv_level_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_inv_level_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	crest.add_child(_inv_level_badge)
+	header.add_child(crest)
 	var titles := VBoxContainer.new()
 	titles.add_theme_constant_override("separation", -2)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	titles.add_child(_outlined(_label(GameData.player_name, 22, Color(0.98, 0.86, 0.6))))
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 10)
+	name_row.add_child(_outlined(_label(GameData.player_name, 22, Color(0.98, 0.86, 0.6))))
 	_inv_title = _label("", 13, Color(0.95, 0.8, 0.55))
-	titles.add_child(_inv_title)
+	_inv_title.size_flags_vertical = Control.SIZE_SHRINK_END
+	name_row.add_child(_inv_title)
+	titles.add_child(name_row)
 	_inv_subtitle = _label("", 13, TEXT_DIM)
 	titles.add_child(_inv_subtitle)
+	_inv_xp_bar = ProgressBar.new()
+	_inv_xp_bar.show_percentage = false
+	_inv_xp_bar.custom_minimum_size = Vector2(260, 5)
+	_inv_xp_bar.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_inv_xp_bar.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
+	_inv_xp_bar.add_theme_stylebox_override("fill", _flat_style(Color(0.62, 0.45, 0.95)))
+	titles.add_child(_inv_xp_bar)
 	header.add_child(titles)
+	_inv_money = HBoxContainer.new()
+	_inv_money.add_theme_constant_override("separation", 6)
+	_inv_money.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	header.add_child(_inv_money)
 	header.add_child(_close_button(func():
 		_inventory_window.visible = false
 		_hide_tooltip()))
 	body.add_child(header)
 	body.add_child(_separator())
-	_add_chrome(_inventory_window, 12.0)
+	_add_chrome(_inventory_window, 14.0)
 
-	# Poupée : emplacements à gauche et à droite, le héros en 3D au centre
+	var columns := HBoxContainer.new()
+	columns.add_theme_constant_override("separation", 14)
+	columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(columns)
+
+	# --- Colonne gauche : poupée, statistiques, passifs, arme de classe ---
+	_inv_left = VBoxContainer.new()
+	_inv_left.custom_minimum_size.x = INV_LEFT
+	_inv_left.add_theme_constant_override("separation", 10)
+	columns.add_child(_inv_left)
 	var doll := HBoxContainer.new()
-	doll.add_theme_constant_override("separation", 10)
+	doll.add_theme_constant_override("separation", 8)
 	doll.alignment = BoxContainer.ALIGNMENT_CENTER
-	body.add_child(doll)
-	_inv_doll_parts.append(doll)
+	_inv_left.add_child(doll)
 	var left := VBoxContainer.new()
-	left.add_theme_constant_override("separation", 10)
+	left.add_theme_constant_override("separation", 8)
 	left.alignment = BoxContainer.ALIGNMENT_CENTER
 	var right := VBoxContainer.new()
-	right.add_theme_constant_override("separation", 10)
+	right.add_theme_constant_override("separation", 8)
 	right.alignment = BoxContainer.ALIGNMENT_CENTER
 	doll.add_child(left)
 	var stage := Panel.new()
-	stage.custom_minimum_size = Vector2(INV_WIDTH - 2 * 62 - 50, 216)
-	var stage_style := _flat_style(Color(0.035, 0.032, 0.035))
+	stage.custom_minimum_size = Vector2(INV_LEFT - 2 * 64 - 24, 236)
+	var stage_style := _flat_style(Color(0.03, 0.028, 0.03))
 	stage_style.border_color = OrnateFrame.BRONZE_DARK
 	stage_style.set_border_width_all(1)
+	stage_style.set_corner_radius_all(4)
 	stage.add_theme_stylebox_override("panel", stage_style)
 	var glow := TextureRect.new()
 	var gradient := Gradient.new()
-	gradient.set_color(0, Color(0.32, 0.27, 0.22, 0.55))
+	gradient.set_color(0, Color(0.36, 0.29, 0.2, 0.6))
 	gradient.set_color(1, Color(0, 0, 0, 0))
 	var glow_tex := GradientTexture2D.new()
 	glow_tex.gradient = gradient
 	glow_tex.fill = GradientTexture2D.FILL_RADIAL
-	glow_tex.fill_from = Vector2(0.5, 0.55)
+	glow_tex.fill_from = Vector2(0.5, 0.6)
 	glow_tex.fill_to = Vector2(0.5, 0.0)
 	glow.texture = glow_tex
 	glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2526,7 +2854,7 @@ func _build_inventory() -> void:
 	doll.add_child(stage)
 	doll.add_child(right)
 	for slot in ["head", "armor", "feet", "weapon", "offhand", "mount"]:
-		var cell := _make_slot(Vector2(56, 56))
+		var cell := _make_slot(Vector2(60, 60))
 		cell.mouse_filter = Control.MOUSE_FILTER_STOP
 		var slot_name: String = slot
 		cell.gui_input.connect(func(event: InputEvent):
@@ -2535,24 +2863,17 @@ func _build_inventory() -> void:
 		_attach_item_tooltip(cell)
 		(left if slot in ["head", "armor", "feet"] else right).add_child(cell)
 		_equip_slots[slot] = cell
-
-	# Statistiques en deux lignes sous le héros
-	_stats_label = RichTextLabel.new()
-	_stats_label.bbcode_enabled = true
-	_stats_label.fit_content = true
-	_stats_label.scroll_active = false
-	_stats_label.add_theme_font_size_override("normal_font_size", 13)
-	_stats_label.add_theme_color_override("default_color", TEXT)
-	_stats_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	body.add_child(_stats_label)
-	_inv_doll_parts.append(_stats_label)
-
+	_inv_left.add_child(_section_title("Statistiques"))
+	_inv_stats = GridContainer.new()
+	_inv_stats.columns = 2
+	_inv_stats.add_theme_constant_override("h_separation", 6)
+	_inv_stats.add_theme_constant_override("v_separation", 6)
+	_inv_left.add_child(_inv_stats)
 	# Les trois passifs de la classe (survol = description)
-	var passive_row := HBoxContainer.new()
-	passive_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	passive_row.add_theme_constant_override("separation", 6)
-	body.add_child(passive_row)
-	_inv_doll_parts.append(passive_row)
+	var passive_row := HFlowContainer.new()
+	passive_row.add_theme_constant_override("h_separation", 6)
+	passive_row.add_theme_constant_override("v_separation", 4)
+	_inv_left.add_child(passive_row)
 	for passive in ClassData.PASSIVES.get(GameData.selected_hero, []):
 		var badge := PanelContainer.new()
 		var badge_style := _flat_style(Color(0.09, 0.075, 0.06, 0.95))
@@ -2571,25 +2892,46 @@ func _build_inventory() -> void:
 		badge.mouse_entered.connect(func(): _show_tooltip(text))
 		badge.mouse_exited.connect(_hide_tooltip)
 		passive_row.add_child(badge)
+	_inv_left.add_child(_section_title("Arme de classe"))
+	_inv_weapon_card = VBoxContainer.new()
+	_inv_left.add_child(_inv_weapon_card)
 
-	# Onglets : Sac, Skins, Titres
+	# --- Colonne droite : onglets ---
+	var side := VBoxContainer.new()
+	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	side.custom_minimum_size.x = INV_WIDTH - 28
+	side.clip_contents = true
+	side.add_theme_constant_override("separation", 8)
+	columns.add_child(side)
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 4)
-	for entry in [["bag", "Sac"], ["gems", "Gemmes"], ["dust", "Poussières"], ["skins", "Skins"], ["titles", "Titres"]]:
+	for entry in [["bag", "Sac"], ["weapons", "Armes"], ["gems", "Gemmes"], ["dust", "Poussières"], ["skins", "Skins"], ["titles", "Titres"]]:
 		var tab_id: String = entry[0]
-		var tab := _button(entry[1], func(): _set_inv_tab(tab_id), Vector2(0, 30))
+		var tab := _button(entry[1], func(): _set_inv_tab(tab_id), Vector2(0, 32))
 		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tab.add_theme_font_size_override("font_size", 13)
 		tabs.add_child(tab)
 		_inv_tab_buttons[tab_id] = tab
-	body.add_child(tabs)
+	side.add_child(tabs)
 
-	# Sac
+	# Sac : filtres, poids, grille, fiche de l'objet choisi
 	var bag_view := VBoxContainer.new()
 	bag_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	bag_view.add_theme_constant_override("separation", 6)
+	bag_view.add_theme_constant_override("separation", 7)
 	_bag_view = bag_view
-	body.add_child(bag_view)
+	side.add_child(bag_view)
+	var chips := HBoxContainer.new()
+	chips.add_theme_constant_override("separation", 4)
+	for entry in BAG_FILTERS:
+		var f: String = entry[0]
+		var chip := _button(entry[1], func():
+			_bag_filter = f
+			_refresh_inventory(), Vector2(0, 26))
+		chip.add_theme_font_size_override("font_size", 12)
+		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		chips.add_child(chip)
+		_bag_filter_buttons[f] = chip
+	bag_view.add_child(chips)
 	var bag_head := HBoxContainer.new()
 	_weight_label = _label("", 13, TEXT)
 	_weight_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2599,7 +2941,7 @@ func _build_inventory() -> void:
 	bag_view.add_child(bag_head)
 	_weight_bar = ProgressBar.new()
 	_weight_bar.show_percentage = false
-	_weight_bar.custom_minimum_size = Vector2(0, 8)
+	_weight_bar.custom_minimum_size = Vector2(0, 7)
 	_weight_bar.max_value = 1.5
 	_weight_bar.step = 0.001
 	_weight_bar.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
@@ -2617,7 +2959,29 @@ func _build_inventory() -> void:
 	center.add_child(_bag_grid)
 	scroll.add_child(center)
 	bag_view.add_child(scroll)
-	bag_view.add_child(_label("Clic : équiper, boire ou ranger au coffre · clic droit : un seul", 11, TEXT_DIM))
+	# Fiche de l'objet sélectionné
+	_item_detail = PanelContainer.new()
+	var detail_style := _flat_style(Color(0.09, 0.078, 0.066, 0.97), 10.0)
+	detail_style.border_color = OrnateFrame.BRONZE_DARK
+	detail_style.set_border_width_all(1)
+	detail_style.set_corner_radius_all(5)
+	_item_detail.add_theme_stylebox_override("panel", detail_style)
+	_item_detail.custom_minimum_size.y = 128
+	bag_view.add_child(_item_detail)
+	_inv_hint = _label("Clic : détails · double-clic : équiper ou utiliser · clic droit : action rapide", 11, TEXT_DIM)
+	bag_view.add_child(_inv_hint)
+
+	# Armes de classe : les six armes du héros
+	var weapons_scroll := ScrollContainer.new()
+	weapons_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	weapons_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_weapons_list = VBoxContainer.new()
+	_weapons_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weapons_list.add_theme_constant_override("separation", 8)
+	weapons_scroll.add_child(_weapons_list)
+	weapons_scroll.visible = false
+	_weapons_view = weapons_scroll
+	side.add_child(weapons_scroll)
 
 	# Collection : skins et titres
 	var coll_scroll := ScrollContainer.new()
@@ -2629,29 +2993,45 @@ func _build_inventory() -> void:
 	coll_scroll.add_child(_collection_list)
 	coll_scroll.visible = false
 	_collection_view = coll_scroll
-	body.add_child(coll_scroll)
-	_build_inventory_gem_tabs(body)
+	side.add_child(coll_scroll)
+	_build_inventory_gem_tabs(side)
+	_set_inv_compact(false)
 	_set_inv_tab("bag")
+
+
+## Mode compact (banque, coffre d'île) : seule la colonne du sac reste, collée au bord droit.
+func _set_inv_compact(compact: bool) -> void:
+	_inv_compact = compact
+	if _inv_left:
+		_inv_left.visible = not compact
+	_inventory_window.offset_left = -(INV_WIDTH if compact else INV_FULL) - 12
+	_inventory_window.offset_bottom = -262 if compact else -164
 
 
 func _set_inv_tab(tab: String) -> void:
 	_inv_tab = tab
 	_bag_view.visible = tab == "bag"
+	_weapons_view.visible = tab == "weapons"
 	_collection_view.visible = tab == "skins" or tab == "titles"
 	if _gem_view:
 		_gem_view.visible = tab == "gems"
 		_dust_view.visible = tab == "dust"
-	for part in _inv_doll_parts:
-		(part as Control).visible = tab != "gems" and tab != "dust"
 	for id in _inv_tab_buttons:
-		var b: Button = _inv_tab_buttons[id]
-		b.modulate = Color.WHITE if id == tab else Color(0.6, 0.6, 0.6)
+		_style_tab(_inv_tab_buttons[id], id == tab)
 	if tab == "skins" or tab == "titles":
 		_refresh_collection()
 	elif tab == "gems":
 		_refresh_gem_tab()
 	elif tab == "dust":
 		_refresh_dust_tab()
+	elif tab == "weapons":
+		_refresh_weapons_tab()
+
+
+## Onglet : doré quand il est actif, sobre sinon.
+func _style_tab(b: Button, active: bool) -> void:
+	b.modulate = Color.WHITE if active else Color(0.62, 0.6, 0.58)
+	b.add_theme_color_override("font_color", Color(1.0, 0.9, 0.65) if active else TEXT_DIM)
 
 
 func _refresh_weight() -> void:
@@ -3981,7 +4361,7 @@ func _gem_cell(gem: Dictionary, cell: float, element: String, big: bool) -> Pane
 	return slot
 
 
-func _build_inventory_gem_tabs(body: VBoxContainer) -> void:
+func _build_inventory_gem_tabs(body: Container) -> void:
 	_gem_view = ScrollContainer.new()
 	_gem_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_gem_view.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -4779,3 +5159,65 @@ func _skill_card(skill: Dictionary, key: String, tag: String, equipped: bool, un
 	h.add_child(v)
 	card.add_child(h)
 	return card
+
+
+# --- À terre : compte à rebours avant de se relever ; immunité ensuite ---------------------
+
+var _down_panel: PanelContainer
+var _down_title: Label
+var _down_sub: Label
+var _down_bar: ProgressBar
+
+
+func _build_down_overlay() -> void:
+	_down_panel = PanelContainer.new()
+	var st := _flat_style(Color(0.06, 0.04, 0.04, 0.82), 14.0)
+	st.border_color = Color(0.75, 0.3, 0.25)
+	st.set_border_width_all(2)
+	st.set_corner_radius_all(6)
+	_down_panel.add_theme_stylebox_override("panel", st)
+	_down_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_down_panel.offset_left = -190
+	_down_panel.offset_right = 190
+	_down_panel.offset_top = 250
+	_down_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	_down_title = _outlined(_label("À TERRE", 28, Color(1.0, 0.55, 0.45)))
+	_down_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_down_title)
+	_down_sub = _label("", 14, TEXT)
+	_down_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_down_sub)
+	_down_bar = ProgressBar.new()
+	_down_bar.show_percentage = false
+	_down_bar.custom_minimum_size = Vector2(0, 8)
+	_down_bar.max_value = 1.0
+	_down_bar.step = 0.001
+	_down_bar.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
+	_down_bar.add_theme_stylebox_override("fill", _flat_style(Color(1.0, 0.82, 0.4)))
+	v.add_child(_down_bar)
+	_down_panel.add_child(v)
+	_down_panel.visible = false
+	root.add_child(_down_panel)
+
+
+func _update_down_overlay() -> void:
+	if _down_panel == null:
+		_build_down_overlay()
+	if player.is_dead() and player.down_time_left() > 0.0:
+		_down_panel.visible = true
+		var left := player.down_time_left()
+		_down_title.text = "À TERRE"
+		_down_title.add_theme_color_override("font_color", Color(1.0, 0.55, 0.45))
+		_down_sub.text = "Tu te relèves dans %.1f s · ta vie remonte" % left
+		_down_bar.visible = true
+		_down_bar.value = 1.0 - left / Player.DOWN_TIME
+	elif player.is_immune():
+		_down_panel.visible = true
+		_down_title.text = "IMMUNISÉ"
+		_down_title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.45))
+		_down_sub.text = "Les ennemis t'ignorent jusqu'à ta prochaine attaque"
+		_down_bar.visible = false
+	else:
+		_down_panel.visible = false

@@ -116,6 +116,43 @@ func _draw() -> void:
 					draw_line(c + Vector2(side * r * 0.1, -r * 0.1 + i * r * 0.15),
 						c + Vector2(side * r * (0.65 - i * 0.12), -r * (0.45 - i * 0.12)), fg if i == 0 else accent, w)
 			draw_circle(c + Vector2(0, -r * 0.05), r * 0.14, fg)
+		"bolt":
+			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.12, -r * 0.68), c + Vector2(-r * 0.38, r * 0.08),
+				c + Vector2(-r * 0.04, r * 0.08), c + Vector2(-r * 0.16, r * 0.68), c + Vector2(r * 0.4, -r * 0.12),
+				c + Vector2(r * 0.04, -r * 0.12)]), fg)
+			draw_line(c + Vector2(-r * 0.62, -r * 0.4), c + Vector2(-r * 0.4, -r * 0.55), accent, w * 0.7)
+			draw_line(c + Vector2(r * 0.45, r * 0.5), c + Vector2(r * 0.62, r * 0.3), accent, w * 0.7)
+		"wind":
+			for i in 3:
+				var y := (i - 1) * r * 0.32
+				var ln := r * (0.9 - 0.2 * absf(i - 1))
+				draw_line(c + Vector2(-ln * 0.6, y), c + Vector2(ln * 0.35, y), fg if i == 1 else accent, w)
+				draw_arc(c + Vector2(ln * 0.35, y - r * 0.12), r * 0.12, -PI * 0.5, PI * 0.9, 10, fg if i == 1 else accent, w)
+		"leaf":
+			var pts := PackedVector2Array()
+			for i in 17:
+				var t := i / 16.0
+				var a := lerpf(0.0, TAU, t)
+				pts.append(c + Vector2(sin(a) * r * 0.32 * (1.0 if a < PI else -1.0) * absf(sin(a * 0.5)) * 1.6, -cos(a * 0.5) * r * 0.62))
+			draw_colored_polygon(pts, fg)
+			draw_line(c + Vector2(0, -r * 0.55), c + Vector2(0, r * 0.7), accent.darkened(0.3), w * 0.8)
+		"moon":
+			draw_circle(c, r * 0.55, fg)
+			draw_circle(c + Vector2(r * 0.25, -r * 0.18), r * 0.48, color.darkened(0.45) if not dimmed else Color(0.25, 0.25, 0.27))
+			draw_circle(c + Vector2(r * 0.42, r * 0.38), r * 0.06, accent)
+		"rock":
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 0.6, r * 0.45), c + Vector2(-r * 0.42, -r * 0.2),
+				c + Vector2(-r * 0.08, -r * 0.55), c + Vector2(r * 0.4, -r * 0.35), c + Vector2(r * 0.62, r * 0.45)]), fg)
+			draw_line(c + Vector2(-r * 0.08, -r * 0.55), c + Vector2(r * 0.05, r * 0.45), accent.darkened(0.3), w * 0.7)
+			draw_line(c + Vector2(-r * 0.42, -r * 0.2), c + Vector2(r * 0.05, r * 0.05), accent.darkened(0.3), w * 0.6)
+		"wave":
+			for i in 2:
+				var y := (i - 0.5) * r * 0.45
+				var pts := PackedVector2Array()
+				for k in 13:
+					var t := k / 12.0
+					pts.append(c + Vector2(lerpf(-r * 0.65, r * 0.65, t), y + sin(t * TAU * 1.5) * r * 0.16))
+				draw_polyline(pts, fg if i == 0 else accent, w)
 		"roll":
 			draw_arc(c, r * 0.45, -PI * 0.2, PI * 1.4, 20, fg, w)
 			draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.55, -r * 0.15), c + Vector2(r * 0.2, -r * 0.35),

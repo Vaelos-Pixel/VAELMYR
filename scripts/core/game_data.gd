@@ -444,6 +444,8 @@ static func _build_items() -> Dictionary:
 		items["mount_" + id] = {"name": m["name"], "tier": m["tier"], "type": "Monture", "slot": "mount", "mount": id,
 			"carry": m["carry"], "desc": "%s\nVitesse +%d %% · charge +%d kg. Équipe-la, puis A pour monter en selle." % [
 				m["desc"], roundi(m["speed"] * 100), m["carry"]]}
+	# Armes de classe (six par héros) : voir Arsenal
+	items.merge(Arsenal.items(items), true)
 	return items
 
 
@@ -494,6 +496,7 @@ static func _build_recipes() -> Array:
 			list.append({"id": "%s_%d" % [base, t], "station": g["station"], "category": g["category"], "inputs": inputs,
 				"output": "%s_%d" % [base, t], "amount": 1, "time": 1.5 + 0.35 * t})
 	list.append_array(BASE_RECIPES)
+	list.append_array(Arsenal.recipes())
 	return list
 
 

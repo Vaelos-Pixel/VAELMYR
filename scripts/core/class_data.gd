@@ -48,7 +48,7 @@ const BASIC := {
 ## buff (effet sur soi), shield (bouclier), heal (soin), sanctuary (cercle de soin au sol),
 ## cleanse (purification + petit soin), mark (marque la cible), taunt (provocation), converge (attire et étourdit).
 ## fx : effets appliqués aux monstres touchés (voir Player.apply_hit).
-const SKILLS := {
+const BASE_SKILLS := {
 	# --- Gardien ---
 	"g_rmb": {"name": "Coup de Bouclier", "kind": "strike", "mana": 10.0, "cooldown": 4.0, "range": 2.5, "power": 1.15,
 		"fx": {"slow": [0.25, 2.0], "threat": 55}, "glyph": "shield", "color": Color(0.6, 0.78, 1.0),
@@ -233,6 +233,16 @@ const PASSIVES := {
 		{"name": "Résilience Pieuse", "desc": "-8 % de dégâts subis, ralentissements subis -25 %.", "mods": {"dr": 0.08}},
 	],
 }
+
+
+## Toutes les compétences : celles des classes et celles des armes (Arsenal.SKILLS).
+static var SKILLS := _all_skills()
+
+
+static func _all_skills() -> Dictionary:
+	var all := BASE_SKILLS.duplicate()
+	all.merge(Arsenal.SKILLS)
+	return all
 
 
 static func kit(hero: String) -> Dictionary:

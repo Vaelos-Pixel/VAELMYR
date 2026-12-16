@@ -355,6 +355,82 @@ func _run() -> void:
 	await process_frame
 	_check(hud._dungeon_window.visible and hud._dungeon_list.get_child_count() >= 6, "portail : la Tour de l'Ombre et les donjons")
 	hud._dungeon_window.visible = false
+
+	# --- Arsenal : six armes par classe, compétence propre, niveau 100 ---
+	var hero := GameData.selected_hero
+	_check(Arsenal.list(hero).size() == 6, "six armes pour la classe")
+	var n_class := 0
+	for id in GameData.ITEMS:
+		if Arsenal.is_class_weapon(id):
+			n_class += 1
+	_check(n_class == 36, "36 armes de classe au total")
+	var forge_n := 0
+	for r in GameData.RECIPES:
+		if r.get("category", "") == "Arme de héros":
+			forge_n += 1
+	_check(forge_n >= 30, "les nouvelles armes se forgent")
+	var wid: String = Arsenal.list(hero)[3]["id"]
+	var w_item: Dictionary = GameData.ITEMS[wid]
+	_check(ResourceLoader.exists("res://assets/models/weapons/%s.glb" % wid) and GameData.item_icon(wid) != null, "modèle 3D et icône de l'arme")
+	player.inventory.add(wid, 1)
+	player.level = 1
+	player.equip(wid)
+	_check(player.equipment["weapon"] != wid, "niveau requis pour équiper l'arme")
+	player.level = 30
+	player.equip(wid)
+	_check(player.equipment["weapon"] == wid and player.skill_for_key("rmb") == w_item["weapon_skill"], "l'arme équipée donne sa propre compétence (clic droit)")
+	var dmg1 := player.get_damage()
+	player.gain_weapon_xp(20000)
+	var wl := player.weapon_level(wid)
+	_check(wl > 1 and player.get_damage() > dmg1, "l'arme monte de niveau et frappe plus fort (niveau %d)" % wl)
+	player.gain_weapon_xp(99999999)
+	_check(player.weapon_level(wid) == Arsenal.MAX_LEVEL and Arsenal.rank_name(Arsenal.MAX_LEVEL) == "Mythique", "niveau 100 maximum, rang Mythique")
+	var w_save := player.to_save()
+	player.weapon_levels.clear()
+	player.load_save(w_save)
+	_check(player.weapon_level(wid) == Arsenal.MAX_LEVEL, "niveaux des armes sauvegardés")
+	hud.open_inventory_tab("weapons")
+	await process_frame
+	_check(hud._weapons_view.visible and hud._weapons_list.get_child_count() == 7, "inventaire : onglet Armes")
+	hud._set_inv_tab("bag")
+	hud._inventory_window.visible = false
+
+	# --- Vie hors combat, mort au sol, relève et immunité ---
+	player.god_mode = false
+	player.health.current = player.health.max_health * 0.4
+	player._since_hurt = 99.0
+	player._since_last_hit = 99.0
+	player._clear_target()
+	var low := player.health.current
+	for i in 60:
+		await physics_frame
+	_check(player.health.current > low, "la vie remonte hors combat")
+	player._since_hurt = 0.0
+	player.health.current = player.health.max_health * 0.4
+	low = player.health.current
+	for i in 30:
+		await physics_frame
+	_check(is_equal_approx(player.health.current, low), "pas de régénération en combat")
+	var spot := player.global_position
+	player.take_damage(999999.0)
+	await physics_frame
+	_check(player.is_dead() and player.down_time_left() > 4.0, "le héros tombe à terre")
+	await _wait_until(func() -> bool: return not player.is_dead(), 7.0)
+	_check(not player.is_dead() and player.global_position.distance_to(spot) < 1.0 and is_equal_approx(player.health.current, player.health.max_health),
+		"il se relève sur place avec toute sa vie")
+	_check(player.is_immune() and player.is_untargetable(), "immunisé après s'être relevé")
+	var hp := player.health.current
+	player.take_damage(50.0)
+	_check(is_equal_approx(player.health.current, hp), "immunisé : aucun dégât")
+	player.skill_cooldowns.clear()
+	player.mana = player.max_mana
+	for key in ["q", "w", "e", "rmb"]:
+		var kind: String = ClassData.SKILLS[player.skill_for_key(key)]["kind"]
+		if player.is_immune() and not kind in ["buff", "shield", "heal"]:
+			player.use_ability(key, player.global_position + Vector3(0, 0, -4))
+	_check(not player.is_immune(), "attaquer met fin à l'immunité")
+	_check(main.get_node_or_null("Player") == player, "la zone reste chargée à la mort")
+	player.level = 1
 	player.god_mode = false
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)

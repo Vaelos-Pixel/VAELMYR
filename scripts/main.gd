@@ -278,22 +278,9 @@ func _on_dungeon_finished(success: bool) -> void:
 
 
 func _on_player_died() -> void:
-	if zone != null:
-		# Mort dans une zone : on se réveille en ville, la zone est déchargée.
-		get_tree().create_timer(Player.RESPAWN_DELAY + 0.05).timeout.connect(func():
-			_unload_zone()
-			WorldMap.active = "town")
-	if dungeon != null:
-		# Mort dans le donjon : il est perdu, on se réveille en ville.
-		hud.on_dungeon_finished(false)
-		player.in_dungeon = ""
-		var lost := dungeon
-		dungeon = null
-		get_tree().create_timer(Player.RESPAWN_DELAY + 0.2).timeout.connect(func():
-			if is_instance_valid(lost):
-				lost.queue_free()
-			_set_dungeon_mood(null)
-			hud.on_dungeon_left())
+	# Le héros tombe à terre et se relève sur place après Player.DOWN_TIME (immunisé jusqu'à sa
+	# prochaine attaque) : la zone et le donjon restent chargés.
+	save_game()
 
 
 # --- Voyage entre la ville et les zones -----------------------------------------------

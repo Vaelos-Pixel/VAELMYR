@@ -10,6 +10,8 @@ var pivot: Node3D
 var hero: Node3D
 var anim: AnimationPlayer
 var _weapon_parts: Array[Node3D] = []
+var _weapon_default := {}
+var _weapon_id := ""
 var _dragging := false
 
 
@@ -92,6 +94,8 @@ func setup(hero_id: String) -> void:
 	GameData.hide_hero_tools(hero)
 	pivot.add_child(hero)
 	_weapon_parts.clear()
+	_weapon_default.clear()
+	_weapon_id = ""
 	for part in ["Weapon", "Offhand"]:
 		var node := hero.find_child(part, true, false) as Node3D
 		if node:
@@ -107,6 +111,34 @@ func setup(hero_id: String) -> void:
 func show_weapon(visible_weapon: bool) -> void:
 	for node in _weapon_parts:
 		node.visible = visible_weapon
+
+
+## Modèle de l'arme de classe équipée (les armes de l'Arsenal ont leur propre .glb).
+func set_weapon(id: String) -> void:
+	if id == _weapon_id:
+		return
+	_weapon_id = id
+	var path := "res://assets/models/weapons/%s.glb" % id
+	var inst: Node = null
+	if id != "" and Arsenal.index_of(id) > 0 and ResourceLoader.exists(path):
+		inst = (load(path) as PackedScene).instantiate()
+	for node in _weapon_parts:
+		var mi := node as MeshInstance3D
+		if mi == null:
+			continue
+		if not _weapon_default.has(node.name):
+			_weapon_default[node.name] = [mi.mesh, mi.skin]
+		var mesh: Mesh = _weapon_default[node.name][0]
+		var skin: Skin = _weapon_default[node.name][1]
+		if inst:
+			var src := inst.find_child(node.name, true, false) as MeshInstance3D
+			if src:
+				mesh = src.mesh
+				skin = src.skin
+		mi.mesh = mesh
+		mi.skin = skin
+	if inst:
+		inst.free()
 
 
 func _gui_input(event: InputEvent) -> void:

@@ -497,7 +497,7 @@ func _refresh_status_label() -> void:
 func _target_lost() -> bool:
 	if statuses.has("taunt") and _target != null and is_instance_valid(_target) and not _target.is_dead():
 		return false
-	return _target == null or not is_instance_valid(_target) or _target.is_dead() or _target.is_invisible() \
+	return _target == null or not is_instance_valid(_target) or _target.is_dead() or _target.is_untargetable() \
 		or _flat_distance(spawn_position) > LEASH_RADIUS \
 		or Vector2(_target.global_position.x, _target.global_position.z).length() < GameData.HUB_RADIUS - 2.0
 
@@ -575,7 +575,7 @@ func _update_windup(delta: float) -> void:
 
 func _look_for_players() -> void:
 	for player in get_tree().get_nodes_in_group("players"):
-		if player.is_dead() or player.is_invisible():
+		if player.is_dead() or player.is_untargetable():
 			continue
 		if Vector2(player.global_position.x, player.global_position.z).length() < GameData.HUB_RADIUS:
 			continue

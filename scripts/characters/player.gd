@@ -35,6 +35,9 @@ signal killed_mob(mob: Node)
 signal silver_changed(amount: int)
 signal stable_opened
 signal loot_received(loot: Dictionary)
+signal weapon_progress(id: String) ## expérience ou niveau d'une arme de classe
+signal downed(seconds: float) ## à terre : se relève tout seul après DOWN_TIME
+signal revived
 signal jeweler_opened ## Séraphine, la joaillière (atelier des gemmes)
 signal portal_used(portal: Node)
 signal mounts_changed
@@ -50,6 +53,9 @@ signal advent_changed
 const BASE_DAMAGE := 5.0
 const BASE_MAX_HEALTH := 100.0
 const RESPAWN_DELAY := 3.0
+const DOWN_TIME := 5.0 ## à terre, la vie remonte puis on se relève sur place
+const IMMUNE_MAX := 15.0 ## immunité après la relève (s'arrête dès qu'on attaque)
+const REGEN_DELAY := 5.0 ## hors combat depuis 5 s : la vie remonte
 const CRAFT_RANGE_BONUS := 1.2
 const BASE_MAX_MANA := 100.0
 const MANA_REGEN := 4.5 ## par seconde
@@ -162,6 +168,14 @@ var _nameplate: Label3D
 const NAMEPLATE_Y := 2.8 ## au-dessus du chapeau ; plus haut encore en selle
 var in_dungeon := "" ## identifiant du donjon en cours ("" = monde ouvert)
 var weapon_visuals: Array[Node3D] = []
+var weapon_levels := {} ## arme de classe -> {"level": 1..100, "xp": n}
+var _weapon_default := {} ## modèle d'origine des armes du héros : nom du nœud -> [mesh, skin]
+var _weapon_scenes := {}
+var _down_time := 0.0
+var _immune := 0.0
+var _getup_time := 0.0
+var _regen_shown := 0.0
+var _immune_bubble: MeshInstance3D
 var anim: AnimationPlayer
 @onready var collision: CollisionShape3D = $CollisionShape3D
 
@@ -254,6 +268,9 @@ func skill_set() -> Array:
 
 func skill_for_key(key: String) -> String:
 	if key == "rmb":
+		var w: String = equipment.get("weapon", "")
+		if w != "" and GameData.ITEMS.get(w, {}).has("weapon_skill"):
+			return GameData.ITEMS[w]["weapon_skill"]
 		return ClassData.kit(GameData.selected_hero)["rmb"]
 	var index := SKILL_KEYS.find(key)
 	if index < 0:
@@ -288,6 +305,9 @@ func skill_max_cooldown(skill_id: String) -> float:
 	var base: float = ClassData.SKILLS[skill_id]["cooldown"]
 	var per_skill: Variant = passive_value("skill_cdr")
 	var cut := passive("cdr") + (float(per_skill.get(skill_id, 0.0)) if per_skill is Dictionary else 0.0)
+	var w := active_weapon()
+	if w != "" and skill_id == GameData.ITEMS[w].get("weapon_skill", ""):
+		cut += Arsenal.RANK_CDR * Arsenal.rank(weapon_level(w))
 	return base * (1.0 - cut)
 
 
@@ -322,6 +342,7 @@ func use_ability(key: String, point: Variant = null, picked: Mob = null) -> bool
 	skill_cooldowns[skill_id] = skill_max_cooldown(skill_id)
 	if skill["kind"] != "buff" and skill["kind"] != "shield" and skill["kind"] != "heal":
 		_break_camouflage()
+		_end_immunity()
 	if picked and _target == null and skill["kind"] in ["strike", "shot", "shadowstrike", "mark", "taunt", "charge"]:
 		_target = picked
 	skill_used.emit(key)
@@ -1190,6 +1211,7 @@ func wear_skin(id: String) -> void:
 			anim.play("ride" if is_instance_valid(mounted) and anim.has_animation("ride") else "idle")
 		for node in weapon_visuals:
 			node.visible = equipment["weapon"] != ""
+		_apply_weapon_model()
 	collection_changed.emit()
 
 
@@ -1495,6 +1517,9 @@ func craft(recipe_id: String) -> bool:
 	if recipe.has("class") and recipe["class"] != GameData.selected_hero:
 		message.emit("Seul un %s peut faire forger cette arme." % GameData.hero_name(recipe["class"]))
 		return false
+	if level < int(recipe.get("level", 1)):
+		message.emit("Il faut être niveau %d pour forger %s." % [recipe["level"], GameData.item_name(recipe["output"])])
+		return false
 	if not is_near_station(recipe["station"]):
 		var st: Dictionary = GameData.STATIONS[recipe["station"]]
 		message.emit("Va %s (%s, %s) pour fabriquer ça." % [st["at"], st["npc"], st["where"]])
@@ -1568,6 +1593,10 @@ func equip(item_id: String) -> void:
 	var needed: String = GameData.ITEMS[item_id].get("class", "")
 	if needed != "" and needed != GameData.selected_hero:
 		message.emit("Cette arme est réservée au %s." % GameData.hero_name(needed))
+		return
+	var req := int(GameData.ITEMS[item_id].get("level_req", 1))
+	if level < req:
+		message.emit("Il faut être niveau %d pour manier %s." % [req, GameData.item_name(item_id)])
 		return
 	if not inventory.remove(item_id):
 		return
@@ -1669,6 +1698,7 @@ func xp_needed() -> int:
 
 
 func gain_xp(amount: int, from: Node = null) -> void:
+	gain_weapon_xp(amount)
 	if amount <= 0 or level >= GameData.MAX_LEVEL:
 		return
 	xp += amount
@@ -1685,6 +1715,122 @@ func gain_xp(amount: int, from: Node = null) -> void:
 		level_up.emit(level)
 		_update_quests()
 	xp_changed.emit(xp, xp_needed(), level)
+
+
+# --- Armes de classe : niveau 1 à 100 -------------------------------------------------
+
+## Arme de classe équipée ("" si aucune).
+func active_weapon() -> String:
+	var w: String = equipment.get("weapon", "")
+	return w if w != "" and GameData.ITEMS.get(w, {}).has("weapon_skill") else ""
+
+
+func weapon_level(id: String) -> int:
+	return int(weapon_levels.get(id, {}).get("level", 1))
+
+
+func weapon_xp(id: String) -> int:
+	return int(weapon_levels.get(id, {}).get("xp", 0))
+
+
+## Toutes les armes de classe que le héros possède (équipée, au sac ou au coffre).
+func owns_weapon(id: String) -> bool:
+	return equipment.get("weapon", "") == id or inventory.count(id) > 0 or bank.count(id) > 0
+
+
+## L'arme équipée gagne autant d'expérience que le héros (même au niveau maximum du héros).
+func gain_weapon_xp(amount: int) -> void:
+	var w := active_weapon()
+	if w == "" or amount <= 0:
+		return
+	var entry: Dictionary = weapon_levels.get(w, {"level": 1, "xp": 0})
+	if int(entry["level"]) >= Arsenal.MAX_LEVEL:
+		return
+	var old_rank := Arsenal.rank(int(entry["level"]))
+	entry["xp"] = int(entry["xp"]) + amount
+	var gained := false
+	while int(entry["level"]) < Arsenal.MAX_LEVEL and int(entry["xp"]) >= Arsenal.xp_to_next(int(entry["level"])):
+		entry["xp"] = int(entry["xp"]) - Arsenal.xp_to_next(int(entry["level"]))
+		entry["level"] = int(entry["level"]) + 1
+		gained = true
+	if int(entry["level"]) >= Arsenal.MAX_LEVEL:
+		entry["xp"] = 0
+	weapon_levels[w] = entry
+	if gained:
+		var lvl: int = entry["level"]
+		var tint := Arsenal.color(w)
+		FloatingText.spawn(self, "%s · niveau %d" % [GameData.item_name(w), lvl], tint.lightened(0.3), 1.3)
+		message.emit("%s passe au niveau %d : +%d %% de dégâts." % [GameData.item_name(w), lvl, roundi((Arsenal.damage_mult(lvl) - 1.0) * 100)])
+		if Arsenal.rank(lvl) > old_rank:
+			message.emit("%s devient %s ! Sa compétence se recharge plus vite." % [GameData.item_name(w), Arsenal.rank_name(lvl).to_lower()])
+			_celebrate_small(Arsenal.rank_color(lvl))
+		_apply_weapon_glow()
+		equipment_changed.emit()
+	weapon_progress.emit(w)
+
+
+## Modèle 3D de l'arme équipée : les armes de classe (sauf la première) ont leur propre .glb,
+## monté sur le même squelette que le héros.
+func _apply_weapon_model() -> void:
+	var id := active_weapon()
+	var scene: PackedScene = null
+	if id != "" and Arsenal.index_of(id) > 0:
+		if not _weapon_scenes.has(id):
+			var path := "res://assets/models/weapons/%s.glb" % id
+			_weapon_scenes[id] = load(path) if ResourceLoader.exists(path) else null
+		scene = _weapon_scenes[id]
+	var inst: Node = scene.instantiate() if scene else null
+	for node in weapon_visuals:
+		var mi := node as MeshInstance3D
+		if mi == null:
+			continue
+		if not _weapon_default.has(node.name):
+			_weapon_default[node.name] = [mi.mesh, mi.skin]
+		var mesh: Mesh = _weapon_default[node.name][0]
+		var skin: Skin = _weapon_default[node.name][1]
+		if inst:
+			var src := inst.find_child(node.name, true, false) as MeshInstance3D
+			if src:
+				mesh = src.mesh
+				skin = src.skin
+		mi.mesh = mesh
+		mi.skin = skin
+	if inst:
+		inst.free()
+	_apply_weapon_glow()
+
+
+const WEAPON_GLOW := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_back;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float strength = 1.0;
+void fragment() {
+	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.0);
+	float pulse = 0.75 + 0.25 * sin(TIME * 2.2);
+	ALBEDO = tint.rgb * (rim * 1.2 + 0.12) * strength * pulse;
+}
+"""
+
+
+## Lueur de l'arme selon son rang (éveillée, héroïque, légendaire, mythique).
+func _apply_weapon_glow() -> void:
+	var w := active_weapon()
+	var r := Arsenal.rank(weapon_level(w)) if w != "" else 0
+	for node in weapon_visuals:
+		var mi := node as MeshInstance3D
+		if mi == null:
+			continue
+		if r == 0:
+			mi.material_overlay = null
+			continue
+		var mat := ShaderMaterial.new()
+		var shader := Shader.new()
+		shader.code = WEAPON_GLOW
+		mat.shader = shader
+		mat.set_shader_parameter("tint", Arsenal.color(w))
+		mat.set_shader_parameter("strength", [0.0, 0.45, 0.8, 1.2, 1.8][r])
+		mi.material_overlay = mat
 
 
 # --- Quêtes ------------------------------------------------------------------------------
@@ -1880,6 +2026,8 @@ func can_craft(recipe_id: String) -> bool:
 	var recipe := GameData.get_recipe(recipe_id)
 	if recipe.is_empty() or (recipe.has("class") and recipe["class"] != GameData.selected_hero):
 		return false
+	if level < int(recipe.get("level", 1)):
+		return false
 	var prof := Professions.for_station(recipe["station"])
 	if prof != "" and not recipe.has("class") and not tier_unlocked(prof, GameData.item_tier(recipe["output"])):
 		return false
@@ -1938,7 +2086,7 @@ func to_save() -> Dictionary:
 		"island_level": island_level, "garden_day": garden_day,
 		"island_plots": island_plots.duplicate(true), "island_store": island_store.items.duplicate(),
 		"gems": gems.duplicate(true), "gem_sockets": gem_sockets.duplicate(true), "tower_cleared": tower_cleared.duplicate(),
-		"bought_packs": bought_packs.duplicate()}
+		"bought_packs": bought_packs.duplicate(), "weapon_levels": weapon_levels.duplicate(true)}
 
 
 func load_save(data: Dictionary) -> void:
@@ -1956,6 +2104,11 @@ func load_save(data: Dictionary) -> void:
 			equipment[slot] = gear[slot]
 	level = clampi(int(data.get("level", 1)), 1, GameData.MAX_LEVEL)
 	xp = int(data.get("xp", 0))
+	weapon_levels = {}
+	var wl: Dictionary = data.get("weapon_levels", {})
+	for id in wl:
+		if GameData.ITEMS.has(id) and wl[id] is Dictionary:
+			weapon_levels[id] = {"level": clampi(int(wl[id].get("level", 1)), 1, Arsenal.MAX_LEVEL), "xp": maxi(0, int(wl[id].get("xp", 0)))}
 	silver = maxi(0, int(data.get("silver", 0)))
 	gold = maxi(0, int(data.get("gold", 0)))
 	bank_chests = clampi(int(data.get("bank_chests", 1)), 1, Content.BANK_CHEST_COSTS.size())
@@ -2077,6 +2230,8 @@ func load_save(data: Dictionary) -> void:
 func get_damage() -> float:
 	var weapon: String = equipment["weapon"]
 	var value: float = BASE_DAMAGE + 0.8 * (level - 1) + (GameData.ITEMS[weapon].get("damage", 0.0) if weapon != "" else 0.0)
+	if weapon != "" and GameData.ITEMS[weapon].has("weapon_skill"):
+		value *= Arsenal.damage_mult(weapon_level(weapon))
 	value *= 1.0 + passive("dmg") + buff_sum("dmg")
 	var rage := passive("rage")
 	if rage > 0.0:
@@ -2087,6 +2242,9 @@ func get_damage() -> float:
 ## Attaque de base de la classe (clic gauche) : cadence, portée, projectile.
 func attack_style() -> Dictionary:
 	var style := ClassData.basic(GameData.selected_hero).duplicate()
+	var w := active_weapon()
+	if w != "" and style["projectile"] != "" and GameData.ITEMS[w].has("projectile"):
+		style["projectile"] = GameData.ITEMS[w]["projectile"]
 	if style["projectile"] != "":
 		style["range"] += range_bonus()
 	style["hit_delay"] = 0.2 if style["projectile"] != "" else 0.16
@@ -2109,8 +2267,24 @@ func is_invisible() -> bool:
 	return _invisible > 0.0
 
 
+## Les monstres ignorent un héros invisible ou immunisé (juste après s'être relevé).
+func is_untargetable() -> bool:
+	return _invisible > 0.0 or _immune > 0.0
+
+
+func is_immune() -> bool:
+	return _immune > 0.0
+
+
+func down_time_left() -> float:
+	return _down_time
+
+
 func take_damage(amount: float, source: Node = null) -> void:
 	if _dead or god_mode:
+		return
+	if _immune > 0.0:
+		FloatingText.spawn(self, "Immunisé", Color(1.0, 0.88, 0.45), 0.7)
 		return
 	if is_rolling() or is_dashing():
 		FloatingText.spawn(self, "Esquive !", Color(0.8, 0.9, 1.0))
@@ -2255,9 +2429,16 @@ func _physics_process(delta: float) -> void:
 		skill_cooldowns[key] = maxf(0.0, skill_cooldowns[key] - delta)
 	_update_buffs(delta)
 	if _dead:
+		_update_down(delta)
 		return
+	_getup_time = maxf(0.0, _getup_time - delta)
+	if _immune > 0.0:
+		_immune -= delta
+		if _immune <= 0.0:
+			_end_immunity()
 	if mana < max_mana:
 		_set_mana(mana + MANA_REGEN * (1.0 + passive("mana_regen")) * delta)
+	_update_regen(delta)
 	_update_zone(delta)
 	_update_crafting(delta)
 	_update_pending_hit(delta)
@@ -2270,7 +2451,7 @@ func _physics_process(delta: float) -> void:
 		var t := 1.0 - _roll_time / ROLL_TIME
 		horizontal = _roll_dir * ROLL_SPEED * (1.0 - 0.55 * t * t)
 	else:
-		var wanted := _desired_velocity(delta)
+		var wanted := _desired_velocity(delta) if _getup_time <= 0.0 else Vector3.ZERO
 		var rate := ACCELERATION if wanted.length() > horizontal.length() else DECELERATION
 		horizontal = horizontal.move_toward(wanted, rate * delta)
 		if horizontal.length() > 0.3 and _attack_anim_time <= 0.0:
@@ -2422,6 +2603,7 @@ func _load_hero(id: String) -> void:
 	hero.name = "Hero"
 	model.add_child(hero)
 	weapon_visuals.clear()
+	_weapon_default.clear()
 	for part in ["Weapon", "Offhand"]:
 		var node := hero.find_child(part, true, false) as Node3D
 		if node:
@@ -2433,6 +2615,7 @@ func _load_hero(id: String) -> void:
 			node.visible = false
 			tool_visuals[tool_name] = node
 	anim = hero.find_child("AnimationPlayer", true, false)
+	_build_down_animations()
 	if anim:
 		for anim_name in ["chop", "mine", "harvest", "skin", "fish"]:
 			if anim.has_animation(anim_name):
@@ -2470,6 +2653,8 @@ func _update_animation(delta: float) -> void:
 		return
 	# Le corps penche un peu vers l'avant quand on court.
 	var ratio := Vector2(velocity.x, velocity.z).length() / BASE_SPEED
+	if _getup_time > 0.0:
+		return  # on se relève : l'animation et la bascule du corps se jouent jusqu'au bout
 	if hero and not is_rolling():
 		hero.rotation.x = lerpf(hero.rotation.x, -0.08 * minf(ratio, 1.3), minf(1.0, delta * 8.0))
 		# On penche dans les virages, comme en vrai quand on court.
@@ -2575,7 +2760,11 @@ func _attack(mob: Mob) -> void:
 	var effects := {"base": get_damage()}
 	if GameData.selected_hero == "gardien":
 		effects["threat"] = 25
+	var w := active_weapon()
+	if w != "":
+		effects.merge(GameData.ITEMS[w].get("basic_fx", {}).duplicate(true))
 	_break_camouflage()
+	_end_immunity()
 	_attack_timer = style["cooldown"] * 0.85 / attack_speed()  # rythme plus vif
 	_pending_hit = {"target": mob, "time": style["hit_delay"], "damage": damage, "power": power, "effects": effects}
 	_play_attack_anim("attack1" if _combo != 1 else "attack2")
@@ -2615,7 +2804,7 @@ func _update_pending_hit(delta: float) -> void:
 		return
 	if _flat_distance(mob.global_position) > _reach(mob) + 0.8:
 		return  # la cible s'est éloignée : coup dans le vide
-	effects["knockback"] = style.get("knockback", 3.0) * (1.8 if power else 1.0)
+	effects["knockback"] = maxf(float(effects.get("knockback", 0.0)), style.get("knockback", 3.0)) * (1.8 if power else 1.0)
 	CombatFx.swing(self, mob.global_position - global_position, Color(1.0, 0.8, 0.45) if power else Color(1.0, 0.95, 0.85), power)
 	apply_hit(mob, damage, effects, global_position)
 	_shake_camera(0.1 if not power else 0.22)
@@ -2783,6 +2972,8 @@ func _glow_weapon(color: Color) -> void:
 			overlay.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 			overlay.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 			mi.material_overlay = overlay
+	if color.a <= 0.0:
+		_apply_weapon_glow()
 
 
 func _refresh_buff_visual() -> void:
@@ -2919,6 +3110,7 @@ func _refresh_equipment() -> void:
 	load_changed.emit()
 	for node in weapon_visuals:
 		node.visible = equipment["weapon"] != ""
+	_apply_weapon_model()
 	equipment_changed.emit()
 
 
@@ -2928,13 +3120,232 @@ func _on_died() -> void:
 	_clear_target()
 	_move_target = null
 	_dash = {}
+	_pending_hit = {}
+	_roll_time = 0.0
 	buffs.clear()
 	shield = 0.0
 	velocity = Vector3.ZERO
-	model.visible = false
-	collision.set_deferred("disabled", true)
-	message.emit("Tu es mort... retour en ville dans %d secondes." % RESPAWN_DELAY)
-	get_tree().create_timer(RESPAWN_DELAY).timeout.connect(_respawn)
+	cancel_craft()
+	_stop_gathering()
+	_end_immunity()
+	_down_time = DOWN_TIME
+	_play_fall()
+	message.emit("Tu es à terre... tu te relèves dans %d secondes." % roundi(DOWN_TIME))
+	downed.emit(DOWN_TIME)
+
+
+## À terre : la vie remonte doucement, puis on se relève sur place.
+func _update_down(delta: float) -> void:
+	if _down_time <= 0.0:
+		return
+	_down_time -= delta
+	var t := clampf(1.0 - _down_time / DOWN_TIME, 0.0, 1.0)
+	health.current = maxf(health.current, health.max_health * t * t)
+	health.changed.emit(health.current, health.max_health)
+	if _down_time <= 0.0:
+		_revive()
+
+
+func _revive() -> void:
+	_dead = false
+	_down_time = 0.0
+	health.reset()
+	_set_mana(max_mana)
+	_immune = IMMUNE_MAX
+	_getup_time = 1.0
+	_attack_anim_time = 1.0
+	_play_getup()
+	_show_immunity(true)
+	CombatFx._shock_ring(get_parent(), global_position + Vector3(0, 0.15, 0), Color(1.0, 0.85, 0.45), 4.0, 0.6, true)
+	FloatingText.spawn(self, "Relevé !", Color(1.0, 0.88, 0.45), 1.2)
+	message.emit("Tu te relèves ! Immunisé jusqu'à ta prochaine attaque.")
+	Sfx.play("level", -6.0)
+	revived.emit()
+
+
+func _end_immunity() -> void:
+	if _immune <= 0.0 and not is_instance_valid(_immune_bubble):
+		return
+	var had := _immune > 0.0
+	_immune = 0.0
+	_show_immunity(false)
+	if had and not _dead:
+		FloatingText.spawn(self, "Fin de l'immunité", Color(0.9, 0.8, 0.6), 0.8)
+	buffs_changed.emit()
+
+
+const IMMUNE_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_back;
+uniform vec4 tint : source_color = vec4(1.0, 0.85, 0.45, 1.0);
+void fragment() {
+	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.5);
+	float bands = 0.5 + 0.5 * sin(UV.y * 40.0 - TIME * 3.0);
+	ALBEDO = tint.rgb * (rim * 0.9 + bands * rim * 0.4 + 0.03);
+}
+"""
+
+
+## Bulle dorée autour du héros tant qu'il est immunisé.
+func _show_immunity(on: bool) -> void:
+	if on:
+		if not is_instance_valid(_immune_bubble):
+			_immune_bubble = MeshInstance3D.new()
+			_immune_bubble.name = "ImmuneBubble"
+			var sphere := SphereMesh.new()
+			sphere.radius = 1.0
+			sphere.height = 2.2
+			sphere.radial_segments = 24
+			sphere.rings = 12
+			_immune_bubble.mesh = sphere
+			var mat := ShaderMaterial.new()
+			var shader := Shader.new()
+			shader.code = IMMUNE_SHADER
+			mat.shader = shader
+			_immune_bubble.material_override = mat
+			_immune_bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_immune_bubble.position.y = 1.0
+			add_child(_immune_bubble)
+		_immune_bubble.scale = Vector3.ONE * 0.2
+		create_tween().tween_property(_immune_bubble, "scale", Vector3.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		buffs_changed.emit()
+	elif is_instance_valid(_immune_bubble):
+		var bubble := _immune_bubble
+		_immune_bubble = null
+		var tween := create_tween()
+		tween.tween_property(bubble, "scale", Vector3.ONE * 1.4, 0.25)
+		tween.parallel().tween_property(bubble, "transparency", 1.0, 0.25)
+		tween.tween_callback(bubble.queue_free)
+
+
+## Hors combat (5 s sans coup donné ni reçu) : la vie remonte, de plus en plus vite.
+func _update_regen(delta: float) -> void:
+	if health.current >= health.max_health or god_mode:
+		_regen_shown = 0.0
+		return
+	var calm := minf(_since_hurt, _since_last_hit)
+	if calm < REGEN_DELAY or _target is Mob:
+		_regen_shown = 0.0
+		return
+	var rate := 0.03 + 0.05 * clampf((calm - REGEN_DELAY) / 4.0, 0.0, 1.0)  # 3 % puis 8 % de la vie par seconde
+	var amount := health.max_health * rate * delta
+	health.heal(amount)
+	_regen_shown += amount
+	if _regen_shown >= health.max_health * 0.06:
+		FloatingText.spawn(self, "+%d" % roundi(_regen_shown), Color(0.45, 1.0, 0.55), 0.7)
+		_regen_shown = 0.0
+
+
+# --- Animations « à terre » et « se relever » (construites sur le squelette du héros) ----------
+
+const DOWN_POSES := [
+	[0.0, {}, 0.0],
+	[0.18, {"spine": [["X", 16]], "head": [["X", 28]], "thigh.L": [["X", 28]], "thigh.R": [["X", 6]], "shin.L": [["X", -40]],
+		"shin.R": [["X", -12]], "upper_arm.L": [["X", 55], ["Y", -25]], "upper_arm.R": [["X", 50], ["Y", 25]],
+		"forearm.L": [["X", 55]], "forearm.R": [["X", 50]], "cape": [["X", -25]]}, -0.1],
+	[0.5, {"spine": [["X", 8]], "head": [["X", -22]], "thigh.L": [["X", 40]], "thigh.R": [["X", 30]], "shin.L": [["X", -35]],
+		"shin.R": [["X", -25]], "upper_arm.L": [["X", 70], ["Y", -60]], "upper_arm.R": [["X", 65], ["Y", 60]],
+		"forearm.L": [["X", 40]], "forearm.R": [["X", 45]], "cape": [["X", -10]]}, -0.04],
+	[0.66, {"spine": [["X", -4]], "head": [["X", 34]], "thigh.L": [["X", 24]], "thigh.R": [["X", 14]], "shin.L": [["X", -20]],
+		"shin.R": [["X", -10]], "upper_arm.L": [["X", 25], ["Y", -85]], "upper_arm.R": [["X", 20], ["Y", 85]],
+		"forearm.L": [["X", 20]], "forearm.R": [["X", 25]], "cape": [["X", 5]]}, 0.0],
+	[0.9, {"spine": [["X", 3]], "head": [["X", 22], ["Z", 28]], "thigh.L": [["X", 34]], "thigh.R": [["X", 8], ["Z", 8]],
+		"shin.L": [["X", -55]], "shin.R": [["X", -8]], "upper_arm.L": [["X", 12], ["Y", -78]], "upper_arm.R": [["X", 40], ["Y", 62]],
+		"forearm.L": [["X", 30]], "forearm.R": [["X", 75]], "cape": [["X", 2]]}, 0.0],
+]
+const GETUP_POSES := [
+	[0.0, {"spine": [["X", 3]], "head": [["X", 22], ["Z", 28]], "thigh.L": [["X", 34]], "thigh.R": [["X", 8], ["Z", 8]],
+		"shin.L": [["X", -55]], "shin.R": [["X", -8]], "upper_arm.L": [["X", 12], ["Y", -78]], "upper_arm.R": [["X", 40], ["Y", 62]],
+		"forearm.L": [["X", 30]], "forearm.R": [["X", 75]], "cape": [["X", 2]]}, 0.0],
+	[0.3, {"spine": [["X", -30]], "head": [["X", -10]], "thigh.L": [["X", 95]], "thigh.R": [["X", 70]], "shin.L": [["X", -120]],
+		"shin.R": [["X", -90]], "upper_arm.L": [["X", -35], ["Y", -20]], "upper_arm.R": [["X", -35], ["Y", 20]],
+		"forearm.L": [["X", 10]], "forearm.R": [["X", 10]], "cape": [["X", -30]]}, -0.2],
+	[0.62, {"spine": [["X", -28]], "head": [["X", -6]], "thigh.L": [["X", 95]], "thigh.R": [["X", 85]], "shin.L": [["X", -125]],
+		"shin.R": [["X", -115]], "upper_arm.L": [["X", 30], ["Y", -15]], "upper_arm.R": [["X", 35], ["Y", 15]],
+		"forearm.L": [["X", 40]], "forearm.R": [["X", 40]], "cape": [["X", -25]]}, -0.45],
+	[0.85, {"spine": [["X", 6]], "head": [["X", 6]], "thigh.L": [["X", 14]], "thigh.R": [["X", 10]], "shin.L": [["X", -16]],
+		"shin.R": [["X", -12]], "upper_arm.L": [["X", 20], ["Y", -30]], "upper_arm.R": [["X", 20], ["Y", 30]],
+		"forearm.L": [["X", 30]], "forearm.R": [["X", 30]], "cape": [["X", -12]]}, -0.05],
+	[1.0, {}, 0.0],
+]
+
+
+func _build_down_animations() -> void:
+	if anim == null or anim.has_animation("down"):
+		return
+	var found := hero.find_children("*", "Skeleton3D", true, false)
+	if found.is_empty():
+		return
+	var sk := found[0] as Skeleton3D
+	var lib := anim.get_animation_library("")
+	if lib == null:
+		return
+	var prefix := String(anim.get_node(anim.root_node).get_path_to(sk))
+	for spec in [["down", DOWN_POSES], ["getup", GETUP_POSES]]:
+		var a := Animation.new()
+		var poses: Array = spec[1]
+		a.length = poses[-1][0]
+		a.loop_mode = Animation.LOOP_NONE
+		for b in sk.get_bone_count():
+			var bone := sk.get_bone_name(b)
+			var track := a.add_track(Animation.TYPE_ROTATION_3D)
+			a.track_set_path(track, NodePath("%s:%s" % [prefix, bone]))
+			for key in poses:
+				a.rotation_track_insert_key(track, key[0], _bone_pose(sk, b, (key[1] as Dictionary).get(bone, [])))
+		var hips := sk.find_bone("hips")
+		if hips >= 0:
+			var track := a.add_track(Animation.TYPE_POSITION_3D)
+			a.track_set_path(track, NodePath("%s:hips" % prefix))
+			for key in poses:
+				a.position_track_insert_key(track, key[0], sk.get_bone_rest(hips).origin + Vector3(0, float(key[2]), 0))
+		lib.add_animation(spec[0], a)
+
+
+## Même convention que pose() dans build_character.py : axes du monde de Blender (X à gauche du héros,
+## Y vers l'avant, Z vers le haut), appliqués dans le repère de repos de l'os.
+func _bone_pose(sk: Skeleton3D, bone: int, rots: Array) -> Quaternion:
+	var g := sk.get_bone_global_rest(bone).basis.orthonormalized()
+	var q := Quaternion.IDENTITY
+	for r in rots:
+		var axis: Vector3 = {"X": Vector3(1, 0, 0), "Y": Vector3(0, 0, -1), "Z": Vector3(0, 1, 0)}[r[0]]
+		q = Quaternion((g.inverse() * axis).normalized(), deg_to_rad(float(r[1]))) * q
+	return sk.get_bone_rest(bone).basis.get_rotation_quaternion() * q
+
+
+## Chute en arrière : le corps bascule autour des pieds, rebondit un peu et reste au sol.
+func _play_fall() -> void:
+	if anim and anim.has_animation("down"):
+		anim.speed_scale = 1.0
+		anim.play("down", 0.08)
+	if hero == null:
+		return
+	hero.rotation.z = 0.0
+	var tween := create_tween()
+	tween.tween_property(hero, "rotation:x", -0.12, 0.18)
+	tween.tween_property(hero, "rotation:x", PI * 0.5 + 0.08, 0.46).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tween.parallel().tween_property(hero, "position:y", 0.16, 0.46)
+	tween.tween_callback(func():
+		CombatFx.dust(self, global_position + model.global_basis.z * 1.0, 14, 1.4)
+		_shake_camera(0.25))
+	tween.tween_property(hero, "rotation:x", PI * 0.5 - 0.06, 0.12).set_trans(Tween.TRANS_SINE)
+	tween.tween_property(hero, "rotation:x", PI * 0.5, 0.14).set_trans(Tween.TRANS_SINE)
+
+
+func _play_getup() -> void:
+	if anim and anim.has_animation("getup"):
+		anim.speed_scale = 1.0
+		anim.play("getup", 0.05)
+	if hero == null:
+		return
+	var tween := create_tween()
+	tween.tween_property(hero, "rotation:x", 0.75, 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tween.parallel().tween_property(hero, "position:y", 0.05, 0.3)
+	tween.tween_property(hero, "rotation:x", 0.15, 0.32).set_trans(Tween.TRANS_SINE)
+	tween.parallel().tween_property(hero, "position:y", 0.0, 0.32)
+	tween.tween_property(hero, "rotation:x", 0.0, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tween.tween_callback(func():
+		if anim and anim.has_animation("idle"):
+			anim.play("idle", 0.15))
 
 
 func _respawn() -> void:
