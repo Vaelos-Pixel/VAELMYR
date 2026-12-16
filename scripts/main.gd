@@ -134,19 +134,38 @@ func _add_box(size: Vector3, at: Vector3, mat: Material, parent: Node = null) ->
 
 
 func _on_portal_used(portal: Node) -> void:
-	if (portal as Portal).exit:
+	var p := portal as Portal
+	if p.exit:
 		leave_dungeon()
+	elif p.locked:
+		var i := Content.TOWER_ORDER.find(p.target)
+		player.message.emit("Ce portail est scellé : vaincs d'abord le seigneur de l'étage %d." % i)
+	elif p.target != "":
+		enter_dungeon(p.target)
 	else:
 		hud.open_dungeon_picker()
 
 
+static func is_tower(id: String) -> bool:
+	return id == Content.TOWER_HALL or Content.TOWER.has(id)
+
+
 func enter_dungeon(id: String) -> void:
-	if dungeon != null or not Content.DUNGEONS.has(id):
+	if not Content.DUNGEONS.has(id) and not is_tower(id):
 		return
+	if dungeon != null:
+		if not is_tower(dungeon.dungeon_id):
+			return
+		# Dans la tour : on passe du hall à un étage (ou l'inverse) sans repasser par la ville.
+		var old := dungeon
+		dungeon = null
+		old.queue_free()
+		hud.on_dungeon_left()
 	player.dismount()
-	dungeon = Dungeon.create(id)
+	dungeon = TowerDungeon.make(id) if is_tower(id) else Dungeon.create(id)
 	dungeon.position = DUNGEON_ORIGIN
 	add_child(dungeon)
+	_set_dungeon_mood(dungeon)
 	dungeon.finished.connect(_on_dungeon_finished)
 	player.in_dungeon = id
 	player.global_position = dungeon.entrance()
@@ -167,6 +186,7 @@ func leave_dungeon() -> void:
 	player.move_to(player.global_position)
 	dungeon.queue_free()
 	dungeon = null
+	_set_dungeon_mood(null)
 	hud.on_dungeon_left()
 	save_game()
 
@@ -195,6 +215,7 @@ func _on_player_died() -> void:
 		get_tree().create_timer(Player.RESPAWN_DELAY + 0.2).timeout.connect(func():
 			if is_instance_valid(lost):
 				lost.queue_free()
+			_set_dungeon_mood(null)
 			hud.on_dungeon_left())
 
 
@@ -332,6 +353,33 @@ func rebuild_island() -> void:
 	add_child(island)
 	player.global_position = keep
 	player.reset_physics_interpolation()
+
+
+## Tour de l'Ombre : soleil voilé, brouillard teinté de l'élément, pas de neige. null = ambiance normale.
+var _mood_saved := {}
+
+
+func _set_dungeon_mood(d: Dungeon) -> void:
+	var env: Environment = $WorldEnvironment.environment
+	var sun: DirectionalLight3D = $Sun
+	var tower := d != null and d is TowerDungeon
+	if tower and _mood_saved.is_empty():
+		_mood_saved = {"sun": sun.light_energy, "ambient": env.ambient_light_energy, "fog": env.fog_density,
+			"fog_color": env.fog_light_color}
+	if tower:
+		var tint: Color = d.info["color"]
+		sun.light_energy = 0.22
+		env.ambient_light_energy = 0.2
+		env.fog_density = 0.004
+		env.fog_light_color = tint.darkened(0.75)
+	elif not _mood_saved.is_empty():
+		sun.light_energy = _mood_saved["sun"]
+		env.ambient_light_energy = _mood_saved["ambient"]
+		env.fog_density = _mood_saved["fog"]
+		env.fog_light_color = _mood_saved["fog_color"]
+		_mood_saved = {}
+	for particles in _snow_layers:
+		particles.visible = not tower
 
 
 ## Ambiance : brouillard plus épais dans les marais, plus froid et bleuté en altitude.

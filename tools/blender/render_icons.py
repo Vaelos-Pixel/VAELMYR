@@ -287,6 +287,35 @@ ITEMS = {
 }
 
 
+def dust(bm, base, light, glow):
+    """Poussière élémentaire : un petit tas scintillant et un éclat de cristal."""
+    rng = random.Random(len(base) * 7)
+    cyl(bm, 0.85, 0.3, 0.3, 10, (0, 0, -0.5), base)
+    cyl(bm, 0.32, 0.0, 0.35, 10, (0, 0, -0.2), light)
+    for k, (x, y, rx, ry) in enumerate(((-0.35, 0.1, 0.3, -0.5), (0.3, -0.2, -0.3, 0.45), (0.05, 0.35, 0.5, 0.1))):
+        cyl(bm, 0.14, 0.0, 0.55 - k * 0.1, 5, (x, y, -0.35), glow, rot=(rx, ry, 0))
+    for k in range(9):
+        a = rng.uniform(0, math.tau)
+        r = rng.uniform(0.2, 0.8)
+        ico(bm, rng.uniform(0.04, 0.08), (math.cos(a) * r, math.sin(a) * r, rng.uniform(-0.3, 0.5)), glow, 0)
+
+
+def gem(bm, crown, pavilion, glow):
+    """Gemme taillée : table, couronne et culasse."""
+    cyl(bm, 0.62, 0.38, 0.28, 8, (0, 0, 0.0), crown)
+    cyl(bm, 0.0, 0.62, 0.62, 8, (0, 0, -0.62), pavilion)
+    cyl(bm, 0.3, 0.3, 0.02, 8, (0, 0, 0.28), glow)
+
+
+_ELEMENT_COLORS = {"water": ("sea", "foam", "water_light"), "air": ("sky", "cloud", "wind"),
+                   "fire": ("lava", "ember", "magma_dark"), "cosmic": ("nebula", "star", "astral")}
+_GEM_COLORS = {"water": ("water_light", "sea", "foam"), "air": ("wind", "storm", "cloud"),
+               "fire": ("lava", "magma_dark", "ember"), "cosmic": ("nebula_light", "nebula", "cosmic_pink")}
+for _el, (_a, _b, _c) in _ELEMENT_COLORS.items():
+    ITEMS["dust_" + _el] = (lambda a, b, c: lambda bm: dust(bm, a, b, c))(_a, _b, _c)
+    ITEMS["gem_" + _el] = (lambda a, b, c: lambda bm: gem(bm, c, a, b))(*_GEM_COLORS[_el])
+
+
 # Variantes par tier (couleurs de la palette échangées), façon Albion : bois de pin, chêne, cèdre...
 TIER_SWAPS = {
     "wood": {2: {"bark": "bark_dark", "wood_light": "plank"}, 3: {"bark": "hair_dark", "bark_dark": "hair_black", "wood_light": "bread"},
@@ -432,6 +461,8 @@ def main():
             obj.rotation_euler = (0, math.radians(-45), math.radians(20))
         elif name.split("_")[0] in TOOLS:
             obj.rotation_euler = (0, math.radians(-35), math.radians(25))
+        elif name.startswith("gem_"):
+            obj.rotation_euler = (math.radians(-55), 0, math.radians(20))
         elif name == "wooden_shield" or name.startswith("shield_"):
             obj.rotation_euler = (math.radians(-20), 0, math.radians(32))
         # Cadrage : centre l'objet et l'ajuste à la vue

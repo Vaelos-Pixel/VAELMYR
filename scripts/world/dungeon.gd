@@ -51,6 +51,10 @@ func _on_silver(amount: int) -> void:
 	progress_changed.emit()
 
 
+func banner_text() -> String:
+	return "Tier %d · bats toutes les vagues et le chef" % info["tier"]
+
+
 func status_text() -> String:
 	if done:
 		return "Donjon terminé !"

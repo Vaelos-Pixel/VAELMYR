@@ -229,6 +229,84 @@ func _run() -> void:
 	await process_frame
 	_check(hud._destiny.get_child_count() > 0, "panneau du destin affiché")
 	hud._destiny_window.visible = false
+
+	# --- Tour de l'Ombre : hall, étage en salles, poussières, seigneur et gemme ---
+	player.god_mode = true
+	_check(player.tower_floor_open("abysses") and not player.tower_floor_open("cimes"), "seul le 1er étage de la tour est ouvert")
+	main.enter_dungeon(Content.TOWER_HALL)
+	await process_frame
+	var hall_d: Dungeon = main.dungeon
+	_check(hall_d is TowerDungeon and hall_d.find_children("*", "Portal", true, false).size() == 5, "hall de la tour : 4 portails d'étage + sortie")
+	var sealed: Portal = null
+	for portal in hall_d.find_children("*", "Portal", true, false):
+		if portal.target == "cimes":
+			sealed = portal
+	_check(sealed != null and sealed.locked, "portail de l'étage 2 scellé")
+	main.enter_dungeon("abysses")
+	await process_frame
+	await process_frame
+	var tower: TowerDungeon = main.dungeon
+	_check(tower != null and tower.dungeon_id == "abysses" and not is_instance_valid(hall_d), "du hall à l'étage 1 sans repasser par la ville")
+	_check(tower.rooms.size() == 5 and player.global_position.distance_to(tower.global_position + tower.rooms[0]["center"]) < 12.0, "étage en 5 salles, entrée dans la première")
+	await _wait_until(func() -> bool: return tower.alive.size() >= 7, 4.0)
+	_check(tower.rooms[1]["mobs"].size() == Content.TOWER["abysses"]["rooms"][0].size(), "salle 1 : ses monstres se réveillent")
+	_check(is_instance_valid(tower.rooms[1].get("barrier")), "barrière à la sortie de la salle 1")
+	var dust_before := player.inventory.count("dust_water")
+	var gems_before := player.gems.size()
+	var guard2 := 0
+	while not tower.done and guard2 < 40:
+		guard2 += 1
+		await _wait_until(func() -> bool: return not tower.alive.is_empty() or tower.done, 6.0)
+		for mob in tower.alive.duplicate():
+			if is_instance_valid(mob) and not mob.is_dead():
+				mob._last_attacker = player
+				mob.health.damage(999999.0)
+		await process_frame
+	_check(tower.done, "les trois salles et le seigneur vaincus")
+	_check(player.inventory.count("dust_water") > dust_before + 20, "poussière des marées récoltée (%d)" % (player.inventory.count("dust_water") - dust_before))
+	_check(player.gems.size() == gems_before + 1 and player.gems[-1]["element"] == "water", "le seigneur lâche une gemme des marées")
+	_check(player.tower_cleared.has("abysses") and player.tower_floor_open("cimes"), "étage 2 ouvert après la victoire")
+	_check(tower.find_children("*", "Portal", true, false).size() == 2, "portails vers la ville et vers le hall")
+	main.leave_dungeon()
+	await process_frame
+	_check(main.dungeon == null and main.get_node("Sun").light_energy > 0.5, "retour en ville, lumière normale")
+
+	# --- Gemmes : sertir, améliorer, dissoudre ---
+	player.gem_sockets = [-1, -1, -1]
+	player._refresh_equipment()
+	var dmg_before := player.get_damage()
+	player.add_gem("fire", 1)
+	var fire_i := player.gems.size() - 1
+	player.socket_gem(fire_i, 0)
+	_check(player.gem_sockets[0] == fire_i and player.get_damage() > dmg_before, "gemme de braise sertie : plus de dégâts")
+	var dmg_lvl1 := player.get_damage()
+	player.add_silver(100000, false)
+	player.inventory.add("dust_fire", 500)
+	_check(player.upgrade_gem(fire_i) and player.gems[fire_i]["level"] == 2 and player.get_damage() > dmg_lvl1, "amélioration avec la poussière de braise")
+	_check(player.inventory.count("dust_fire") == 500 - int(Content.gem_cost(1)["dust"]), "coût en poussière prélevé")
+	player.inventory.remove("dust_fire", player.inventory.count("dust_fire"))
+	_check(not player.upgrade_gem(fire_i), "sans poussière, pas d'amélioration")
+	var hp_before := player.health.max_health
+	var water_i := player.gems.find(player.gems.filter(func(g): return g["element"] == "water")[0])
+	player.socket_gem(water_i, 1)
+	_check(player.health.max_health > hp_before, "gemme des marées : plus de vie")
+	var gem_save := player.to_save()
+	player.gems.clear()
+	player.gem_sockets = [-1, -1, -1]
+	player.load_save(gem_save)
+	_check(player.gems.size() >= 2 and player.gem_sockets[0] == fire_i and player.gems[fire_i]["level"] == 2, "gemmes et chatons sauvegardés")
+	var n := player.gems.size()
+	player.dissolve_gem(fire_i)
+	_check(player.gems.size() == n - 1 and player.gem_sockets[0] == -1 and player.inventory.count("dust_fire") > 0, "dissoudre rend de la poussière")
+	hud.open_gems()
+	await process_frame
+	_check(hud._gem_window.visible and hud._gem_list.get_child_count() == player.gems.size(), "atelier des gemmes affiché")
+	hud._gem_window.visible = false
+	hud.open_dungeon_picker()
+	await process_frame
+	_check(hud._dungeon_window.visible and hud._dungeon_list.get_child_count() >= 6, "portail : la Tour de l'Ombre et les donjons")
+	hud._dungeon_window.visible = false
+	player.god_mode = false
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
 

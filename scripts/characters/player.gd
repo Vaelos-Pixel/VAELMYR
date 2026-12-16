@@ -36,6 +36,7 @@ signal silver_changed(amount: int)
 signal stable_opened
 signal portal_used(portal: Node)
 signal mounts_changed
+signal gems_changed
 signal collection_changed
 signal island_npc(npc: Node) ## la passeuse (ville) ou l'intendante (île)
 signal gold_changed(amount: int)
@@ -143,12 +144,17 @@ var garden_day := "" ## dernière récolte du potager (AAAA-MM-JJ)
 ## Parcelles de l'île : {"b": "" | "house" | "farm", "chests", "beds", "workers": [{"trade", "day"}], "crop", "planted"}
 var island_plots: Array = []
 var island_store: Inventory ## stockage de l'île : les petits coffres des maisons
+## Gemmes : [{"element": "water", "level": 1}, ...] ; gem_sockets : index dans gems (-1 = vide), le 1er est majeur.
+var gems: Array = []
+var gem_sockets: Array = [-1, -1, -1]
+var tower_cleared: Array = [] ## étages de la Tour de l'Ombre déjà vaincus
 var god_mode := false ## panneau admin : invincible
 var skins: Dictionary = {} ## skin -> date d'obtention {year, month, day}
 var active_skin := "" ## "" = tenue de base
 var titles: Dictionary = {} ## titre -> date d'obtention
 var active_title := ""
 var _nameplate: Label3D
+const NAMEPLATE_Y := 2.8 ## au-dessus du chapeau ; plus haut encore en selle
 var in_dungeon := "" ## identifiant du donjon en cours ("" = monde ouvert)
 var weapon_visuals: Array[Node3D] = []
 var anim: AnimationPlayer
@@ -179,7 +185,7 @@ func _ready() -> void:
 	_nameplate.font_size = 34  # comme les noms des habitants
 	_nameplate.pixel_size = 0.006
 	_nameplate.outline_size = 10
-	_nameplate.position.y = 2.35
+	_nameplate.position.y = NAMEPLATE_Y
 	add_child(_nameplate)
 	if titles.is_empty():
 		give_title("aventurier", {}, false)
@@ -388,7 +394,7 @@ func gain_profession_xp(id: String, amount: int, tier := 1) -> void:
 
 func passive(key: String) -> float:
 	var v: Variant = ClassData.passive_mod(GameData.selected_hero, key, 0.0)
-	return float(v) if (v is float or v is int) else 0.0
+	return (float(v) if (v is float or v is int) else 0.0) + gem_bonus(key)
 
 
 func passive_value(key: String) -> Variant:
@@ -427,6 +433,123 @@ func speed_multiplier() -> float:
 	if is_instance_valid(mounted):
 		bonus += float(Content.MOUNTS[mounted.mount_id]["speed"])
 	return (1.0 + bonus) * load_speed_factor()
+
+
+# --- Gemmes et Tour de l'Ombre ------------------------------------------------------------
+
+## Bonus des gemmes serties pour une statistique (le chaton majeur compte GEM_MAJOR_FACTOR fois).
+func gem_bonus(stat: String) -> float:
+	var total := 0.0
+	for i in gem_sockets.size():
+		var gi: int = gem_sockets[i]
+		if gi < 0 or gi >= gems.size():
+			continue
+		total += gem_stat(gems[gi], stat) * (Content.GEM_MAJOR_FACTOR if i == 0 else 1.0)
+	return total
+
+
+static func gem_stat(gem: Dictionary, stat: String) -> float:
+	var per: Dictionary = Content.GEMS[gem["element"]]["stats"]
+	return float(per.get(stat, 0.0)) * int(gem["level"])
+
+
+func add_gem(element: String, gem_level := 1) -> void:
+	gems.append({"element": element, "level": clampi(gem_level, 1, Content.GEM_MAX)})
+	var free := gem_sockets.find(-1)
+	if free >= 0:
+		gem_sockets[free] = gems.size() - 1
+		_refresh_equipment()
+	message.emit("Nouvelle gemme : %s !%s" % [Content.GEMS[element]["name"], " Sertie automatiquement." if free >= 0 else " Ouvre l'atelier des gemmes (G)."])
+	gems_changed.emit()
+
+
+func gem_socket_of(index: int) -> int:
+	return gem_sockets.find(index)
+
+
+## Sertit la gemme index dans le chaton socket (une gemme déjà sertie ailleurs change de place).
+func socket_gem(index: int, socket: int) -> void:
+	if index < 0 or index >= gems.size() or socket < 0 or socket >= Content.GEM_SOCKETS:
+		return
+	var old := gem_sockets.find(index)
+	if old >= 0:
+		gem_sockets[old] = gem_sockets[socket]
+	gem_sockets[socket] = index
+	_refresh_equipment()
+	gems_changed.emit()
+
+
+func unsocket_gem(socket: int) -> void:
+	if socket < 0 or socket >= Content.GEM_SOCKETS:
+		return
+	gem_sockets[socket] = -1
+	_refresh_equipment()
+	gems_changed.emit()
+
+
+## Ce qui manque pour améliorer la gemme ("" si possible).
+func gem_upgrade_problem(index: int) -> String:
+	if index < 0 or index >= gems.size():
+		return "Aucune gemme."
+	var gem: Dictionary = gems[index]
+	if int(gem["level"]) >= Content.GEM_MAX:
+		return "Niveau maximum atteint."
+	var cost := Content.gem_cost(int(gem["level"]))
+	var dust: String = Content.GEMS[gem["element"]]["dust"]
+	if inventory.count(dust) < int(cost["dust"]):
+		return "Il faut %d %s (tu en as %d)." % [cost["dust"], GameData.item_name(dust), inventory.count(dust)]
+	if silver < int(cost["silver"]):
+		return "Il faut %d argent." % cost["silver"]
+	return ""
+
+
+func upgrade_gem(index: int) -> bool:
+	var problem := gem_upgrade_problem(index)
+	if problem != "":
+		message.emit(problem)
+		return false
+	var gem: Dictionary = gems[index]
+	var cost := Content.gem_cost(int(gem["level"]))
+	inventory.remove(Content.GEMS[gem["element"]]["dust"], int(cost["dust"]))
+	add_silver(-int(cost["silver"]))
+	gem["level"] = int(gem["level"]) + 1
+	message.emit("%s : niveau %d (%s) !" % [Content.GEMS[gem["element"]]["name"], gem["level"], Content.gem_rank(gem["level"])])
+	_refresh_equipment()
+	gems_changed.emit()
+	return true
+
+
+## Dissout une gemme : elle disparaît et rend de la poussière de son élément.
+func dissolve_gem(index: int) -> int:
+	if index < 0 or index >= gems.size():
+		return 0
+	var gem: Dictionary = gems[index]
+	var dust := Content.gem_refund(int(gem["level"]))
+	inventory.add(Content.GEMS[gem["element"]]["dust"], dust)
+	gems.remove_at(index)
+	for i in gem_sockets.size():
+		if gem_sockets[i] == index:
+			gem_sockets[i] = -1
+		elif gem_sockets[i] > index:
+			gem_sockets[i] -= 1
+	message.emit("Gemme dissoute : +%d %s." % [dust, GameData.item_name(Content.GEMS[gem["element"]]["dust"])])
+	_refresh_equipment()
+	gems_changed.emit()
+	return dust
+
+
+## Un étage de la tour est ouvert si c'est le premier, ou si le précédent a été vaincu.
+func tower_floor_open(id: String) -> bool:
+	var i := Content.TOWER_ORDER.find(id)
+	return i == 0 or (i > 0 and tower_cleared.has(Content.TOWER_ORDER[i - 1]))
+
+
+func clear_tower_floor(id: String) -> void:
+	if not tower_cleared.has(id):
+		tower_cleared.append(id)
+		var i := Content.TOWER_ORDER.find(id)
+		if i + 1 < Content.TOWER_ORDER.size():
+			message.emit("La Tour de l'Ombre : l'étage %d s'ouvre (%s)." % [i + 2, Content.TOWER[Content.TOWER_ORDER[i + 1]]["name"]])
 
 
 # --- Poids et charge ---------------------------------------------------------------
@@ -539,6 +662,7 @@ func mount_up() -> bool:
 	model.add_child(mounted)
 	if hero:
 		hero.position = mounted.seat_offset()
+	_nameplate.position.y = NAMEPLATE_Y + mounted.seat_offset().y
 	if anim and anim.has_animation("ride"):
 		anim.play("ride", 0.15)
 	Sfx.play("portal", -10.0)
@@ -553,6 +677,7 @@ func dismount() -> void:
 	mounted = null
 	if hero:
 		hero.position = Vector3.ZERO
+	_nameplate.position.y = NAMEPLATE_Y
 	mounts_changed.emit()
 
 
@@ -1636,7 +1761,8 @@ func to_save() -> Dictionary:
 		"advent": advent_opened.duplicate(), "skins": skins.duplicate(true), "active_skin": active_skin,
 		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until,
 		"island_level": island_level, "garden_day": garden_day,
-		"island_plots": island_plots.duplicate(true), "island_store": island_store.items.duplicate()}
+		"island_plots": island_plots.duplicate(true), "island_store": island_store.items.duplicate(),
+		"gems": gems.duplicate(true), "gem_sockets": gem_sockets.duplicate(), "tower_cleared": tower_cleared.duplicate()}
 
 
 func load_save(data: Dictionary) -> void:
@@ -1670,6 +1796,20 @@ func load_save(data: Dictionary) -> void:
 	for id in isle_items:
 		if GameData.ITEMS.has(id):
 			island_store.items[id] = int(isle_items[id])
+	gems = []
+	for g in data.get("gems", []):
+		if g is Dictionary and Content.GEMS.has(str(g.get("element", ""))):
+			gems.append({"element": str(g["element"]), "level": clampi(int(g.get("level", 1)), 1, Content.GEM_MAX)})
+	gem_sockets = [-1, -1, -1]
+	var saved_sockets: Array = data.get("gem_sockets", [])
+	for i in mini(saved_sockets.size(), Content.GEM_SOCKETS):
+		var gi := int(saved_sockets[i])
+		if gi >= 0 and gi < gems.size() and not gem_sockets.has(gi):
+			gem_sockets[i] = gi
+	tower_cleared = []
+	for id in data.get("tower_cleared", []):
+		if Content.TOWER.has(id) and not tower_cleared.has(id):
+			tower_cleared.append(id)
 	mounts.clear()
 	for id in data.get("mounts", []):
 		if Content.MOUNTS.has(id) and not mounts.has(id):
@@ -2048,8 +2188,8 @@ func _steer_point(goal: Vector3, delta: float) -> Vector3:
 		else:
 			_path = PackedVector3Array()
 		_path_index = 1 if _path.size() > 1 else 0
-	if in_dungeon != "":
-		return goal  # pas de carte de navigation dans les donjons : on va tout droit
+	if in_dungeon != "" and not Content.TOWER.has(in_dungeon) and in_dungeon != Content.TOWER_HALL:
+		return goal  # pas de carte de navigation dans les arènes : on va tout droit
 	if _path.is_empty():
 		return goal
 	while _path_index < _path.size() - 1 and _flat_distance(_path[_path_index]) < 0.4:
@@ -2558,7 +2698,7 @@ func _refresh_equipment() -> void:
 			bonus += GameData.ITEMS[equipment[slot]].get("max_health", 0.0)
 			speed += GameData.ITEMS[equipment[slot]].get("speed", 0.0)
 	health.set_max((BASE_MAX_HEALTH + 8.0 * (level - 1) + bonus) * (1.0 + passive("max_hp")))
-	max_mana = BASE_MAX_MANA + 4.0 * (level - 1)
+	max_mana = BASE_MAX_MANA + 4.0 * (level - 1) + gem_bonus("mana")
 	_set_mana(mana)
 	move_speed = BASE_SPEED + speed
 	var new_mount: String = GameData.ITEMS[equipment["mount"]]["mount"] if equipment["mount"] != "" else ""

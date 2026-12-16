@@ -22,6 +22,8 @@ void fragment() {
 """
 
 var exit := false ## portail de sortie (dans un donjon)
+var target := "" ## donjon où mène ce portail (Tour de l'Ombre) ; "" = choix du donjon
+var locked := false ## étage encore scellé
 var interact_range := 2.8
 var tint := Color(0.45, 0.8, 1.0)
 var display_name := "Portail des donjons"

@@ -136,6 +136,91 @@ const DUNGEON_ORDER := ["grotte", "repaire", "crypte", "citadelle"]
 const BOSS_HEALTH := 3.0
 const BOSS_DAMAGE := 1.4
 
+## Tour de l'Ombre : un hall et quatre étages, chacun un donjon élémentaire de plusieurs salles
+## (barrières qui tombent quand la salle est vidée, seigneur au bout). Chaque monstre lâche la poussière
+## de l'étage ; le seigneur lâche une gemme de son élément. L'étage suivant s'ouvre quand le précédent est vaincu.
+## rooms : monstres de chaque salle (sprite, beast, brute) ; la dernière salle est celle du seigneur.
+const TOWER := {
+	"abysses": {"name": "Abysses de Nérelle", "element": "water", "floor": 1, "tier": 3, "level": 6,
+		"color": Color(0.35, 0.7, 1.0), "light": Color(0.35, 0.65, 1.0),
+		"desc": "Un temple englouti où le corail a tout recouvert. Les ondines y chantent pour leur reine.",
+		"rooms": [["beast", "beast", "sprite", "sprite", "beast", "sprite", "beast"],
+			["brute", "sprite", "sprite", "beast", "beast", "beast", "sprite", "sprite"],
+			["brute", "brute", "beast", "beast", "sprite", "sprite", "sprite", "beast", "beast"]],
+		"adds": ["sprite", "beast"], "silver": [14, 26], "bonus": 900},
+	"cimes": {"name": "Cimes de Zéphyrion", "element": "air", "floor": 2, "tier": 4, "level": 10,
+		"color": Color(0.55, 0.95, 0.85), "light": Color(0.75, 0.95, 1.0),
+		"desc": "Des terrasses battues par les vents, au-dessus des nuages. Le seigneur des vents n'y tolère personne.",
+		"rooms": [["sprite", "sprite", "beast", "beast", "sprite", "beast", "sprite"],
+			["brute", "beast", "beast", "sprite", "sprite", "sprite", "beast", "beast"],
+			["brute", "brute", "sprite", "sprite", "beast", "beast", "beast", "sprite", "sprite", "beast"]],
+		"adds": ["sprite", "sprite"], "silver": [30, 50], "bonus": 2000},
+	"forge": {"name": "Forge d'Ignar", "element": "fire", "floor": 3, "tier": 5, "level": 14,
+		"color": Color(1.0, 0.5, 0.18), "light": Color(1.0, 0.45, 0.15),
+		"desc": "Une forge creusée dans un volcan éteint... pas tout à fait éteint. Les golems de magma y gardent l'enclume.",
+		"rooms": [["beast", "beast", "beast", "sprite", "sprite", "beast", "sprite", "beast"],
+			["brute", "brute", "sprite", "sprite", "beast", "beast", "beast", "sprite"],
+			["brute", "brute", "brute", "beast", "beast", "beast", "sprite", "sprite", "sprite", "beast"]],
+		"adds": ["beast", "beast"], "silver": [55, 85], "bonus": 4500},
+	"puits": {"name": "Puits de Vélyth", "element": "cosmic", "floor": 4, "tier": 6, "level": 18,
+		"color": Color(0.7, 0.45, 1.0), "light": Color(0.6, 0.4, 1.0),
+		"desc": "Le sommet de la tour s'ouvre sur le vide entre les étoiles. Quelque chose y ouvre un œil.",
+		"rooms": [["sprite", "sprite", "sprite", "beast", "beast", "beast", "sprite", "beast"],
+			["brute", "brute", "sprite", "sprite", "sprite", "beast", "beast", "beast", "sprite"],
+			["brute", "brute", "brute", "sprite", "sprite", "sprite", "beast", "beast", "beast", "beast", "sprite"]],
+		"adds": ["sprite", "beast", "sprite"], "silver": [90, 140], "bonus": 9000},
+}
+const TOWER_ORDER := ["abysses", "cimes", "forge", "puits"]
+const TOWER_HALL := "tour_hall"
+
+## Gemmes : trois chatons (un majeur qui compte double, deux mineurs). Chaque gemme a un élément et
+## un niveau (1 à GEM_MAX) ; on la monte avec la poussière de son élément. per_level : bonus par niveau.
+const GEM_MAX := 15
+const GEM_SOCKETS := 3
+const GEM_MAJOR_FACTOR := 1.5
+const GEMS := {
+	"water": {"name": "Gemme des marées", "dust": "dust_water", "color": Color(0.35, 0.7, 1.0),
+		"stats": {"max_hp": 0.02, "dr": 0.004}},
+	"air": {"name": "Gemme des vents", "dust": "dust_air", "color": Color(0.45, 0.95, 0.8),
+		"stats": {"crit": 0.006, "attack_speed": 0.012}},
+	"fire": {"name": "Gemme de braise", "dust": "dust_fire", "color": Color(1.0, 0.45, 0.18),
+		"stats": {"dmg": 0.022}},
+	"cosmic": {"name": "Gemme astrale", "dust": "dust_cosmic", "color": Color(0.72, 0.45, 1.0),
+		"stats": {"crit_dmg": 0.04, "mana": 4.0}},
+}
+const GEM_ORDER := ["water", "air", "fire", "cosmic"]
+const GEM_RANKS := [[1, "Brute"], [5, "Taillée"], [10, "Parfaite"], [15, "Légendaire"]]
+const STAT_NAMES := {"max_hp": "Vie max", "dr": "Dégâts subis réduits", "crit": "Chance de critique",
+	"attack_speed": "Vitesse d'attaque", "dmg": "Dégâts", "crit_dmg": "Dégâts critiques", "mana": "Mana max"}
+
+
+static func gem_cost(level: int) -> Dictionary:
+	return {"dust": 8 + 6 * (level - 1), "silver": 150 * level}
+
+
+static func gem_rank(level: int) -> String:
+	var rank := ""
+	for r in GEM_RANKS:
+		if level >= int(r[0]):
+			rank = r[1]
+	return rank
+
+
+## Valeur d'une statistique de gemme au niveau donné (« +12 % » ou « +8 »).
+static func stat_text(stat: String, value: float) -> String:
+	if stat == "mana":
+		return "+%d %s" % [roundi(value), STAT_NAMES[stat]]
+	return "+%s %% %s" % [String.num(value * 100.0, 1).trim_suffix(".0"), STAT_NAMES.get(stat, stat)]
+
+
+## Poussière rendue quand on dissout une gemme : la moitié de ce qu'elle a coûté, plus 10.
+static func gem_refund(level: int) -> int:
+	var spent := 0
+	for l in range(1, level):
+		spent += int(gem_cost(l)["dust"])
+	return 10 + spent / 2
+
+
 ## Calendrier de l'Avent : une case par jour du 1er au 24 décembre.
 ## silver : pièces ; items : objets ; mount : monture.
 const ADVENT := [

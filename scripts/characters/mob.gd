@@ -85,7 +85,8 @@ func _ready() -> void:
 		data["health"] = float(data["health"]) * Content.BOSS_HEALTH
 		data["damage"] = float(data["damage"]) * Content.BOSS_DAMAGE
 		data["xp"] = int(data["xp"]) * 3
-		data["name"] = "Chef · " + str(data["name"])
+		if not data.get("lord", false):
+			data["name"] = "Chef · " + str(data["name"])
 	display_name = data["name"]
 	level = data["level"]
 	tier = data["tier"]
@@ -565,7 +566,7 @@ func _update_windup(delta: float) -> void:
 	state = State.CHASE
 	if ranged:
 		var hand := global_position + Vector3(0, _height * 0.75, 0)
-		Projectile.launch_at(get_parent(), hand, _windup_point, self, outgoing_damage(), "shadow")
+		Projectile.launch_at(get_parent(), hand, _windup_point, self, outgoing_damage(), data.get("projectile", "shadow"))
 		return
 	# Le coup touche si le joueur est encore devant (une roulade ou un pas de côté l'évite)
 	if _flat_distance(_target.global_position) <= attack_range + 0.7:
@@ -667,6 +668,9 @@ func _on_died() -> void:
 			hide_id = id
 		else:
 			drops[id] = loot[id]
+	if data.has("dust"):
+		var dust: Array = data["dust"]
+		drops[dust[0]] = int(drops.get(dust[0], 0)) + randi_range(int(dust[1]), int(dust[2]))
 	if hide_id != "":
 		var carcass := Carcass.create(self, hide_id, loot[hide_id])
 		get_parent().add_child(carcass)

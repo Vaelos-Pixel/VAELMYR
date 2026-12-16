@@ -1,4 +1,4 @@
-﻿"""Outils communs aux scripts Blender de Vaelmyr : palette partagée et géométrie low-poly.
+"""Outils communs aux scripts Blender de Vaelmyr : palette partagée et géométrie low-poly.
 
 Approche « palette » : une seule petite texture (assets/textures/palette.png) découpée
 en cases de couleur ; chaque face d'un modèle est mappée (UV) au centre d'une case.
@@ -64,6 +64,15 @@ PALETTE = {
     "pine_light": (0.22, 0.50, 0.32), "pine_dark": (0.08, 0.26, 0.17), "bauble_red": (0.85, 0.12, 0.14),
     "bauble_blue": (0.18, 0.40, 0.85), "bauble_silver": (0.85, 0.87, 0.92), "ribbon": (0.90, 0.18, 0.22),
     "gift_green": (0.20, 0.58, 0.36), "gift_purple": (0.55, 0.30, 0.70), "light_warm": (1.0, 0.86, 0.45),
+    # Tour de l'Ombre (eau, air, feu, cosmos)
+    "abyss": (0.07, 0.20, 0.36), "sea": (0.15, 0.42, 0.62), "coral": (0.95, 0.46, 0.42), "coral_dark": (0.70, 0.25, 0.30),
+    "foam": (0.82, 0.96, 1.0), "seaweed": (0.15, 0.50, 0.40),
+    "sky": (0.68, 0.84, 0.98), "cloud": (0.95, 0.97, 1.0), "storm": (0.40, 0.48, 0.60), "storm_dark": (0.26, 0.31, 0.42),
+    "wind": (0.55, 0.95, 0.85), "feather": (0.98, 0.92, 0.70),
+    "lava": (1.0, 0.42, 0.06), "ember": (1.0, 0.75, 0.22), "obsidian": (0.11, 0.08, 0.09), "basalt": (0.26, 0.21, 0.20),
+    "magma_dark": (0.55, 0.12, 0.04),
+    "void": (0.07, 0.04, 0.15), "nebula": (0.42, 0.20, 0.72), "nebula_light": (0.65, 0.45, 0.95), "star": (1.0, 0.96, 0.78),
+    "cosmic_pink": (0.95, 0.45, 0.85), "astral": (0.35, 0.85, 0.95),
 }
 NAMES = list(PALETTE.keys())
 assert len(NAMES) <= GRID * GRID
