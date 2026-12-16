@@ -9,6 +9,8 @@ extends Node
 const CLICK_MASK := 1 | 4 | 8 ## couches : monde, monstres, interactifs
 
 var _follow_mouse := false
+var _stick_moving := false
+var _pad_facing := Vector3.FORWARD
 
 @onready var player: Player = get_parent()
 
@@ -22,6 +24,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 		player.use_ability("rmb", _mouse_point(), _mob_under_mouse())
+		return
+	# Manette : on vise le monstre le plus proche (ou droit devant)
+	if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		_pad_input(event)
 		return
 	for key in Player.SKILL_KEYS:
 		if event.is_action_pressed("ability_" + key):
@@ -47,7 +53,67 @@ func _best_potion(kind: String) -> String:
 	return id
 
 
+func _pad_input(event: InputEvent) -> void:
+	var mob := _nearest_mob(12.0)
+	var aim: Vector3 = mob.global_position if mob else player.global_position + _pad_facing * 5.0
+	for key in Player.SKILL_KEYS:
+		if event.is_action_pressed("ability_" + key):
+			player.use_ability(key, aim, mob)
+			return
+	if event.is_action_pressed("pad_secondary"):
+		player.use_ability("rmb", aim, mob)
+	elif event.is_action_pressed("pad_attack"):
+		var target := _nearest_interactable()
+		if target:
+			player.interact(target)
+	elif event.is_action_pressed("potion_health"):
+		player.use_item(_best_potion("health"))
+	elif event.is_action_pressed("potion_mana"):
+		player.use_item(_best_potion("mana"))
+	elif event.is_action_pressed("roll"):
+		player.roll(_pad_facing)
+
+
+func _nearest_mob(radius: float) -> Mob:
+	var best: Mob = null
+	var best_d := radius
+	for mob in player.get_tree().get_nodes_in_group("mobs"):
+		if mob.is_dead():
+			continue
+		var d: float = mob.global_position.distance_to(player.global_position)
+		if d < best_d:
+			best_d = d
+			best = mob
+	return best
+
+
+## A / Croix : le monstre le plus proche à portée, sinon l'habitant, l'atelier, la ressource ou la dépouille la plus proche.
+func _nearest_interactable() -> Node3D:
+	var mob := _nearest_mob(9.0)
+	if mob:
+		return mob
+	var best: Node3D = null
+	var best_d := 4.5
+	for group in ["npcs", "crafting_stations", "resources", "carcasses", "portals"]:
+		for node in player.get_tree().get_nodes_in_group(group):
+			if node is Node3D and node.visible:
+				var d: float = (node as Node3D).global_position.distance_to(player.global_position)
+				if d < best_d:
+					best_d = d
+					best = node
+	return best
+
+
 func _physics_process(_delta: float) -> void:
+	var stick := Gamepad.move_vector()
+	if stick != Vector2.ZERO:
+		_pad_facing = Vector3(stick.x, 0, stick.y).normalized()
+		player.move_to(player.global_position + _pad_facing * (1.0 + stick.length() * 1.5))
+		_stick_moving = true
+		return
+	if _stick_moving:
+		_stick_moving = false
+		player.move_to(player.global_position)
 	if _follow_mouse:
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_follow_mouse = false
@@ -81,7 +147,7 @@ func _mob_under_mouse() -> Mob:
 
 
 static func _is_interactable(collider: Object) -> bool:
-	return collider is ResourceNode or collider is Mob or collider is Workbench or collider is Npc
+	return collider is ResourceNode or collider is Mob or collider is Workbench or collider is Npc or collider is Portal
 
 
 func _raycast(screen_position: Vector2, mask := CLICK_MASK) -> Dictionary:

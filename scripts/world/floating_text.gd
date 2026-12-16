@@ -6,7 +6,7 @@ extends RefCounted
 
 ## Chiffre de dégâts : jaillit, rebondit en arc sur le côté puis s'efface. Les critiques sont énormes et orange.
 static func damage(origin: Node3D, amount: float, crit: bool) -> void:
-	if origin == null or not origin.is_inside_tree():
+	if origin == null or not origin.is_inside_tree() or not Settings.get_value("game/damage_numbers"):
 		return
 	var label := Label3D.new()
 	label.text = ("%d" % roundi(amount)) + ("!" if crit else "")

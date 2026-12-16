@@ -93,6 +93,11 @@ func talk(player: Node) -> void:
 			_line += 1
 		player.station_opened.emit(station)
 		return
+	if role == "stable":
+		player.message.emit("%s : « %s »" % [display_name, lines[_line % lines.size()]])
+		_line += 1
+		player.stable_opened.emit()
+		return
 	if role == "bank":
 		player.message.emit("%s : « %s »" % [display_name, lines[0] if not lines.is_empty() else "Bienvenue."])
 		player.bank_opened.emit()

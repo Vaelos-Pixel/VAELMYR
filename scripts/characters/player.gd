@@ -32,6 +32,11 @@ signal skill_used(key: String)
 signal hit_landed(damage: float, crit: bool) ## pour le compteur de combo
 signal took_hit(amount: float)
 signal killed_mob(mob: Node)
+signal silver_changed(amount: int)
+signal stable_opened
+signal portal_used(portal: Node)
+signal mounts_changed
+signal advent_changed
 
 const BASE_DAMAGE := 5.0
 const BASE_MAX_HEALTH := 100.0
@@ -94,6 +99,7 @@ var _attack_anim_time := 0.0
 var _pending_hit := {} ## {"target": Mob, "time": s, "damage": x, "power": bool, "effects": {}}
 var _combo := 0
 var _since_last_hit := 99.0
+var _since_hurt := 99.0
 var _dead := false
 var _work_anim_time := 0.0
 var _roll_time := 0.0
@@ -115,6 +121,12 @@ var _repath_timer := 0.0
 var bank: Inventory
 ## Le héros (assets/models/characters/<id>.glb) est chargé dans Model au démarrage.
 var hero: Node3D
+var silver := 0 ## pièces d'argent
+var mounts: Array = [] ## montures possédées
+var mount_id := "" ## monture choisie
+var mounted: Mount = null ## monture sur laquelle on est assis
+var advent_opened: Array = [] ## cases du calendrier de l'Avent déjà ouvertes (1 à 24)
+var in_dungeon := "" ## identifiant du donjon en cours ("" = monde ouvert)
 var weapon_visuals: Array[Node3D] = []
 var anim: AnimationPlayer
 @onready var collision: CollisionShape3D = $CollisionShape3D
@@ -167,6 +179,7 @@ func get_target() -> Node3D:
 func roll(direction: Vector3) -> void:
 	if _dead or is_rolling() or is_dashing() or roll_cooldown > 0.0:
 		return
+	dismount()
 	direction.y = 0.0
 	if direction.length() < 0.1:
 		direction = -model.global_basis.z
@@ -232,6 +245,7 @@ func skill_max_cooldown(skill_id: String) -> float:
 ## Lance la compétence de la touche (q w e r t f, ou "rmb" pour le clic droit).
 ## point : position visée à la souris ; picked : monstre sous la souris.
 func use_ability(key: String, point: Variant = null, picked: Mob = null) -> bool:
+	dismount()
 	var skill_id := skill_for_key(key)
 	if _dead or skill_id == "" or is_dashing():
 		return false
@@ -335,7 +349,125 @@ func speed_multiplier() -> float:
 		bonus += 0.15
 	if _target is Mob and ((_target as Mob).has_status("poison") or (_target as Mob).has_status("bleed")):
 		bonus += passive("chase_dot")
+	if is_instance_valid(mounted):
+		bonus += float(Content.MOUNTS[mounted.mount_id]["speed"])
 	return 1.0 + bonus
+
+
+# --- Argent, montures, calendrier ---------------------------------------------------
+
+func add_silver(amount: int, show := true) -> void:
+	if amount == 0:
+		return
+	silver = maxi(0, silver + amount)
+	silver_changed.emit(silver)
+	if show and amount > 0:
+		FloatingText.spawn(self, "+%d argent" % amount, Color(0.85, 0.9, 1.0))
+		Sfx.play("coin")
+
+
+func spend_silver(amount: int) -> bool:
+	if silver < amount:
+		message.emit("Pas assez d'argent : il te faut %d pièces (tu en as %d)." % [amount, silver])
+		return false
+	add_silver(-amount, false)
+	return true
+
+
+func give_mount(id: String) -> void:
+	if not Content.MOUNTS.has(id) or mounts.has(id):
+		return
+	mounts.append(id)
+	if mount_id == "":
+		mount_id = id
+	message.emit("Nouvelle monture : %s ! Appuie sur %s pour monter en selle." % [Content.mount_name(id), Settings.key_of("toggle_mount")])
+	mounts_changed.emit()
+
+
+func buy_mount(id: String) -> bool:
+	var info: Dictionary = Content.MOUNTS.get(id, {})
+	if info.is_empty() or mounts.has(id) or int(info["price"]) <= 0:
+		return false
+	if level < int(info.get("level", 1)):
+		message.emit("Il faut être niveau %d pour monter le %s." % [info["level"], info["name"]])
+		return false
+	if not spend_silver(int(info["price"])):
+		return false
+	Sfx.play("coin_ui")
+	give_mount(id)
+	mount_id = id
+	mounts_changed.emit()
+	return true
+
+
+func select_mount(id: String) -> void:
+	if not mounts.has(id):
+		return
+	mount_id = id
+	if is_instance_valid(mounted):
+		dismount()
+		mount_up()
+	mounts_changed.emit()
+
+
+## Monter en selle (pas en plein combat, ni mort, ni en roulade).
+func mount_up() -> bool:
+	if _dead or mount_id == "" or is_instance_valid(mounted) or is_rolling() or is_dashing():
+		if mount_id == "":
+			message.emit("Tu n'as pas encore de monture. Rurik l'écuyer, près de la porte est, en vend.")
+		return false
+	if _since_hurt < 3.0:
+		message.emit("Impossible de monter en selle en plein combat.")
+		return false
+	cancel_craft()
+	_clear_target()
+	mounted = Mount.create(mount_id)
+	model.add_child(mounted)
+	if hero:
+		hero.position = mounted.seat_offset()
+	if anim and anim.has_animation("ride"):
+		anim.play("ride", 0.15)
+	Sfx.play("portal", -10.0)
+	mounts_changed.emit()
+	return true
+
+
+func dismount() -> void:
+	if not is_instance_valid(mounted):
+		return
+	mounted.queue_free()
+	mounted = null
+	if hero:
+		hero.position = Vector3.ZERO
+	mounts_changed.emit()
+
+
+func toggle_mount() -> void:
+	if is_instance_valid(mounted):
+		dismount()
+	else:
+		mount_up()
+
+
+func is_mounted() -> bool:
+	return is_instance_valid(mounted)
+
+
+func open_advent(day: int, date: Dictionary = {}) -> bool:
+	if day < 1 or day > 24 or advent_opened.has(day) or not Content.advent_unlocked(day, date):
+		return false
+	advent_opened.append(day)
+	var reward: Dictionary = Content.ADVENT[day - 1]
+	if reward.has("silver"):
+		add_silver(int(reward["silver"]))
+	var items: Dictionary = reward.get("items", {})
+	for id in items:
+		inventory.add(id, items[id])
+	if reward.has("mount"):
+		give_mount(reward["mount"])
+	message.emit("Calendrier de l'Avent, jour %d : %s." % [day, Content.advent_text(day)])
+	advent_changed.emit()
+	return true
 
 
 ## Bonus de dégâts selon la cible (passifs : cible blessée, cible lointaine).
@@ -842,6 +974,10 @@ func _finish_quest(quest_id: String) -> void:
 	var items: Dictionary = rewards.get("items", {})
 	for id in items:
 		inventory.add(id, items[id])
+	if rewards.has("silver"):
+		add_silver(int(rewards["silver"]))
+	if rewards.has("mount"):
+		give_mount(rewards["mount"])
 	message.emit("Quête terminée : %s !" % quest["title"])
 	if quest.has("weapon"):
 		equip(quest["weapon"])
@@ -977,7 +1113,8 @@ func gather_problem(node: ResourceNode) -> String:
 func to_save() -> Dictionary:
 	return {"inventory": inventory.items.duplicate(), "equipment": equipment.duplicate(), "quests": quests.duplicate(true),
 		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true),
-		"skill_choice": skill_choice.duplicate()}
+		"skill_choice": skill_choice.duplicate(), "silver": silver, "mounts": mounts.duplicate(), "mount_id": mount_id,
+		"advent": advent_opened.duplicate()}
 
 
 func load_save(data: Dictionary) -> void:
@@ -995,6 +1132,17 @@ func load_save(data: Dictionary) -> void:
 			equipment[slot] = gear[slot]
 	level = clampi(int(data.get("level", 1)), 1, GameData.MAX_LEVEL)
 	xp = int(data.get("xp", 0))
+	silver = maxi(0, int(data.get("silver", 0)))
+	mounts.clear()
+	for id in data.get("mounts", []):
+		if Content.MOUNTS.has(id) and not mounts.has(id):
+			mounts.append(id)
+	mount_id = str(data.get("mount_id", ""))
+	if not mounts.has(mount_id):
+		mount_id = mounts[0] if not mounts.is_empty() else ""
+	advent_opened.clear()
+	for d in data.get("advent", []):
+		advent_opened.append(int(d))
 	var choice: Array = data.get("skill_choice", [0, 0, 0])
 	for i in mini(3, choice.size()):
 		skill_choice[i] = clampi(int(choice[i]), 0, 1)
@@ -1062,6 +1210,10 @@ func take_damage(amount: float, source: Node = null) -> void:
 		FloatingText.spawn(self, "Esquive !", Color(0.8, 0.9, 1.0))
 		return
 	amount *= damage_taken_multiplier()
+	_since_hurt = 0.0
+	if is_instance_valid(mounted):
+		dismount()
+		message.emit("Tu es tombé de ta monture !")
 	if shield > 0.0:
 		var absorbed := minf(shield, amount)
 		shield -= absorbed
@@ -1080,6 +1232,7 @@ func take_damage(amount: float, source: Node = null) -> void:
 	FloatingText.spawn(self, "-%d" % roundi(amount), Color(1.0, 0.35, 0.3))
 	_shake_camera(0.18)
 	took_hit.emit(amount)
+	Sfx.play("hurt", -3.0)
 	if source is Mob and _target == null and _move_target == null and not is_crafting():
 		interact(source)
 	# Petit sursaut du modèle
@@ -1188,6 +1341,7 @@ func _physics_process(delta: float) -> void:
 	_attack_anim_time = maxf(0.0, _attack_anim_time - delta)
 	_work_anim_time = maxf(0.0, _work_anim_time - delta)
 	_since_last_hit += delta
+	_since_hurt += delta
 	potion_cooldown = maxf(0.0, potion_cooldown - delta)
 	roll_cooldown = maxf(0.0, roll_cooldown - delta)
 	for key in skill_cooldowns:
@@ -1271,6 +1425,8 @@ func _update_zone(delta: float) -> void:
 	if _zone_timer > 0.0:
 		return
 	_zone_timer = 0.4
+	if in_dungeon != "":
+		return
 	var zone := GameData.zone_at(global_position)
 	if zone.get("id", "") != current_zone.get("id", ""):
 		var first := current_zone.is_empty()
@@ -1324,6 +1480,8 @@ func _steer_point(goal: Vector3, delta: float) -> Vector3:
 		else:
 			_path = PackedVector3Array()
 		_path_index = 1 if _path.size() > 1 else 0
+	if in_dungeon != "":
+		return goal  # pas de carte de navigation dans les donjons : on va tout droit
 	if _path.is_empty():
 		return goal
 	while _path_index < _path.size() - 1 and _flat_distance(_path[_path_index]) < 0.4:
@@ -1404,6 +1562,13 @@ func _update_animation(delta: float) -> void:
 	var ratio := Vector2(velocity.x, velocity.z).length() / BASE_SPEED
 	if hero and not is_rolling():
 		hero.rotation.x = lerpf(hero.rotation.x, -0.08 * minf(ratio, 1.3), minf(1.0, delta * 8.0))
+	if is_instance_valid(mounted):
+		hero.rotation.x = 0.0
+		mounted.animate(ratio, delta)
+		if anim.current_animation != "ride" and anim.has_animation("ride"):
+			anim.play("ride", 0.15)
+		anim.speed_scale = 1.0 + ratio * 0.6
+		return
 	if is_rolling() or is_dashing() or _attack_anim_time > 0.0:
 		return  # l'animation de roulade ou de coup se joue jusqu'au bout
 	var wanted := "idle"
@@ -1423,6 +1588,8 @@ func _update_animation(delta: float) -> void:
 
 
 func _act_on_target(delta: float) -> void:
+	if is_instance_valid(mounted) and (_target is ResourceNode or _target is Mob or _target is Carcass):
+		dismount()
 	if _target is ResourceNode:
 		_gather(_target as ResourceNode, delta)
 	elif _target is Mob:
@@ -1433,6 +1600,10 @@ func _act_on_target(delta: float) -> void:
 		_clear_target()
 	elif _target is Npc:
 		(_target as Npc).talk(self)
+		_clear_target()
+	elif _target is Portal:
+		portal_used.emit(_target)
+		Sfx.play("portal")
 		_clear_target()
 
 
@@ -1810,6 +1981,7 @@ func _refresh_equipment() -> void:
 
 
 func _on_died() -> void:
+	dismount()
 	_dead = true
 	_clear_target()
 	_move_target = null

@@ -939,6 +939,27 @@ def anim_roll(arm):
         }, hips_z=-0.42 * tuck)
 
 
+def anim_ride(arm):
+    """Assis sur une monture : cuisses vers l'avant et écartées, mollets le long des flancs, léger balancement."""
+    new_action(arm, "ride")
+    n = 24
+    for f in range(0, n + 1, 3):
+        b = math.sin(f / n * math.tau)
+        pose(arm, f, {
+            "spine": [(X, 4 + 2 * b)],
+            "head": [(X, -3 - 2 * b)],
+            "thigh.L": [(X, 78), (Z, -30)],
+            "thigh.R": [(X, 78), (Z, 30)],
+            "shin.L": [(X, -82)],
+            "shin.R": [(X, -82)],
+            "upper_arm.L": [(X, 28), (Y, -6)],
+            "upper_arm.R": [(X, 28), (Y, 6)],
+            "forearm.L": [(X, 60 + 4 * b)],
+            "forearm.R": [(X, 60 + 4 * b)],
+            "cape": [(X, -25 - 4 * b)],
+        }, hips_z=0.012 * b)
+
+
 def _attack_keys(arm, name, keys, legs=True):
     new_action(arm, name)
     for f, rots, hz in keys:
@@ -1043,6 +1064,7 @@ def build_class(name, bake=True):
     anim_gather(arm)
     anim_select(arm)
     anim_roll(arm)
+    anim_ride(arm)
     anim_attacks(arm, ATTACK_STYLE.get(name, "melee"))
     if bake:
         vlib.painted_bake(objs, f"hero_{name}", size=1024, height=2.0, rest_armature=arm)

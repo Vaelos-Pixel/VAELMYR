@@ -26,6 +26,9 @@ var attack_range := 1.6
 var attack_cooldown := 1.6
 var telegraph := 0.4
 var respawn_time := 25.0
+var dungeon_boss := false ## chef de donjon : plus gros, plus fort
+var no_respawn := false ## monstre de donjon : disparaît pour de bon
+var silver_range := Vector2i(-1, -1) ## pièces d'argent lâchées (par défaut : selon le tier)
 var loot := {}
 var xp := 0
 var interact_range := 1.9 ## distance à laquelle le joueur peut le frapper
@@ -75,6 +78,14 @@ func _ready() -> void:
 	collision_mask = 1 | 4 | 8
 	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
 	data = GameData.MOBS.get(mob_id, GameData.MOBS["wolf"])
+	if dungeon_boss:
+		data = data.duplicate()
+		data["boss"] = true
+		data["scale"] = float(data.get("scale", 1.0)) * 1.4
+		data["health"] = float(data["health"]) * Content.BOSS_HEALTH
+		data["damage"] = float(data["damage"]) * Content.BOSS_DAMAGE
+		data["xp"] = int(data["xp"]) * 3
+		data["name"] = "Chef · " + str(data["name"])
 	display_name = data["name"]
 	level = data["level"]
 	tier = data["tier"]
@@ -661,6 +672,8 @@ func _on_died() -> void:
 		get_parent().add_child(carcass)
 		carcass.global_position = global_position
 	if killer is Player:
+		var coins := randi_range(silver_range.x, silver_range.y) if silver_range.x >= 0 else randi_range(1, 3) * tier
+		(killer as Player).add_silver(coins)
 		if not drops.is_empty():
 			(killer as Player).receive_loot(drops)
 		(killer as Player).gain_xp(xp, self)
@@ -671,7 +684,10 @@ func _on_died() -> void:
 	bar.visible = false
 	_name_label.visible = false
 	collision.set_deferred("disabled", true)
-	get_tree().create_timer(respawn_time).timeout.connect(_respawn)
+	if no_respawn:
+		get_tree().create_timer(4.0).timeout.connect(queue_free)
+	else:
+		get_tree().create_timer(respawn_time).timeout.connect(_respawn)
 
 
 func _death_puff() -> void:

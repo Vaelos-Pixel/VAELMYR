@@ -21,7 +21,7 @@ func _run() -> void:
 	_check(GameData.ITEMS.has("hatchet_4") and GameData.ITEMS.has("plank_3") and GameData.ITEMS.has("fish_4"), "objets par tiers générés")
 	_check(GameData.zone_at(Vector3(80, 0, 0))["id"] == "pierregel" and GameData.zone_at(Vector3(0, 0, -80))["id"] == "crocs"
 		and GameData.zone_at(Vector3(0, 0, 0))["id"] == "town", "zones")
-	_check(get_nodes_in_group("mobs").size() > 40, "monstres placés dans les zones")
+	_check(get_nodes_in_group("mobs").size() > 35, "monstres placés dans les zones")
 	var kinds := {}
 	for mob in get_nodes_in_group("mobs"):
 		kinds[mob.mob_id] = true

@@ -15,7 +15,7 @@ static var _generation := 0
 
 ## Ralentit tout le jeu un court instant : le coup « pèse ».
 static func hitstop(tree: SceneTree, duration: float, scale := 0.06) -> void:
-	if not enabled or not hitstop_enabled or tree == null:
+	if not enabled or not hitstop_enabled or tree == null or not Settings.get_value("game/hitstop"):
 		return
 	var until := Time.get_ticks_msec() + int(duration * 1000.0)
 	if until <= _stop_until:
@@ -41,6 +41,7 @@ static func hit(mob: Node3D, damage: float, crit: bool, color := Color(1.0, 0.85
 	if not enabled or not mob.is_inside_tree():
 		return
 	var at := mob.global_position + Vector3(0, 1.0, 0)
+	Sfx.play("crit" if crit else "hit", -2.0)
 	_sparks(mob, at, color, 14 if not crit else 30, 4.5 if not crit else 7.0, 0.09 if not crit else 0.13)
 	_flash_light(mob, at, color, 0.8 if not crit else 1.8, 0.12)
 	if crit:
@@ -55,6 +56,7 @@ static func kill(mob: Node3D, big := false) -> void:
 	if not enabled or not mob.is_inside_tree():
 		return
 	var at := mob.global_position + Vector3(0, 0.9, 0)
+	Sfx.play("kill")
 	_sparks(mob, at, Color(1.0, 0.75, 0.35), 40 if not big else 80, 8.0, 0.16)
 	_sparks(mob, at, Color(1, 1, 1), 16, 5.0, 0.1)
 	_shock_ring(mob, Vector3(at.x, 0.1, at.z), Color(1.0, 0.7, 0.35), 3.2 if not big else 6.0, 0.45, true)
@@ -67,6 +69,7 @@ static func cast_flash(caster: Node3D, color: Color) -> void:
 	if not enabled or not caster.is_inside_tree():
 		return
 	var at := caster.global_position
+	Sfx.play("cast", -4.0)
 	_shock_ring(caster, Vector3(at.x, 0.06, at.z), color, 1.8, 0.35, true)
 	_sparks(caster, at + Vector3(0, 0.3, 0), color, 16, 2.5, 0.08, Vector3.UP)
 	_flash_light(caster, at + Vector3(0, 1.0, 0), color, 1.2, 0.2)
@@ -76,6 +79,7 @@ static func cast_flash(caster: Node3D, color: Color) -> void:
 static func swing(attacker: Node3D, forward: Vector3, color := Color(1.0, 0.95, 0.8), heavy := false) -> void:
 	if not enabled or not attacker.is_inside_tree():
 		return
+	Sfx.play("swing", -6.0)
 	var mesh := ImmediateMesh.new()
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

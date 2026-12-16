@@ -53,6 +53,7 @@ func _ready() -> void:
 	_build_lake()
 	_spawn_fishing_holes()
 	_add_signposts()
+	_build_portal_square()
 	for zone_id in ZONE_CONTENT:
 		for entry in ZONE_CONTENT[zone_id]:
 			_populate(zone_id, entry[0], entry[1], entry[2], rng)
@@ -63,6 +64,9 @@ func _ready() -> void:
 	if GameData.current_slot >= 0:
 		player.load_save(SaveData.get_slot(GameData.current_slot))
 	hud.setup(player)
+	player.portal_used.connect(_on_portal_used)
+	player.health.died.connect(_on_player_died)
+	Settings.apply_world(self)
 	# Nouveau personnage : Brann lui confie la quête de son arme de classe.
 	if player.quests.is_empty():
 		player.start_class_quest()
@@ -72,6 +76,130 @@ func _ready() -> void:
 	autosave.autostart = true
 	autosave.timeout.connect(save_game)
 	add_child(autosave)
+
+
+# --- Place des portails, écurie et donjons -------------------------------------------
+
+const PORTAL_SPOT := Vector3(31.0, 0, -11.0)
+const DUNGEON_ORIGIN := Vector3(0, 0, -1200)
+var dungeon: Dungeon
+var _town_portal: Portal
+
+
+## Juste à l'est de la porte : le portail des donjons, l'écurie de Rurik et un cheval attaché.
+func _build_portal_square() -> void:
+	_town_portal = Portal.create()
+	_town_portal.position = PORTAL_SPOT
+	_town_portal.rotation.y = -0.35
+	add_child(_town_portal)
+	# On garde la place dégagée (pas d'arbres ni de rochers)
+	for x in range(-6, 9, 2):
+		for z in range(-18, 14, 2):
+			_placed.append(Vector3(27.0 + x, 0, z))
+	var paving := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = 3.6
+	disc.bottom_radius = 3.8
+	disc.height = 0.06
+	disc.radial_segments = 16
+	paving.mesh = disc
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.38, 0.4, 0.46)
+	mat.roughness = 1.0
+	paving.material_override = mat
+	paving.position = PORTAL_SPOT + Vector3(0, 0.03, 0)
+	add_child(paving)
+	# Écurie : un enclos de barrières, du foin et le cheval de trait de Rurik
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.45, 0.3, 0.18)
+	var hay := StandardMaterial3D.new()
+	hay.albedo_color = Color(0.92, 0.78, 0.38)
+	var pen := Vector3(28.5, 0, 6.5)
+	for i in 5:
+		for side in [-1, 1]:
+			_add_box(Vector3(0.12, 0.9, 0.12), pen + Vector3(-3.0 + i * 1.5, 0.45, side * 2.4), wood)
+		_add_box(Vector3(0.12, 0.9, 0.12), pen + Vector3(3.0, 0.45, -2.4 + i * 1.2), wood)
+	for side in [-1, 1]:
+		_add_box(Vector3(6.1, 0.1, 0.08), pen + Vector3(0, 0.75, side * 2.4), wood)
+		_add_box(Vector3(6.1, 0.1, 0.08), pen + Vector3(0, 0.4, side * 2.4), wood)
+	_add_box(Vector3(0.08, 0.1, 4.9), pen + Vector3(3.0, 0.75, 0), wood)
+	for k in 3:
+		_add_box(Vector3(0.9, 0.55, 0.6), pen + Vector3(1.8, 0.28 + (0.55 if k == 2 else 0.0), -1.6 + k * 0.65 - (0.3 if k == 2 else 0.0)), hay)
+	for id in ["cheval", "ane"]:
+		var scene := load(Content.MOUNTS[id]["model"]) as PackedScene
+		if scene:
+			var deco := scene.instantiate() as Node3D
+			deco.position = pen + (Vector3(0.3, 0, 0.9) if id == "cheval" else Vector3(-1.2, 0, -1.0))
+			deco.rotation.y = 0.6 if id == "cheval" else -2.2
+			add_child(deco)
+
+
+func _add_box(size: Vector3, at: Vector3, mat: Material) -> void:
+	var body := StaticBody3D.new()
+	var mesh := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = size
+	mesh.mesh = box
+	mesh.material_override = mat
+	body.add_child(mesh)
+	var shape := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = size
+	shape.shape = bs
+	body.add_child(shape)
+	body.position = at
+	add_child(body)
+
+
+func _on_portal_used(portal: Node) -> void:
+	if (portal as Portal).exit:
+		leave_dungeon()
+	else:
+		hud.open_dungeon_picker()
+
+
+func enter_dungeon(id: String) -> void:
+	if dungeon != null or not Content.DUNGEONS.has(id):
+		return
+	player.dismount()
+	dungeon = Dungeon.create(id)
+	dungeon.position = DUNGEON_ORIGIN
+	add_child(dungeon)
+	dungeon.finished.connect(_on_dungeon_finished)
+	player.in_dungeon = id
+	player.global_position = dungeon.entrance()
+	player.move_to(player.global_position)
+	hud.on_dungeon_entered(dungeon)
+
+
+func leave_dungeon() -> void:
+	if dungeon == null:
+		return
+	player.in_dungeon = ""
+	player.global_position = PORTAL_SPOT + Vector3(-3.0, 0.1, 0)
+	player.move_to(player.global_position)
+	dungeon.queue_free()
+	dungeon = null
+	hud.on_dungeon_left()
+	save_game()
+
+
+func _on_dungeon_finished(success: bool) -> void:
+	hud.on_dungeon_finished(success)
+	save_game()
+
+
+func _on_player_died() -> void:
+	if dungeon != null:
+		# Mort dans le donjon : il est perdu, on se réveille en ville.
+		hud.on_dungeon_finished(false)
+		player.in_dungeon = ""
+		var lost := dungeon
+		dungeon = null
+		get_tree().create_timer(Player.RESPAWN_DELAY + 0.2).timeout.connect(func():
+			if is_instance_valid(lost):
+				lost.queue_free()
+			hud.on_dungeon_left())
 
 
 func _notification(what: int) -> void:
@@ -98,6 +226,9 @@ func _spawn_npcs() -> void:
 		var npc := Npc.create(npc_name)
 		if spot:
 			npc.transform = _hub_transform(spot)
+		elif GameData.NPCS[npc_name].has("pos"):
+			npc.position = GameData.NPCS[npc_name]["pos"]
+			npc.rotation.y = GameData.NPCS[npc_name].get("yaw", 0.0)
 		add_child(npc)
 		_placed.append(npc.position)
 

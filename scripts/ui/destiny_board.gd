@@ -1,348 +1,379 @@
 class_name DestinyBoard
 extends Control
-## Table de destinée (façon Albion Online), présentée comme une constellation :
-## fond de nuit étoilée, médaillon de l'aventurier au centre gauche, trois branches lumineuses
-## (Récolte, Artisanat, Combat). Chaque métier est une ligne de quatre maîtrises (gemmes)
-## qui s'allument avec son niveau ; l'énergie circule le long des liens débloqués.
-## Combat : les trois emplacements Q W E et leurs deux compétences au choix (clic pour équiper).
-## Le survol d'un nœud envoie sa description (signal hovered) à l'interface.
+## Panneau du destin (inspiré d'Albion Online, dessin original) :
+## un médaillon central d'où rayonnent les branches. Combat vers le haut (Q W E et leurs deux
+## compétences, puis les passifs), Récolte à gauche, Artisanat à droite. Chaque métier est un rayon :
+## le nœud du métier, puis ses quatre maîtrises, puis un éventail de tiers (T1 à T4).
+## Les chemins débloqués sont tracés en couleur vive, les autres en chaînes grises.
+## Glisser (clic gauche ou droit) pour déplacer, molette pour zoomer, clic sur une compétence pour l'équiper.
 
 signal hovered(text: String)
 
 const GOLD := Color(0.86, 0.70, 0.38)
 const GOLD_LIGHT := Color(1.0, 0.88, 0.58)
-const DIM := Color(0.3, 0.3, 0.38)
+const STEEL := Color(0.42, 0.42, 0.44)
+const DIM := Color(0.36, 0.35, 0.33)
 const TEXT := Color(0.93, 0.9, 0.84)
-const TEXT_DIM := Color(0.6, 0.6, 0.66)
-const NIGHT := Color(0.035, 0.04, 0.075)
-const ROOT := Vector2(70, 300)
-const BRANCH_X := 196.0
-const ICON_X := 300.0
-const BAR_X := 332.0
-const MASTERY_X := [596.0, 694.0, 792.0, 890.0]
-const GATHER_Y := 42.0
-const CRAFT_Y := 256.0
-const ROW := 37.0
-const COMBAT_Y := 580.0
-const BRANCH_NAMES := ["RÉCOLTE", "ARTISANAT", "COMBAT"]
-const BRANCH_COLORS := [Color(0.5, 0.9, 0.45), Color(1.0, 0.66, 0.3), Color(1.0, 0.38, 0.32)]
+const TEXT_DIM := Color(0.62, 0.6, 0.56)
+const SLATE := Color(0.16, 0.155, 0.15)
+const ACTIVE := Color(0.86, 0.16, 0.14) ## chemin débloqué (rouge vif comme dans Albion)
+const COMBAT := Color(0.95, 0.35, 0.3)
+const GATHER := Color(0.55, 0.82, 0.42)
+const CRAFT := Color(0.96, 0.68, 0.28)
+const PROF_R := 235.0
+const MASTERY_R := [335.0, 420.0, 505.0, 590.0]
+const FAN_R := 680.0
 
 var player: Player
-var _nodes: Array[Dictionary] = [] ## {pos, r, text, action}
+var zoom := 0.5
+var offset := Vector2.ZERO
+var _nodes: Array[Dictionary] = [] ## {pos (monde), r, text, action}
+var _icons: Array = [] ## [Control, position monde, taille]
 var _hover := -1
 var _font: Font
-var _stars: Array = []
+var _speckles: Array = []
 var _time := 0.0
+var _dragging := false
+var _drag_moved := 0.0
+var _centered := false
 
 
 func _init() -> void:
-	custom_minimum_size = Vector2(980, 630)
+	custom_minimum_size = Vector2(1210, 720)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	clip_contents = true
 	_font = ThemeDB.fallback_font
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 7
-	for i in 140:
-		_stars.append([Vector2(rng.randf() * 980, rng.randf() * 630), rng.randf_range(0.5, 1.6), rng.randf() * TAU])
+	rng.seed = 11
+	for i in 900:
+		_speckles.append([Vector2(rng.randf_range(-1200, 1200), rng.randf_range(-1000, 1000)), rng.randf_range(1.0, 5.0), rng.randf_range(-0.05, 0.05)])
 
 
 func _process(delta: float) -> void:
-	if is_visible_in_tree():
-		_time += delta
-		queue_redraw()
-
-
-func refresh() -> void:
-	for child in get_children():
-		child.queue_free()
-	_nodes.clear()
-	if player == null:
+	if not is_visible_in_tree():
 		return
-	# Icônes des métiers (objets du jeu) au centre de leur hexagone
-	for row in _rows():
-		var icon := TextureRect.new()
-		icon.texture = GameData.item_icon(Professions.LIST[row["id"]]["icon"])
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		icon.size = Vector2(24, 24)
-		icon.position = Vector2(ICON_X - 12, row["y"] - 12)
-		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(icon)
-	# Compétences de la classe : deux au choix par emplacement
-	for slot in 3:
-		var options := ClassData.slot_options(GameData.selected_hero, slot)
-		for option in 2:
-			var skill: Dictionary = ClassData.SKILLS[options[option]]
-			var icon := SkillIcon.new()
-			icon.size = Vector2(34, 34)
-			icon.position = _combat_pos(slot, option) - Vector2(17, 17)
-			icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			icon.setup(skill["glyph"], skill["color"])
-			icon.set_dimmed(player.level < _unlock(slot, option))
-			add_child(icon)
+	if not _centered and size.x > 0:
+		offset = size * 0.5 + Vector2(0, 40)
+		_centered = true
+	_time += delta
+	_place_icons()
 	queue_redraw()
+
+
+# --- Géométrie --------------------------------------------------------------------
+
+func _gather_angles() -> Array:
+	var out := []
+	var n := Professions.GATHER_ORDER.size()
+	for i in n:
+		out.append(deg_to_rad(lerpf(150.0, 222.0, float(i) / maxf(1, n - 1))))
+	return out
+
+
+func _craft_angles() -> Array:
+	var out := []
+	var n := Professions.CRAFT_ORDER.size()
+	for i in n:
+		out.append(deg_to_rad(lerpf(-52.0, 112.0, float(i) / maxf(1, n - 1))))
+	return out
+
+
+func _combat_angle(slot: int) -> float:
+	return deg_to_rad(-90.0 + (slot - 1) * 18.0)
+
+
+func _rows() -> Array:
+	var rows := []
+	var ga := _gather_angles()
+	for i in Professions.GATHER_ORDER.size():
+		rows.append({"id": Professions.GATHER_ORDER[i], "angle": ga[i], "branch": GATHER})
+	var ca := _craft_angles()
+	for i in Professions.CRAFT_ORDER.size():
+		rows.append({"id": Professions.CRAFT_ORDER[i], "angle": ca[i], "branch": CRAFT})
+	return rows
+
+
+func _at(angle: float, radius: float) -> Vector2:
+	return Vector2.from_angle(angle) * radius
+
+
+func _to_world(screen: Vector2) -> Vector2:
+	return (screen - offset) / zoom
 
 
 func _unlock(slot: int, option: int) -> int:
 	return 1 if option == 0 else ClassData.ALT_UNLOCK[slot]
 
 
-func _rows() -> Array:
-	var rows := []
-	for i in Professions.GATHER_ORDER.size():
-		rows.append({"id": Professions.GATHER_ORDER[i], "y": GATHER_Y + i * ROW, "branch": 0})
-	for i in Professions.CRAFT_ORDER.size():
-		rows.append({"id": Professions.CRAFT_ORDER[i], "y": CRAFT_Y + i * ROW, "branch": 1})
-	return rows
+# --- Icônes (contrôles enfants qui suivent le déplacement et le zoom) ----------------
+
+func refresh() -> void:
+	for child in get_children():
+		child.queue_free()
+	_icons.clear()
+	_nodes.clear()
+	if player == null:
+		return
+	for row in _rows():
+		var icon := TextureRect.new()
+		icon.texture = GameData.item_icon(Professions.LIST[row["id"]]["icon"])
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(icon)
+		_icons.append([icon, _at(row["angle"], PROF_R), 34.0])
+	for slot in 3:
+		var options := ClassData.slot_options(GameData.selected_hero, slot)
+		for option in 2:
+			var skill: Dictionary = ClassData.SKILLS[options[option]]
+			var icon := SkillIcon.new()
+			icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			icon.setup(skill["glyph"], skill["color"])
+			icon.set_dimmed(player.level < _unlock(slot, option))
+			add_child(icon)
+			_icons.append([icon, _at(_combat_angle(slot), 330.0 + option * 110.0), 40.0])
+	_place_icons()
+	queue_redraw()
 
 
-func _branch_pos(branch: int) -> Vector2:
-	return [Vector2(BRANCH_X, GATHER_Y + 2 * ROW), Vector2(BRANCH_X, CRAFT_Y + 3.5 * ROW), Vector2(BRANCH_X, COMBAT_Y)][branch]
+func _place_icons() -> void:
+	for entry in _icons:
+		var control: Control = entry[0]
+		var s: float = entry[2]
+		control.size = Vector2(s, s)
+		control.pivot_offset = Vector2.ZERO
+		control.scale = Vector2.ONE * zoom
+		control.position = offset + (entry[1] - Vector2(s, s) * 0.5) * zoom
 
 
-func _combat_pos(slot: int, option: int) -> Vector2:
-	return Vector2(ICON_X + 150 + slot * 200 + option * 70, COMBAT_Y)
-
-
-# --- Dessin ---------------------------------------------------------------------
+# --- Dessin -------------------------------------------------------------------------
 
 func _draw() -> void:
 	if player == null:
 		return
 	_nodes.clear()
-	_draw_background()
-	# Liens racine -> branches
-	for b in 3:
-		_link(ROOT, _branch_pos(b), BRANCH_COLORS[b], true)
+	# Fond : ardoise sombre texturée
+	draw_rect(Rect2(Vector2.ZERO, size), SLATE)
+	draw_set_transform(offset, 0.0, Vector2(zoom, zoom))
+	for s in _speckles:
+		draw_circle(s[0], s[1], Color(1, 1, 1, 0.025) if s[2] > 0 else Color(0, 0, 0, 0.09))
+	for k in 6:
+		draw_arc(Vector2.ZERO, 150.0 + k * 110.0, 0, TAU, 96, Color(0, 0, 0, 0.12), 2.0, true)
+	# Colonne centrale verticale (comme l'axe du panneau d'Albion)
+	draw_rect(Rect2(Vector2(-14, -900), Vector2(28, 1800)), Color(0.11, 0.11, 0.115))
+	draw_line(Vector2(-14, -900), Vector2(-14, 900), Color(0, 0, 0, 0.6), 2.0)
+	draw_line(Vector2(14, -900), Vector2(14, 900), Color(0, 0, 0, 0.6), 2.0)
+	draw_line(Vector2(-6, -900), Vector2(-6, 900), Color(STEEL, 0.35), 1.5)
+	draw_line(Vector2(6, -900), Vector2(6, 900), Color(STEEL, 0.35), 1.5)
+	var y := -880.0
+	while y < 880.0:
+		draw_rect(Rect2(Vector2(-10, y), Vector2(20, 6)), Color(0.2, 0.2, 0.21))
+		y += 40.0
+	# Métiers
 	for row in _rows():
 		_draw_profession(row)
 	_draw_combat()
-	# Branches et racine par-dessus les liens
-	for b in 3:
-		_draw_branch(b)
-	_draw_root()
+	_draw_hub()
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	# Vignette et bandeau d'aide
+	for i in 8:
+		draw_rect(Rect2(Vector2.ZERO, size).grow(-i * 6), Color(0, 0, 0, 0.06), false, 6.0)
+	var bar := Rect2(Vector2(0, size.y - 26), Vector2(size.x, 26))
+	draw_rect(bar, Color(0.05, 0.05, 0.05, 0.85))
+	draw_line(bar.position, Vector2(bar.end.x, bar.position.y), Color(GOLD, 0.5), 1.0)
+	draw_string(_font, Vector2(14, size.y - 8), "Glisser pour déplacer · molette pour zoomer · clic sur une compétence pour l'équiper sur Q, W ou E",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
+	_legend()
 
 
-func _draw_background() -> void:
-	var s := size
-	draw_rect(Rect2(Vector2.ZERO, s), NIGHT)
-	# Halo bleuté autour de la racine et lueur des branches
-	for i in 14:
-		var t := i / 13.0
-		draw_circle(ROOT, lerpf(520.0, 40.0, t), Color(0.14, 0.12, 0.3, 0.05))
-	for b in 3:
-		draw_circle(_branch_pos(b), 90.0, Color(BRANCH_COLORS[b], 0.025))
-	# Étoiles qui scintillent
-	for star in _stars:
-		var a: float = 0.25 + 0.35 * (0.5 + 0.5 * sin(_time * 1.3 + star[2]))
-		draw_circle(star[0], star[1], Color(0.85, 0.88, 1.0, a))
-	# Grands cercles runiques derrière la racine
-	for k in 3:
-		var r := 120.0 + k * 95.0
-		draw_arc(ROOT, r, -PI * 0.5, PI * 0.5, 64, Color(GOLD, 0.06 - k * 0.012), 1.5, true)
-		for i in 12:
-			var a := -PI * 0.5 + PI * i / 11.0 + _time * 0.03 * (1 if k % 2 == 0 else -1)
-			draw_circle(ROOT + Vector2.from_angle(a) * r, 1.6, Color(GOLD, 0.15))
-	# Séparations entre les sections
-	for b in 2:
-		var y := (GATHER_Y + 4.5 * ROW + CRAFT_Y - ROW * 0.5) * 0.5 if b == 0 else (CRAFT_Y + 7.5 * ROW + COMBAT_Y - 40.0) * 0.5
-		draw_line(Vector2(ICON_X - 30, y), Vector2(s.x - 30, y), Color(GOLD, 0.12), 1.0)
-		draw_colored_polygon(_diamond(Vector2(ICON_X - 34, y), 4.0), Color(GOLD, 0.4))
-	# Cadre intérieur doré
-	draw_rect(Rect2(Vector2(3, 3), s - Vector2(6, 6)), Color(GOLD, 0.35), false, 1.0)
+func _legend() -> void:
+	var x := size.x - 300.0
+	for entry in [["Combat", COMBAT], ["Récolte", GATHER], ["Artisanat", CRAFT]]:
+		draw_circle(Vector2(x, size.y - 13), 5.0, entry[1])
+		draw_string(_font, Vector2(x + 10, size.y - 8), entry[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT)
+		x += 95.0
 
 
 func _draw_profession(row: Dictionary) -> void:
 	var info: Dictionary = Professions.LIST[row["id"]]
 	var color: Color = info["color"]
+	var branch: Color = row["branch"]
 	var lvl := player.profession_level(row["id"])
-	var y: float = row["y"]
-	var start := Vector2(ICON_X, y)
-	_link(_branch_pos(row["branch"]), start, BRANCH_COLORS[row["branch"]], lvl > 1)
-	# Rail des maîtrises, rempli selon le niveau
-	draw_line(Vector2(MASTERY_X[0], y), Vector2(MASTERY_X[3], y), Color(0, 0, 0, 0.6), 5.0)
-	draw_line(Vector2(MASTERY_X[0], y), Vector2(MASTERY_X[3], y), DIM, 2.0)
-	for m in 3:
-		var need: int = Professions.MASTERIES[m]["level"]
-		var next_need: int = Professions.MASTERIES[m + 1]["level"]
-		if lvl >= need:
-			var t := clampf(float(lvl - need) / float(next_need - need), 0.0, 1.0)
-			var to := Vector2(lerpf(MASTERY_X[m], MASTERY_X[m + 1], t), y)
-			draw_line(Vector2(MASTERY_X[m], y), to, Color(color, 0.25), 8.0)
-			draw_line(Vector2(MASTERY_X[m], y), to, color, 2.5)
-	# Hexagone du métier
-	var hovered_node := _nodes.size() == _hover
-	_hexagon(start, 19.0, Color(0.06, 0.06, 0.1), color if lvl > 1 else color.darkened(0.45), hovered_node)
-	_nodes.append({"pos": start, "r": 19.0, "text": _profession_text(row["id"])})
-	# Nom, niveau, barre d'expérience
-	draw_string(_font, Vector2(BAR_X, y - 3), info["name"], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, TEXT)
-	var badge := Rect2(Vector2(BAR_X + 156, y - 17), Vector2(40, 17))
-	draw_rect(badge, Color(0.05, 0.05, 0.08))
-	draw_rect(badge, Color(GOLD, 0.6), false, 1.0)
-	draw_string(_font, badge.position + Vector2(0, 13), str(lvl), HORIZONTAL_ALIGNMENT_CENTER, badge.size.x, 12, GOLD_LIGHT)
-	var ratio := float(player.profession_xp(row["id"])) / float(Professions.xp_needed(lvl)) if lvl < Professions.MAX_LEVEL else 1.0
-	var bar := Rect2(BAR_X, y + 4, 196, 6)
-	draw_rect(bar.grow(1), Color(0, 0, 0, 0.8))
-	draw_rect(bar, Color(0.07, 0.07, 0.11))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * ratio, bar.size.y)), color.darkened(0.15))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * ratio, 2)), Color(color.lightened(0.4), 0.8))
-	# Maîtrises : gemmes en losange, halo pulsé si débloquées
+	var angle: float = row["angle"]
+	var node := _at(angle, PROF_R)
+	# Lien centre -> métier, puis le long des maîtrises
+	_path(_at(angle, 52.0), node, ACTIVE if lvl > 1 else branch.darkened(0.25), lvl > 1)
+	var prev := node
+	for m in 4:
+		var p := _at(angle, MASTERY_R[m])
+		var on: bool = lvl >= Professions.MASTERIES[m]["level"]
+		_path(prev, p, ACTIVE, on)
+		prev = p
+	# Éventail final : les quatre tiers que le métier permet
+	var tip := _at(angle, MASTERY_R[3])
+	for t in 4:
+		var fan_angle := angle + deg_to_rad((t - 1.5) * 5.5)
+		var end := _at(fan_angle, FAN_R)
+		var open := lvl >= Professions.tier_level(t + 1)
+		if open:
+			draw_line(tip, end, Color(branch, 0.55), 2.0, true)
+		else:
+			_chain(tip, end)
+		draw_circle(end, 9.0, Color(0, 0, 0, 0.75))
+		draw_circle(end, 7.0, branch if open else DIM.darkened(0.3))
+		draw_string(_font, end + Vector2(-14, 4), "T%d" % (t + 1), HORIZONTAL_ALIGNMENT_CENTER, 28, 9, Color.BLACK if open else TEXT_DIM)
+		_nodes.append({"pos": end, "r": 9.0, "text": "[color=#%s]%s · tier %d[/color]\n%s" % [color.to_html(false), info["name"], t + 1,
+			"Accessible" if open else "Demande %s niveau %d" % [info["name"], Professions.tier_level(t + 1)]]})
+	# Maîtrises (blasons)
 	for m in 4:
 		var mastery: Dictionary = Professions.MASTERIES[m]
-		var p := Vector2(MASTERY_X[m], y)
+		var p := _at(angle, MASTERY_R[m])
 		var on: bool = lvl >= mastery["level"]
-		var hot := _nodes.size() == _hover
-		if on:
-			var pulse := 0.5 + 0.5 * sin(_time * 2.2 + m + y * 0.05)
-			draw_circle(p, 15.0 + pulse * 2.0, Color(color, 0.12 + 0.06 * pulse))
-		draw_colored_polygon(_diamond(p, 13.0), Color(0, 0, 0, 0.85))
-		draw_colored_polygon(_diamond(p, 11.0), GOLD if on else DIM.darkened(0.2))
-		draw_colored_polygon(_diamond(p, 8.5), color if on else Color(0.08, 0.08, 0.12))
-		if on:
-			draw_colored_polygon(PackedVector2Array([p + Vector2(0, -8.5), p + Vector2(8.5, 0), p]), Color(1, 1, 1, 0.3))
-		if hot:
-			draw_polyline(_closed(_diamond(p, 14.0)), GOLD_LIGHT, 1.5, true)
-		_nodes.append({"pos": p, "r": 13.0, "text": "[font_size=18][color=#%s]%s %s[/color][/font_size]\n%s\n[color=#%s]%s niveau %d %s[/color]" % [
+		_crest(p, 15.0, color if on else DIM, on, _nodes.size() == _hover)
+		_nodes.append({"pos": p, "r": 16.0, "text": "[font_size=18][color=#%s]%s %s[/color][/font_size]\n%s\n[color=#%s]%s niveau %d %s[/color]" % [
 			color.to_html(false), info["name"], mastery["name"].to_lower(), mastery["desc"],
 			TEXT_DIM.to_html(false), info["name"], mastery["level"], "(débloquée)" if on else "requis"]})
-		if y == GATHER_Y:
-			draw_string(_font, p + Vector2(-50, -20), mastery["name"].to_upper(), HORIZONTAL_ALIGNMENT_CENTER, 100, 11, Color(GOLD, 0.8))
+	# Nœud du métier (gros blason avec l'icône) et son nom
+	_crest(node, 26.0, color, lvl > 1, _nodes.size() == _hover, true)
+	_nodes.append({"pos": node, "r": 26.0, "text": _profession_text(row["id"])})
+	var label_at := _at(angle, PROF_R) + Vector2(0, 44)
+	var title := "%s %d" % [info["name"], lvl]
+	var w := _font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	draw_rect(Rect2(label_at - Vector2(w * 0.5 + 6, 12), Vector2(w + 12, 18)), Color(0, 0, 0, 0.55))
+	draw_string(_font, label_at + Vector2(-w * 0.5, 2), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, GOLD_LIGHT if lvl > 1 else TEXT)
 
 
 func _draw_combat() -> void:
-	var center := Vector2(ICON_X, COMBAT_Y)
-	_link(_branch_pos(2), center, BRANCH_COLORS[2], true)
-	_hexagon(center, 19.0, Color(0.06, 0.06, 0.1), BRANCH_COLORS[2], _nodes.size() == _hover)
-	_sword(center)
-	_nodes.append({"pos": center, "r": 19.0, "text": _class_text()})
 	for slot in 3:
+		var angle := _combat_angle(slot)
 		var key: String = ClassData.SKILL_KEYS[slot].to_upper()
-		var a := _combat_pos(slot, 0)
-		var b := _combat_pos(slot, 1)
-		_link(center if slot == 0 else _combat_pos(slot - 1, 1), a, BRANCH_COLORS[2], true)
-		draw_line(a, b, Color(0, 0, 0, 0.6), 5.0)
-		draw_line(a, b, Color(BRANCH_COLORS[2], 0.5), 2.0)
-		# Étiquette de l'emplacement
-		var mid := (a + b) * 0.5 + Vector2(0, -34)
-		draw_colored_polygon(_diamond(mid, 11.0), Color(0.05, 0.05, 0.08))
-		draw_polyline(_closed(_diamond(mid, 11.0)), GOLD, 1.5, true)
-		draw_string(_font, mid + Vector2(-10, 5), key, HORIZONTAL_ALIGNMENT_CENTER, 20, 13, GOLD_LIGHT)
+		var key_pos := _at(angle, 220.0)
+		_path(_at(angle, 52.0), key_pos, ACTIVE, true)
 		var options := ClassData.slot_options(GameData.selected_hero, slot)
+		var prev := key_pos
 		for option in 2:
-			var p := _combat_pos(slot, option)
+			var p := _at(angle, 330.0 + option * 110.0)
 			var unlock := _unlock(slot, option)
 			var unlocked: bool = player.level >= unlock
 			var chosen: bool = player.skill_choice[slot] == option
 			var skill: Dictionary = ClassData.SKILLS[options[option]]
+			_path(prev, p, ACTIVE, unlocked)
+			prev = p
 			if chosen:
-				var pulse := 0.5 + 0.5 * sin(_time * 2.5)
-				draw_circle(p, 27.0 + pulse * 2.0, Color(skill["color"], 0.16))
-			var frame := Rect2(p - Vector2(20, 20), Vector2(40, 40))
-			draw_rect(frame.grow(2), Color(0, 0, 0, 0.85))
-			draw_rect(frame, GOLD_LIGHT if chosen else (GOLD if unlocked else DIM), false, 2.5 if chosen else 1.5)
+				draw_circle(p, 34.0 + 2.0 * sin(_time * 3.0), Color(skill["color"], 0.18))
+			var frame := Rect2(p - Vector2(24, 24), Vector2(48, 48))
+			draw_rect(frame.grow(3), Color(0, 0, 0, 0.85))
+			draw_rect(frame.grow(1), GOLD_LIGHT if chosen else (GOLD if unlocked else DIM), false, 3.0 if chosen else 2.0)
 			if _nodes.size() == _hover:
-				draw_rect(frame.grow(3), Color(GOLD_LIGHT, 0.6), false, 1.0)
-			var tag := "équipée" if chosen else ("niv %d" % unlock if not unlocked else "")
+				draw_rect(frame.grow(6), Color(GOLD_LIGHT, 0.7), false, 1.5)
+			var tag := "ÉQUIPÉE" if chosen else ("niv %d" % unlock if not unlocked else "")
 			if tag != "":
-				draw_string(_font, p + Vector2(-35, 36), tag, HORIZONTAL_ALIGNMENT_CENTER, 70, 11, GOLD_LIGHT if chosen else Color(0.9, 0.5, 0.45))
+				draw_string(_font, p + Vector2(-40, 42), tag, HORIZONTAL_ALIGNMENT_CENTER, 80, 12, GOLD_LIGHT if chosen else Color(0.95, 0.5, 0.45))
 			var status := "Équipée sur %s" % key if chosen else ("Clic : équiper sur %s" % key if unlocked else "Se débloque au niveau %d du héros" % unlock)
-			_nodes.append({"pos": p, "r": 21.0, "action": [slot, option],
+			_nodes.append({"pos": p, "r": 26.0, "action": [slot, option],
 				"text": "[font_size=18][color=#%s]%s[/color][/font_size]  [color=#%s](%s)[/color]\n%s\n[color=#%s]Mana %d · recharge %.0f s[/color]\n[color=#%s]%s[/color]" % [
 				skill["color"].lightened(0.2).to_html(false), skill["name"], TEXT_DIM.to_html(false), key, skill["desc"],
 				Color(0.55, 0.7, 1.0).to_html(false), skill["mana"], skill["cooldown"],
 				("9ee07a" if chosen else (GOLD.to_html(false) if unlocked else "e06050")), status]})
+		# Passif de la classe au bout du rayon
+		var passives: Array = ClassData.PASSIVES.get(GameData.selected_hero, [])
+		if slot < passives.size():
+			var pp := _at(angle, 580.0)
+			_path(prev, pp, Color(GOLD, 0.8), true)
+			_star(pp, 17.0)
+			var passive: Dictionary = passives[slot]
+			_nodes.append({"pos": pp, "r": 18.0, "text": "[font_size=18][color=#%s]✦ %s[/color][/font_size]\nPassif de classe (toujours actif)\n%s" % [
+				GOLD.to_html(false), passive["name"], passive["desc"]]})
+		# Losange de la touche
+		_crest(key_pos, 20.0, COMBAT, true, _nodes.size() == _hover)
+		draw_string(_font, key_pos + Vector2(-12, 7), key, HORIZONTAL_ALIGNMENT_CENTER, 24, 20, GOLD_LIGHT)
+		_nodes.append({"pos": key_pos, "r": 20.0, "text": "[font_size=18][color=#%s]Emplacement %s[/color][/font_size]\nDeux compétences au choix : clique sur celle que tu veux jouer." % [
+			GOLD.to_html(false), key]})
 
 
-func _draw_branch(b: int) -> void:
-	var p := _branch_pos(b)
-	var color: Color = BRANCH_COLORS[b]
-	draw_circle(p, 34.0, Color(color, 0.08))
-	_hexagon(p, 26.0, Color(0.05, 0.05, 0.09), GOLD, false)
-	_hexagon(p, 18.0, color.darkened(0.55), color, false)
-	draw_circle(p, 5.0, color.lightened(0.3))
-	draw_string_outline(_font, p + Vector2(-60, 46), BRANCH_NAMES[b], HORIZONTAL_ALIGNMENT_CENTER, 120, 13, 4, Color.BLACK)
-	draw_string(_font, p + Vector2(-60, 46), BRANCH_NAMES[b], HORIZONTAL_ALIGNMENT_CENTER, 120, 13, GOLD_LIGHT)
-
-
-func _draw_root() -> void:
-	var r := 38.0
-	draw_circle(ROOT, r + 16, Color(0.5, 0.35, 0.9, 0.1))
-	draw_circle(ROOT, r + 6, Color(0, 0, 0, 0.8))
-	# Anneau runique qui tourne lentement
-	for i in 16:
-		var a := TAU * i / 16.0 + _time * 0.25
-		draw_line(ROOT + Vector2.from_angle(a) * (r + 1), ROOT + Vector2.from_angle(a) * (r + 5), Color(GOLD, 0.7), 1.5)
-	draw_arc(ROOT, r + 5, 0, TAU, 64, GOLD_LIGHT, 1.0, true)
-	draw_circle(ROOT, r, Color(0.08, 0.06, 0.13))
-	draw_circle(ROOT, r - 6, Color(0.28, 0.16, 0.42))
-	draw_arc(ROOT, r, 0, TAU, 64, GOLD, 3.0, true)
-	draw_arc(ROOT, r - 6, 0, TAU, 64, Color(GOLD, 0.5), 1.0, true)
-	draw_string_outline(_font, ROOT + Vector2(-36, 10), str(player.level), HORIZONTAL_ALIGNMENT_CENTER, 72, 28, 5, Color.BLACK)
-	draw_string(_font, ROOT + Vector2(-36, 10), str(player.level), HORIZONTAL_ALIGNMENT_CENTER, 72, 28, GOLD_LIGHT)
-	draw_string_outline(_font, ROOT + Vector2(-60, r + 26), "AVENTURIER", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, 4, Color.BLACK)
-	draw_string(_font, ROOT + Vector2(-60, r + 26), "AVENTURIER", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, GOLD_LIGHT)
-	_nodes.append({"pos": ROOT, "r": r, "text": "[font_size=18][color=#%s]%s[/color][/font_size]\n%s · niveau %d\nChaque métier progresse quand tu l'exerces : récolter, dépecer, fabriquer. Les maîtrises ouvrent les tiers 3 et 4." % [
+func _draw_hub() -> void:
+	var r := 46.0
+	# Anneaux d'acier et rouage
+	draw_circle(Vector2.ZERO, r + 26, Color(0, 0, 0, 0.5))
+	for i in 24:
+		var a := TAU * i / 24.0 + _time * 0.1
+		draw_colored_polygon(PackedVector2Array([Vector2.from_angle(a - 0.06) * (r + 14), Vector2.from_angle(a + 0.06) * (r + 14),
+			Vector2.from_angle(a + 0.04) * (r + 22), Vector2.from_angle(a - 0.04) * (r + 22)]), Color(0.24, 0.24, 0.25))
+	draw_circle(Vector2.ZERO, r + 14, Color(0.13, 0.13, 0.14))
+	draw_arc(Vector2.ZERO, r + 14, 0, TAU, 64, STEEL, 2.0, true)
+	draw_circle(Vector2.ZERO, r + 4, Color(0.06, 0.06, 0.065))
+	draw_arc(Vector2.ZERO, r + 4, 0, TAU, 64, ACTIVE, 3.0, true)
+	draw_circle(Vector2.ZERO, r - 4, Color(0.32, 0.22, 0.1))
+	draw_arc(Vector2.ZERO, r - 4, 0, TAU, 64, GOLD, 2.5, true)
+	draw_circle(Vector2(-12, -14), r * 0.35, Color(1, 1, 1, 0.07))
+	var lvl := str(player.level)
+	draw_string_outline(_font, Vector2(-40, 12), lvl, HORIZONTAL_ALIGNMENT_CENTER, 80, 34, 6, Color.BLACK)
+	draw_string(_font, Vector2(-40, 12), lvl, HORIZONTAL_ALIGNMENT_CENTER, 80, 34, GOLD_LIGHT)
+	draw_string_outline(_font, Vector2(-80, r + 44), "AVENTURIER", HORIZONTAL_ALIGNMENT_CENTER, 160, 15, 5, Color.BLACK)
+	draw_string(_font, Vector2(-80, r + 44), "AVENTURIER", HORIZONTAL_ALIGNMENT_CENTER, 160, 15, GOLD_LIGHT)
+	_nodes.append({"pos": Vector2.ZERO, "r": r, "text": "[font_size=18][color=#%s]%s[/color][/font_size]\n%s · niveau %d\nChaque métier progresse quand tu l'exerces : récolter, dépecer, fabriquer. Les maîtrises ouvrent les tiers 3 et 4." % [
 		GOLD.to_html(false), GameData.player_name, GameData.hero_name(GameData.selected_hero), player.level]})
 
 
-## Lien lumineux en courbe ; l'énergie circule (points) le long des liens actifs.
-func _link(a: Vector2, b: Vector2, color: Color, active: bool) -> void:
-	var points := PackedVector2Array()
-	var mid := (a.x + b.x) * 0.5
-	for i in 21:
-		var t := i / 20.0
-		var p0 := a.lerp(Vector2(mid, a.y), t)
-		var p1 := Vector2(mid, a.y).lerp(Vector2(mid, b.y), t)
-		var p2 := Vector2(mid, b.y).lerp(b, t)
-		points.append(p0.lerp(p1, t).lerp(p1.lerp(p2, t), t))
-	draw_polyline(points, Color(0, 0, 0, 0.6), 5.0, true)
+## Chemin débloqué : trait épais et lumineux, énergie qui circule.
+func _path(a: Vector2, b: Vector2, color: Color, active: bool) -> void:
 	if not active:
-		draw_polyline(points, DIM, 1.5, true)
+		_chain(a, b)
 		return
-	draw_polyline(points, Color(color, 0.18), 7.0, true)
-	draw_polyline(points, color.darkened(0.15), 2.0, true)
-	var flow := fmod(_time * 0.45 + a.y * 0.003 + b.y * 0.002, 1.0)
-	for k in 2:
-		var t := fmod(flow + k * 0.5, 1.0)
-		var idx := int(t * 20.0)
-		var p := points[idx].lerp(points[mini(idx + 1, 20)], t * 20.0 - idx)
-		draw_circle(p, 2.6, Color(color.lightened(0.5), 0.9))
-		draw_circle(p, 6.0, Color(color, 0.2))
+	draw_line(a, b, Color(0, 0, 0, 0.6), 9.0, true)
+	draw_line(a, b, Color(color, 0.35), 8.0, true)
+	draw_line(a, b, color, 4.0, true)
+	draw_line(a, b, Color(color.lightened(0.45), 0.8), 1.2, true)
+	var t := fmod(_time * 0.6 + (a.x + b.y) * 0.002, 1.0)
+	draw_circle(a.lerp(b, t), 3.2, Color(1, 0.9, 0.8, 0.85))
 
 
-func _hexagon(c: Vector2, r: float, fill: Color, border: Color, hot: bool) -> void:
-	var pts := PackedVector2Array()
-	for i in 6:
-		pts.append(c + Vector2.from_angle(TAU * i / 6.0 + PI / 6.0) * r)
+## Chemin verrouillé : chaînette grise.
+func _chain(a: Vector2, b: Vector2) -> void:
+	var length := a.distance_to(b)
+	var dir := (b - a) / maxf(0.001, length)
+	draw_line(a, b, Color(0, 0, 0, 0.35), 4.0, true)
+	var t := 0.0
+	while t < length:
+		var p := a + dir * t
+		draw_line(p, p + dir * 5.0, Color(0.55, 0.55, 0.55, 0.55), 2.0, true)
+		t += 9.0
+
+
+## Blason : écu à bords dorés, rempli de la couleur de la branche s'il est débloqué.
+func _crest(c: Vector2, r: float, color: Color, on: bool, hot: bool, big := false) -> void:
+	var pts := PackedVector2Array([c + Vector2(-r, -r * 0.8), c + Vector2(r, -r * 0.8), c + Vector2(r, r * 0.1),
+		c + Vector2(0, r * 1.05), c + Vector2(-r, r * 0.1)])
 	var shadow := PackedVector2Array()
 	for p in pts:
-		shadow.append(c + (p - c) * 1.12)
+		shadow.append(c + (p - c) * 1.18 + Vector2(0, 2))
+	if on:
+		draw_circle(c, r * 1.6, Color(color, 0.12 + 0.05 * sin(_time * 2.0 + c.x * 0.01)))
 	draw_colored_polygon(shadow, Color(0, 0, 0, 0.8))
-	draw_colored_polygon(pts, fill)
-	draw_polyline(_closed(pts), border, 2.0, true)
+	draw_colored_polygon(pts, Color(0.09, 0.085, 0.08) if big else (color.darkened(0.35) if on else Color(0.12, 0.12, 0.12)))
+	var outline := pts.duplicate()
+	outline.append(pts[0])
+	draw_polyline(outline, GOLD if on else DIM, 3.0 if big else 2.0, true)
+	if on and not big:
+		draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 0.5, -r * 0.45), c + Vector2(r * 0.5, -r * 0.45), c + Vector2(0, r * 0.45)]), color.lightened(0.2))
+	if big:
+		draw_line(c + Vector2(-r, -r * 0.8), c + Vector2(r, -r * 0.8), color, 4.0)
 	if hot:
-		var outer := PackedVector2Array()
-		for p in pts:
-			outer.append(c + (p - c) * 1.2)
-		draw_polyline(_closed(outer), GOLD_LIGHT, 1.5, true)
+		var ring := PackedVector2Array()
+		for p in outline:
+			ring.append(c + (p - c) * 1.3)
+		draw_polyline(ring, GOLD_LIGHT, 2.0, true)
 
 
-func _sword(c: Vector2) -> void:
-	for side: float in [-1.0, 1.0]:
-		var dir := Vector2(side * 0.7, -0.7)
-		var across := Vector2(-dir.y, dir.x)
-		draw_line(c - dir * 10.0, c + dir * 10.0, Color(0.85, 0.85, 0.9), 2.5)
-		draw_line(c - dir * 6.0 + across * 4.0, c - dir * 6.0 - across * 4.0, GOLD, 2.0)
-
-
-func _diamond(c: Vector2, r: float) -> PackedVector2Array:
-	return PackedVector2Array([c + Vector2(0, -r), c + Vector2(r, 0), c + Vector2(0, r), c + Vector2(-r, 0)])
-
-
-func _closed(pts: PackedVector2Array) -> PackedVector2Array:
-	var out := pts.duplicate()
-	out.append(pts[0])
-	return out
+func _star(c: Vector2, r: float) -> void:
+	var pts := PackedVector2Array()
+	for i in 10:
+		pts.append(c + Vector2.from_angle(-PI / 2 + TAU * i / 10.0) * (r if i % 2 == 0 else r * 0.45))
+	draw_circle(c, r * 1.5, Color(GOLD, 0.15))
+	draw_colored_polygon(pts, GOLD)
+	var outline := pts.duplicate()
+	outline.append(pts[0])
+	draw_polyline(outline, Color(0.3, 0.2, 0.05), 1.5, true)
 
 
 # --- Textes ------------------------------------------------------------------------
@@ -372,18 +403,43 @@ func _class_text() -> String:
 	return "\n".join(parts)
 
 
+# --- Entrées --------------------------------------------------------------------------
+
 func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion:
+	if event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if event.pressed:
+				var before := _to_world(event.position)
+				zoom = clampf(zoom * (1.12 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.12), 0.4, 1.6)
+				offset = event.position - before * zoom
+				accept_event()
+			return
+		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+			if event.pressed:
+				_dragging = true
+				_drag_moved = 0.0
+			else:
+				_dragging = false
+				if event.button_index == MOUSE_BUTTON_LEFT and _drag_moved < 6.0:
+					_click()
+			accept_event()
+	elif event is InputEventMouseMotion:
+		if _dragging:
+			offset += event.relative
+			_drag_moved += event.relative.length()
+		var world := _to_world(event.position)
 		var found := -1
 		for i in _nodes.size():
-			if event.position.distance_to(_nodes[i]["pos"]) <= _nodes[i]["r"] + 2.0:
+			if world.distance_to(_nodes[i]["pos"]) <= _nodes[i]["r"] + 3.0:
 				found = i
 				break
 		if found != _hover:
 			_hover = found
 			hovered.emit(_nodes[found]["text"] if found >= 0 else "")
-	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if _hover >= 0 and _hover < _nodes.size() and _nodes[_hover].has("action"):
-			var action: Array = _nodes[_hover]["action"]
-			if player.choose_skill(action[0], action[1]):
-				refresh()
+
+
+func _click() -> void:
+	if _hover >= 0 and _hover < _nodes.size() and _nodes[_hover].has("action"):
+		var action: Array = _nodes[_hover]["action"]
+		if player.choose_skill(action[0], action[1]):
+			refresh()

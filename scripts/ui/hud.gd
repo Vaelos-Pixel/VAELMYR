@@ -73,6 +73,21 @@ var _food_slots := {}
 var _attack_slot: ActionSlot
 var _action_bar: ActionBar
 var _skill_chooser: PanelContainer
+var _pause_menu: PanelContainer
+var _settings_menu: SettingsMenu
+var _extra_windows: Array = []
+var _silver_label: Label
+var _dungeon_window: PanelContainer
+var _dungeon_list: VBoxContainer
+var _stable_window: PanelContainer
+var _stable_list: VBoxContainer
+var _calendar_window: PanelContainer
+var _calendar: AdventBoard
+var _dungeon_tracker: PanelContainer
+var _dungeon_title: Label
+var _dungeon_status: Label
+var _dungeon_silver: Label
+var _current_dungeon: Dungeon
 var _combo := 0
 var _combo_timer := 0.0
 var _combo_best := 0
@@ -154,6 +169,13 @@ func setup(target: Player) -> void:
 	player.skills_changed.connect(_on_equipment_changed)
 	player.hit_landed.connect(_on_hit_landed)
 	player.killed_mob.connect(_on_killed_mob)
+	player.silver_changed.connect(func(amount: int): _silver_label.text = _silver_text(amount))
+	player.stable_opened.connect(func():
+		_refresh_stable()
+		_stable_window.visible = true
+		Sfx.play("open"))
+	player.mounts_changed.connect(_refresh_stable)
+	_silver_label.text = _silver_text(player.silver)
 	player.took_hit.connect(func(amount: float):
 		_hurt_amount = clampf(_hurt_amount + 0.35 + amount / maxf(1.0, player.health.max_health) * 3.0, 0.0, 1.0))
 	player.skill_used.connect(func(key: String):
@@ -185,14 +207,291 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle(_destiny_window)
 	elif event.is_action_pressed("toggle_map"):
 		_toggle(_world_map_window)
-	elif event.is_action_pressed("ui_cancel"):
-		for window in [_inventory_window, _craft_window, _bank_window, _quest_window, _destiny_window, _skill_chooser, _world_map_window]:
-			window.visible = false
+	elif event.is_action_pressed("toggle_mount"):
+		player.toggle_mount()
+	elif event.is_action_pressed("toggle_calendar"):
+		if _calendar_window.visible:
+			_calendar_window.visible = false
+		else:
+			open_calendar()
+	elif event.is_action_pressed("pause_menu"):
+		var any_open := false
+		for window in _windows():
+			if window and window.visible:
+				any_open = true
+				window.visible = false
 		_hide_tooltip()
+		if not any_open:
+			_pause_menu.visible = true
+			Sfx.play("open")
+		get_viewport().set_input_as_handled()
+
+
+## Toutes les fenêtres qu'Échap (ou Start) referme.
+func _windows() -> Array:
+	return [_inventory_window, _craft_window, _bank_window, _quest_window, _destiny_window, _skill_chooser,
+		_world_map_window, _pause_menu, _settings_menu, _dungeon_window, _stable_window, _calendar_window] + _extra_windows
+
+
+## Menu Échap : reprendre, paramètres, retour à la sélection, quitter.
+func _build_pause_menu() -> void:
+	_pause_menu = PanelContainer.new()
+	var style := _frame_style(22.0)
+	style.border_color = GOLD
+	style.bg_color = Color(0.05, 0.045, 0.05, 0.96)
+	_pause_menu.add_theme_stylebox_override("panel", style)
+	_pause_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_pause_menu.offset_left = -170
+	_pause_menu.offset_right = 170
+	_pause_menu.offset_top = -190
+	_pause_menu.offset_bottom = 190
+	_pause_menu.visible = false
+	_pause_menu.z_index = 60
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 12)
+	var title := _label("Vaelmyr", 30, GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(title)
+	box.add_child(_separator())
+	box.add_child(_button("Reprendre", func(): _pause_menu.visible = false, Vector2(280, 44), true))
+	box.add_child(_button("Paramètres", func():
+		_pause_menu.visible = false
+		_settings_menu.visible = true, Vector2(280, 44)))
+	box.add_child(_button("Calendrier de l'Avent", func():
+		_pause_menu.visible = false
+		open_calendar(), Vector2(280, 44)))
+	box.add_child(_button("Changer de personnage", func():
+		var main := get_tree().current_scene
+		if main.has_method("save_game"):
+			main.save_game()
+		Engine.time_scale = 1.0
+		get_tree().change_scene_to_file("res://scenes/character_select.tscn"), Vector2(280, 44)))
+	box.add_child(_button("Quitter le jeu", func():
+		var main := get_tree().current_scene
+		if main.has_method("save_game"):
+			main.save_game()
+		get_tree().quit(), Vector2(280, 44)))
+	_pause_menu.add_child(box)
+	root.add_child(_pause_menu)
+	_settings_menu = SettingsMenu.new()
+	_settings_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_settings_menu.offset_left = -380
+	_settings_menu.offset_right = 380
+	_settings_menu.offset_top = -300
+	_settings_menu.offset_bottom = 300
+	_settings_menu.visible = false
+	_settings_menu.z_index = 70
+	root.add_child(_settings_menu)
+
+
+# --- Argent, donjons, écurie, calendrier ----------------------------------------------
+
+func _silver_text(amount: int) -> String:
+	return "◉ %s argent" % _thousands(amount)
+
+
+static func _thousands(n: int) -> String:
+	var s := str(n)
+	var out := ""
+	while s.length() > 3:
+		out = " " + s.substr(s.length() - 3) + out
+		s = s.substr(0, s.length() - 3)
+	return s + out
+
+
+func _center_window(title: String, size: Vector2) -> PanelContainer:
+	var window := _window(title, Vector2(0, 0), true)
+	window.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	window.offset_left = -size.x * 0.5
+	window.offset_right = size.x * 0.5
+	window.offset_top = -size.y * 0.5
+	window.offset_bottom = size.y * 0.5
+	window.z_index = 20
+	return window
+
+
+func _build_dungeon_picker() -> void:
+	_dungeon_window = _center_window("Portail des donjons", Vector2(720, 500))
+	var body: VBoxContainer = _dungeon_window.get_node("Body")
+	body.add_child(_label("Choisis le donjon où entrer. Chaque monstre lâche des pièces d'argent, et le chef garde un coffre.", 14, TEXT_DIM))
+	_dungeon_list = VBoxContainer.new()
+	_dungeon_list.add_theme_constant_override("separation", 8)
+	body.add_child(_dungeon_list)
+
+
+func open_dungeon_picker() -> void:
+	_clear(_dungeon_list)
+	for id in Content.DUNGEON_ORDER:
+		var info: Dictionary = Content.DUNGEONS[id]
+		var row := PanelContainer.new()
+		var style := _flat_style(Color(0.12, 0.1, 0.09, 0.95), 10.0)
+		style.border_color = Color(info["color"]).darkened(0.2)
+		style.border_width_left = 5
+		style.set_corner_radius_all(4)
+		row.add_theme_stylebox_override("panel", style)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 14)
+		var badge := _outlined(_label("T%d" % info["tier"], 26, info["color"]))
+		badge.custom_minimum_size = Vector2(50, 0)
+		badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		h.add_child(badge)
+		var text := VBoxContainer.new()
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text.add_child(_label(info["name"], 19, GOLD))
+		var desc := _label(info["desc"], 13, TEXT)
+		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc.custom_minimum_size.x = 380
+		text.add_child(desc)
+		var bosses: String = GameData.MOBS[info["boss"]]["name"]
+		text.add_child(_label("Niveau conseillé %d · %d vagues + chef (%s) · %d à %d argent par monstre, coffre %d" % [
+			info["level"], info["waves"].size(), bosses, info["silver"][0], info["silver"][1], info["bonus"]], 12, TEXT_DIM))
+		h.add_child(text)
+		var id_copy: String = id
+		var enter := _button("Entrer", func():
+			_dungeon_window.visible = false
+			get_tree().current_scene.enter_dungeon(id_copy), Vector2(110, 44), true)
+		enter.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		if player.level < int(info["level"]) - 2:
+			enter.text = "Niv %d" % info["level"]
+			enter.disabled = true
+		h.add_child(enter)
+		row.add_child(h)
+		_dungeon_list.add_child(row)
+	_dungeon_window.visible = true
+	Sfx.play("open")
+
+
+func _build_dungeon_tracker() -> void:
+	_dungeon_tracker = PanelContainer.new()
+	var style := _frame_style(10.0)
+	style.border_color = GOLD
+	_dungeon_tracker.add_theme_stylebox_override("panel", style)
+	_dungeon_tracker.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_dungeon_tracker.offset_left = -200
+	_dungeon_tracker.offset_right = 200
+	_dungeon_tracker.offset_top = 14
+	_dungeon_tracker.visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	_dungeon_title = _outlined(_label("", 20, GOLD))
+	_dungeon_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_dungeon_title)
+	_dungeon_status = _outlined(_label("", 15, TEXT))
+	_dungeon_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_dungeon_status)
+	_dungeon_silver = _outlined(_label("", 14, Color(0.85, 0.9, 1.0)))
+	_dungeon_silver.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_dungeon_silver)
+	_dungeon_tracker.add_child(box)
+	root.add_child(_dungeon_tracker)
+
+
+func on_dungeon_entered(dungeon: Dungeon) -> void:
+	_current_dungeon = dungeon
+	_dungeon_tracker.visible = true
+	dungeon.progress_changed.connect(_update_dungeon_tracker)
+	_update_dungeon_tracker()
+	_show_banner(dungeon.info["name"], "Tier %d · bats toutes les vagues et le chef" % dungeon.info["tier"], dungeon.info["color"])
+	Sfx.play("portal")
+
+
+func _update_dungeon_tracker() -> void:
+	if not is_instance_valid(_current_dungeon):
+		return
+	_dungeon_title.text = _current_dungeon.info["name"]
+	_dungeon_status.text = _current_dungeon.status_text()
+	_dungeon_silver.text = "Argent gagné : %d" % _current_dungeon.silver_earned
+
+
+func on_dungeon_finished(success: bool) -> void:
+	if success:
+		_show_banner("Donjon terminé !", "Le portail doré te ramène en ville", GOLD)
+		Sfx.play("level")
+	else:
+		_show_banner("Donjon perdu", "Tu te réveilles en ville...", BAD)
+	_update_dungeon_tracker()
+
+
+func on_dungeon_left() -> void:
+	_current_dungeon = null
+	_dungeon_tracker.visible = false
+
+
+func _build_stable() -> void:
+	_stable_window = _window("Écurie de Rurik", Vector2(520, 110), true)
+	var body: VBoxContainer = _stable_window.get_node("Body")
+	body.add_child(_label("Monte en selle avec A (ou le bouton de la barre). Un coup reçu te fait tomber.", 13, TEXT_DIM))
+	_stable_list = VBoxContainer.new()
+	_stable_list.add_theme_constant_override("separation", 8)
+	body.add_child(_stable_list)
+
+
+func _refresh_stable() -> void:
+	if _stable_list == null or player == null:
+		return
+	_clear(_stable_list)
+	for id in Content.MOUNT_ORDER:
+		var info: Dictionary = Content.MOUNTS[id]
+		var owned: bool = player.mounts.has(id)
+		var row := PanelContainer.new()
+		var style := _flat_style(Color(0.12, 0.1, 0.09, 0.95), 8.0)
+		style.border_color = GOLD if player.mount_id == id else GOLD_DARK
+		style.set_border_width_all(1)
+		style.set_corner_radius_all(4)
+		row.add_theme_stylebox_override("panel", style)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		var text := VBoxContainer.new()
+		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		text.add_child(_label("%s  · vitesse +%d %%" % [info["name"], roundi(info["speed"] * 100)], 17, GOLD if owned else TEXT))
+		var desc := _label(info["desc"], 12, TEXT_DIM)
+		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		desc.custom_minimum_size.x = 300
+		text.add_child(desc)
+		text.add_child(_label(info["source"], 12, Color(0.85, 0.9, 1.0)))
+		h.add_child(text)
+		var mount_copy: String = id
+		if owned:
+			var chosen: bool = player.mount_id == id
+			var b := _button("Choisie" if chosen else "Choisir", func(): player.select_mount(mount_copy), Vector2(110, 38), not chosen)
+			b.disabled = chosen
+			h.add_child(b)
+			if id == "ane":
+				h.add_child(_button("Sacoches", func(): player.bank_opened.emit(), Vector2(100, 38)))
+		elif int(info["price"]) > 0:
+			var buy := _button("%s argent" % _thousands(int(info["price"])), func():
+				player.buy_mount(mount_copy)
+				_refresh_stable(), Vector2(140, 38), true)
+			buy.disabled = player.silver < int(info["price"]) or player.level < int(info.get("level", 1))
+			h.add_child(buy)
+		else:
+			h.add_child(_label("À gagner", 14, TEXT_DIM))
+		row.add_child(h)
+		_stable_list.add_child(row)
+
+
+func _build_calendar() -> void:
+	_calendar_window = _center_window("Calendrier de l'Avent", Vector2(860, 650))
+	var body: VBoxContainer = _calendar_window.get_node("Body")
+	_calendar = AdventBoard.new()
+	_calendar.hovered.connect(func(text: String):
+		if text == "":
+			_hide_tooltip()
+		else:
+			_show_tooltip(text))
+	body.add_child(_calendar)
+
+
+func open_calendar() -> void:
+	_calendar.player = player
+	_calendar_window.visible = true
+	Sfx.play("open")
 
 
 func _toggle(window: Control) -> void:
 	window.visible = not window.visible
+	if window.visible:
+		Sfx.play("open")
 	if window == _destiny_window and window.visible:
 		_destiny.refresh()
 	if window == _craft_window and window.visible:
@@ -292,6 +591,7 @@ func _on_xp_changed(xp: int, needed: int, level: int) -> void:
 
 
 func _on_level_up(level: int) -> void:
+	Sfx.play("level")
 	_show_banner("Niveau %d !" % level, "Vie +8 · Mana +4 · Dégâts +0,8", XP_COLOR.lightened(0.2))
 
 
@@ -1070,6 +1370,11 @@ func _build() -> void:
 	_build_bank()
 	_build_quest_log()
 	_build_world_map()
+	_build_pause_menu()
+	_build_dungeon_picker()
+	_build_stable()
+	_build_calendar()
+	_build_dungeon_tracker()
 
 	_hover_hint = _outlined(_label("", 14, TEXT))
 	_hover_hint.visible = false
@@ -1243,6 +1548,8 @@ func _build_portrait() -> void:
 	box.add_child(_label(GameData.player_name, 20, GOLD))
 	_portrait_level = _label("", 14, TEXT_DIM)
 	box.add_child(_portrait_level)
+	_silver_label = _label("", 15, Color(0.85, 0.9, 1.0))
+	box.add_child(_silver_label)
 	row.add_child(box)
 	panel.add_child(row)
 	root.add_child(panel)
@@ -1484,13 +1791,19 @@ func _build_bottom_bar() -> void:
 	tray.offset_right = -14
 	tray.offset_bottom = -12
 	var menus := GridContainer.new()
-	menus.columns = 2
+	menus.columns = 3
 	menus.add_theme_constant_override("h_separation", 5)
 	menus.add_theme_constant_override("v_separation", 5)
 	menus.add_child(_menu_button("bag", "Sac (I)", func(): _toggle(_inventory_window)))
 	menus.add_child(_menu_button("hammer", "Ateliers (C)", func(): _toggle(_craft_window)))
 	menus.add_child(_menu_button("scroll", "Journal de quêtes (J)", func(): _toggle(_quest_window)))
-	menus.add_child(_menu_button("tree", "Table de destinée : métiers et compétences (N)", func(): _toggle(_destiny_window)))
+	menus.add_child(_menu_button("tree", "Panneau du destin : métiers et compétences (N)", func(): _toggle(_destiny_window)))
+	menus.add_child(_menu_button("horse", "Monture : monter / descendre (A)", func(): player.toggle_mount()))
+	menus.add_child(_menu_button("gift", "Calendrier de l'Avent (K)", func():
+		if _calendar_window.visible:
+			_calendar_window.visible = false
+		else:
+			open_calendar()))
 	tray.add_child(menus)
 	root.add_child(tray)
 	_build_skill_chooser()
@@ -1654,6 +1967,21 @@ func _draw_menu_glyph(art: Control, glyph: String) -> void:
 		"hammer":
 			art.draw_line(c + Vector2(-8, 10), c + Vector2(5, -3), Color(0.55, 0.38, 0.2), 3.0)
 			art.draw_colored_polygon(PackedVector2Array([c + Vector2(-1, -9), c + Vector2(6, -14), c + Vector2(13, -6), c + Vector2(6, -1)]), ink)
+		"horse":
+			var body := Color(0.86, 0.72, 0.45)
+			art.draw_rect(Rect2(c + Vector2(-10, -3), Vector2(16, 8)), body)
+			for x in [-9.0, -5.0, 2.0, 5.0]:
+				art.draw_line(c + Vector2(x, 5), c + Vector2(x, 12), body, 2.0)
+			art.draw_line(c + Vector2(5, -2), c + Vector2(9, -10), body, 4.0)
+			art.draw_rect(Rect2(c + Vector2(7, -13), Vector2(8, 5)), body)
+			art.draw_line(c + Vector2(-10, -2), c + Vector2(-14, 6), body.darkened(0.3), 2.0)
+			art.draw_rect(Rect2(c + Vector2(-6, -6), Vector2(8, 4)), Color(0.7, 0.25, 0.2))
+		"gift":
+			art.draw_rect(Rect2(c + Vector2(-10, -5), Vector2(20, 15)), Color(0.75, 0.2, 0.2))
+			art.draw_rect(Rect2(c + Vector2(-11, -9), Vector2(22, 5)), Color(0.85, 0.25, 0.25))
+			art.draw_rect(Rect2(c + Vector2(-2, -9), Vector2(4, 19)), ink)
+			art.draw_circle(c + Vector2(-4, -11), 3.5, ink)
+			art.draw_circle(c + Vector2(4, -11), 3.5, ink)
 		"tree":
 			var pts := [c + Vector2(-9, 8), c + Vector2(0, 0), c + Vector2(9, 8), c + Vector2(0, -10), c + Vector2(-9, -6), c + Vector2(9, -6)]
 			for k in [[1, 0], [1, 2], [1, 3], [3, 4], [3, 5]]:
@@ -2008,14 +2336,12 @@ func _build_quest_log() -> void:
 ## Fenêtre ancrée en haut à gauche ou à droite. size.x : largeur, size.y : marge du haut.
 ## Table de destinée : fenêtre centrée avec l'arbre des métiers et des compétences.
 func _build_destiny() -> void:
-	_destiny_window = _window("Table de destinée", Vector2(0, 60), true)
+	_destiny_window = _window("Panneau du destin", Vector2(0, 60), true)
 	_destiny_window.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_destiny_window.offset_left = -510
-	_destiny_window.offset_right = 510
-	_destiny_window.offset_top = 40
+	_destiny_window.offset_left = -620
+	_destiny_window.offset_right = 620
+	_destiny_window.offset_top = 24
 	var body: VBoxContainer = _destiny_window.get_node("Body")
-	var hint := _label("Chaque métier gagne des niveaux quand tu l'exerces. Survole un nœud pour le détail.", 13, TEXT_DIM)
-	body.add_child(hint)
 	_destiny = DestinyBoard.new()
 	_destiny.player = player
 	_destiny.hovered.connect(func(text: String):

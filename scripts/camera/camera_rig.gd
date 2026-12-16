@@ -34,7 +34,7 @@ func _process(delta: float) -> void:
 
 
 func shake(amount: float) -> void:
-	_trauma = minf(1.0, _trauma + amount)
+	_trauma = minf(1.0, _trauma + amount * float(Settings.get_value("game/shake")))
 
 
 func _unhandled_input(event: InputEvent) -> void:
