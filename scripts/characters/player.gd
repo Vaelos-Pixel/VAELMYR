@@ -34,6 +34,8 @@ signal took_hit(amount: float)
 signal killed_mob(mob: Node)
 signal silver_changed(amount: int)
 signal stable_opened
+signal loot_received(loot: Dictionary)
+signal jeweler_opened ## Séraphine, la joaillière (atelier des gemmes)
 signal portal_used(portal: Node)
 signal mounts_changed
 signal gems_changed
@@ -57,8 +59,8 @@ const CRIT_CHANCE := 0.1
 const CRIT_MULTIPLIER := 1.75
 const BANK_RANGE := 4.5
 
-const ACCELERATION := 55.0
-const DECELERATION := 42.0
+const ACCELERATION := 70.0
+const DECELERATION := 60.0
 const TURN_SPEED := 18.0
 const GRAVITY := 22.0
 const ROLL_SPEED := 12.5
@@ -144,14 +146,17 @@ var garden_day := "" ## dernière récolte du potager (AAAA-MM-JJ)
 ## Parcelles de l'île : {"b": "" | "house" | "farm", "chests", "beds", "workers": [{"trade", "day"}], "crop", "planted"}
 var island_plots: Array = []
 var island_store: Inventory ## stockage de l'île : les petits coffres des maisons
-## Gemmes : [{"element": "water", "level": 1}, ...] ; gem_sockets : index dans gems (-1 = vide), le 1er est majeur.
+## Gemmes : [{"uid": 1, "element": "water", "size": "small" | "big", "level": 1}, ...]
+## gem_sockets : élément -> [grosse, petite ×4] (uid de la gemme, -1 = vide).
 var gems: Array = []
-var gem_sockets: Array = [-1, -1, -1]
+var gem_sockets: Dictionary = empty_gem_sockets()
+var _gem_uid := 0
 var tower_cleared: Array = [] ## étages de la Tour de l'Ombre déjà vaincus
 var god_mode := false ## panneau admin : invincible
 var skins: Dictionary = {} ## skin -> date d'obtention {year, month, day}
 var active_skin := "" ## "" = tenue de base
 var titles: Dictionary = {} ## titre -> date d'obtention
+var bought_packs: Array = [] ## packs de la boutique déjà achetés
 var active_title := ""
 var _nameplate: Label3D
 const NAMEPLATE_Y := 2.8 ## au-dessus du chapeau ; plus haut encore en selle
@@ -437,64 +442,133 @@ func speed_multiplier() -> float:
 
 # --- Gemmes et Tour de l'Ombre ------------------------------------------------------------
 
-## Bonus des gemmes serties pour une statistique (le chaton majeur compte GEM_MAJOR_FACTOR fois).
+static func empty_gem_sockets() -> Dictionary:
+	var d := {}
+	for el in Content.GEM_ORDER:
+		var row := []
+		row.resize(1 + Content.GEM_SMALL_SLOTS)
+		row.fill(-1)
+		d[el] = row
+	return d
+
+
+## Bonus des gemmes équipées pour une statistique (une grosse gemme compte GEM_BIG_FACTOR fois).
 func gem_bonus(stat: String) -> float:
 	var total := 0.0
-	for i in gem_sockets.size():
-		var gi: int = gem_sockets[i]
-		if gi < 0 or gi >= gems.size():
-			continue
-		total += gem_stat(gems[gi], stat) * (Content.GEM_MAJOR_FACTOR if i == 0 else 1.0)
+	for el in gem_sockets:
+		for uid in gem_sockets[el]:
+			if int(uid) >= 0:
+				var gem := gem_by_uid(int(uid))
+				if not gem.is_empty():
+					total += gem_stat(gem, stat)
 	return total
 
 
 static func gem_stat(gem: Dictionary, stat: String) -> float:
 	var per: Dictionary = Content.GEMS[gem["element"]]["stats"]
-	return float(per.get(stat, 0.0)) * int(gem["level"])
+	var f := Content.GEM_BIG_FACTOR if gem.get("size", "small") == "big" else 1.0
+	return float(per.get(stat, 0.0)) * int(gem["level"]) * f
 
 
-func add_gem(element: String, gem_level := 1) -> void:
-	gems.append({"element": element, "level": clampi(gem_level, 1, Content.GEM_MAX)})
-	var free := gem_sockets.find(-1)
-	if free >= 0:
-		gem_sockets[free] = gems.size() - 1
-		_refresh_equipment()
-	message.emit("Nouvelle gemme : %s !%s" % [Content.GEMS[element]["name"], " Sertie automatiquement." if free >= 0 else " Ouvre l'atelier des gemmes (G)."])
+func gem_by_uid(uid: int) -> Dictionary:
+	for g in gems:
+		if int(g["uid"]) == uid:
+			return g
+	return {}
+
+
+## Emplacement d'une gemme : [élément, index] (index 0 = grosse), ou [] si elle n'est pas équipée.
+func gem_slot_of(uid: int) -> Array:
+	for el in gem_sockets:
+		var i: int = gem_sockets[el].find(uid)
+		if i >= 0:
+			return [el, i]
+	return []
+
+
+func gem_equipped(uid: int) -> bool:
+	return not gem_slot_of(uid).is_empty()
+
+
+func add_gem(element: String, gem_level := 1, size := "small", announce := true) -> int:
+	_gem_uid += 1
+	var gem := {"uid": _gem_uid, "element": element, "size": size, "level": clampi(gem_level, 1, Content.GEM_MAX)}
+	gems.append(gem)
+	var auto := _free_gem_slot(element, size) >= 0
+	if auto:
+		equip_gem(_gem_uid, false)
+	if announce:
+		message.emit("Nouvelle gemme : %s !%s" % [Content.gem_name(gem), " Équipée automatiquement." if auto else " Elle t'attend dans l'inventaire (onglet Gemmes)."])
 	gems_changed.emit()
+	return _gem_uid
 
 
-func gem_socket_of(index: int) -> int:
-	return gem_sockets.find(index)
+func _free_gem_slot(element: String, size: String) -> int:
+	var row: Array = gem_sockets[element]
+	if size == "big":
+		return 0 if int(row[0]) < 0 else -1
+	for i in range(1, row.size()):
+		if int(row[i]) < 0:
+			return i
+	return -1
 
 
-## Sertit la gemme index dans le chaton socket (une gemme déjà sertie ailleurs change de place).
-func socket_gem(index: int, socket: int) -> void:
-	if index < 0 or index >= gems.size() or socket < 0 or socket >= Content.GEM_SOCKETS:
+## Équipe une gemme dans un emplacement libre de son élément et de sa taille ; s'il n'y en a pas,
+## elle remplace la plus faible de ces emplacements (si elle est plus forte).
+func equip_gem(uid: int, notify := true) -> bool:
+	var gem := gem_by_uid(uid)
+	if gem.is_empty() or gem_equipped(uid):
+		return false
+	var el: String = gem["element"]
+	var row: Array = gem_sockets[el]
+	var slot := _free_gem_slot(el, gem["size"])
+	if slot < 0:
+		var weakest := -1
+		var weakest_level := 999
+		for i in ([0] if gem["size"] == "big" else range(1, row.size())):
+			var other := gem_by_uid(int(row[i]))
+			if int(other.get("level", 0)) < weakest_level:
+				weakest_level = int(other.get("level", 0))
+				weakest = i
+		if weakest < 0 or weakest_level >= int(gem["level"]):
+			if notify:
+				message.emit("Les emplacements %s sont pleins : retire d'abord une gemme." % ("de grosse gemme" if gem["size"] == "big" else "de petites gemmes"))
+			return false
+		slot = weakest
+	row[slot] = uid
+	_refresh_equipment()
+	if notify:
+		gems_changed.emit()
+	return true
+
+
+func unequip_gem(uid: int) -> void:
+	var where := gem_slot_of(uid)
+	if where.is_empty():
 		return
-	var old := gem_sockets.find(index)
-	if old >= 0:
-		gem_sockets[old] = gem_sockets[socket]
-	gem_sockets[socket] = index
+	gem_sockets[where[0]][where[1]] = -1
 	_refresh_equipment()
 	gems_changed.emit()
 
 
-func unsocket_gem(socket: int) -> void:
-	if socket < 0 or socket >= Content.GEM_SOCKETS:
-		return
-	gem_sockets[socket] = -1
-	_refresh_equipment()
-	gems_changed.emit()
+func _remove_gem(uid: int) -> void:
+	var where := gem_slot_of(uid)
+	if not where.is_empty():
+		gem_sockets[where[0]][where[1]] = -1
+	for i in gems.size():
+		if int(gems[i]["uid"]) == uid:
+			gems.remove_at(i)
+			return
 
 
 ## Ce qui manque pour améliorer la gemme ("" si possible).
-func gem_upgrade_problem(index: int) -> String:
-	if index < 0 or index >= gems.size():
+func gem_upgrade_problem(uid: int) -> String:
+	var gem := gem_by_uid(uid)
+	if gem.is_empty():
 		return "Aucune gemme."
-	var gem: Dictionary = gems[index]
 	if int(gem["level"]) >= Content.GEM_MAX:
 		return "Niveau maximum atteint."
-	var cost := Content.gem_cost(int(gem["level"]))
+	var cost := Content.gem_cost(int(gem["level"]), gem["size"] == "big")
 	var dust: String = Content.GEMS[gem["element"]]["dust"]
 	if inventory.count(dust) < int(cost["dust"]):
 		return "Il faut %d %s (tu en as %d)." % [cost["dust"], GameData.item_name(dust), inventory.count(dust)]
@@ -503,39 +577,88 @@ func gem_upgrade_problem(index: int) -> String:
 	return ""
 
 
-func upgrade_gem(index: int) -> bool:
-	var problem := gem_upgrade_problem(index)
+func upgrade_gem(uid: int) -> bool:
+	var problem := gem_upgrade_problem(uid)
 	if problem != "":
 		message.emit(problem)
 		return false
-	var gem: Dictionary = gems[index]
-	var cost := Content.gem_cost(int(gem["level"]))
+	var gem := gem_by_uid(uid)
+	var cost := Content.gem_cost(int(gem["level"]), gem["size"] == "big")
 	inventory.remove(Content.GEMS[gem["element"]]["dust"], int(cost["dust"]))
 	add_silver(-int(cost["silver"]))
 	gem["level"] = int(gem["level"]) + 1
-	message.emit("%s : niveau %d (%s) !" % [Content.GEMS[gem["element"]]["name"], gem["level"], Content.gem_rank(gem["level"])])
+	message.emit("%s : niveau %d (%s) !" % [Content.gem_name(gem), gem["level"], Content.gem_rank(gem["level"])])
 	_refresh_equipment()
 	gems_changed.emit()
 	return true
 
 
 ## Dissout une gemme : elle disparaît et rend de la poussière de son élément.
-func dissolve_gem(index: int) -> int:
-	if index < 0 or index >= gems.size():
+func dissolve_gem(uid: int) -> int:
+	var gem := gem_by_uid(uid)
+	if gem.is_empty():
 		return 0
-	var gem: Dictionary = gems[index]
-	var dust := Content.gem_refund(int(gem["level"]))
+	var dust := Content.gem_refund(int(gem["level"]), gem["size"] == "big")
 	inventory.add(Content.GEMS[gem["element"]]["dust"], dust)
-	gems.remove_at(index)
-	for i in gem_sockets.size():
-		if gem_sockets[i] == index:
-			gem_sockets[i] = -1
-		elif gem_sockets[i] > index:
-			gem_sockets[i] -= 1
+	_remove_gem(uid)
 	message.emit("Gemme dissoute : +%d %s." % [dust, GameData.item_name(Content.GEMS[gem["element"]]["dust"])])
 	_refresh_equipment()
 	gems_changed.emit()
 	return dust
+
+
+func gem_cut_problem(element: String) -> String:
+	var dust: String = Content.GEMS[element]["dust"]
+	if inventory.count(dust) < int(Content.GEM_CUT["dust"]):
+		return "Il faut %d %s." % [Content.GEM_CUT["dust"], GameData.item_name(dust)]
+	if silver < int(Content.GEM_CUT["silver"]):
+		return "Il faut %d argent." % Content.GEM_CUT["silver"]
+	return ""
+
+
+## Taille une petite gemme neuve avec la poussière de son élément.
+func cut_gem(element: String) -> int:
+	var problem := gem_cut_problem(element)
+	if problem != "":
+		message.emit(problem)
+		return -1
+	inventory.remove(Content.GEMS[element]["dust"], int(Content.GEM_CUT["dust"]))
+	add_silver(-int(Content.GEM_CUT["silver"]))
+	return add_gem(element)
+
+
+## Petites gemmes de l'élément qui ne sont pas équipées (les plus faibles d'abord).
+func loose_small_gems(element: String) -> Array:
+	var list := []
+	for g in gems:
+		if g["element"] == element and g["size"] == "small" and not gem_equipped(int(g["uid"])):
+			list.append(g)
+	list.sort_custom(func(a, b): return int(a["level"]) < int(b["level"]))
+	return list
+
+
+func gem_fuse_problem(element: String) -> String:
+	var n := int(Content.GEM_FUSE["count"])
+	if loose_small_gems(element).size() < n:
+		return "Il faut %d petites gemmes non équipées de cet élément." % n
+	if silver < int(Content.GEM_FUSE["silver"]):
+		return "Il faut %d argent." % Content.GEM_FUSE["silver"]
+	return ""
+
+
+## Fusionne trois petites gemmes non équipées en une grosse ; elle garde le niveau moyen des trois.
+func fuse_gems(element: String) -> int:
+	var problem := gem_fuse_problem(element)
+	if problem != "":
+		message.emit(problem)
+		return -1
+	var used: Array = loose_small_gems(element).slice(0, int(Content.GEM_FUSE["count"]))
+	var total := 0
+	for g in used:
+		total += int(g["level"])
+		_remove_gem(int(g["uid"]))
+	add_silver(-int(Content.GEM_FUSE["silver"]))
+	return add_gem(element, maxi(1, total / used.size()), "big")
 
 
 ## Un étage de la tour est ouvert si c'est le premier, ou si le précédent a été vaincu.
@@ -995,6 +1118,58 @@ func give_skin(id: String, date: Dictionary = {}) -> void:
 	skins[id] = _today(date)
 	message.emit("Nouveau skin : %s ! Inventaire → onglet Skins pour le porter." % Content.SKINS[id]["name"])
 	collection_changed.emit()
+
+
+## Achète un skin de la boutique avec des pièces d'or.
+func buy_skin(id: String) -> bool:
+	var info: Dictionary = Content.SKINS.get(id, {})
+	if info.is_empty() or skins.has(id) or int(info.get("gold", 0)) <= 0:
+		return false
+	if gold < int(info["gold"]):
+		message.emit("Il te faut %d pièces d'or (tu en as %d)." % [info["gold"], gold])
+		return false
+	add_gold(-int(info["gold"]))
+	give_skin(id)
+	Sfx.play("level")
+	return true
+
+
+func pack_owned(pack_id: String) -> bool:
+	return bought_packs.has(pack_id)
+
+
+func buy_pack(pack_id: String) -> bool:
+	var pack: Dictionary = {}
+	for p in Content.SHOP_PACKS:
+		if p["id"] == pack_id:
+			pack = p
+	if pack.is_empty() or bought_packs.has(pack_id):
+		return false
+	if gold < int(pack["gold"]):
+		message.emit("Il te faut %d pièces d'or (tu en as %d)." % [pack["gold"], gold])
+		return false
+	add_gold(-int(pack["gold"]))
+	bought_packs.append(pack_id)
+	var gives: Dictionary = pack["gives"]
+	if gives.has("skin"):
+		give_skin(gives["skin"])
+	if gives.has("title"):
+		give_title(gives["title"])
+	if gives.has("mount") and not mounts.has(gives["mount"]):
+		give_mount(gives["mount"])
+	if gives.has("silver"):
+		add_silver(int(gives["silver"]))
+	if gives.has("premium"):
+		grant_premium(int(gives["premium"]))
+	for el in gives.get("dust", {}):
+		inventory.add(Content.GEMS[el]["dust"], int(gives["dust"][el]))
+	for el in gives.get("gems", []):
+		add_gem(el)
+	for el in gives.get("big_gems", []):
+		add_gem(el, 1, "big")
+	message.emit("%s acheté : tout est dans ton inventaire !" % pack["name"])
+	Sfx.play("level")
+	return true
 
 
 func wear_skin(id: String) -> void:
@@ -1762,7 +1937,8 @@ func to_save() -> Dictionary:
 		"titles": titles.duplicate(true), "active_title": active_title, "gold": gold, "premium_until": premium_until,
 		"island_level": island_level, "garden_day": garden_day,
 		"island_plots": island_plots.duplicate(true), "island_store": island_store.items.duplicate(),
-		"gems": gems.duplicate(true), "gem_sockets": gem_sockets.duplicate(), "tower_cleared": tower_cleared.duplicate()}
+		"gems": gems.duplicate(true), "gem_sockets": gem_sockets.duplicate(true), "tower_cleared": tower_cleared.duplicate(),
+		"bought_packs": bought_packs.duplicate()}
 
 
 func load_save(data: Dictionary) -> void:
@@ -1797,15 +1973,37 @@ func load_save(data: Dictionary) -> void:
 		if GameData.ITEMS.has(id):
 			island_store.items[id] = int(isle_items[id])
 	gems = []
+	gem_sockets = empty_gem_sockets()
+	_gem_uid = 0
 	for g in data.get("gems", []):
 		if g is Dictionary and Content.GEMS.has(str(g.get("element", ""))):
-			gems.append({"element": str(g["element"]), "level": clampi(int(g.get("level", 1)), 1, Content.GEM_MAX)})
-	gem_sockets = [-1, -1, -1]
-	var saved_sockets: Array = data.get("gem_sockets", [])
-	for i in mini(saved_sockets.size(), Content.GEM_SOCKETS):
-		var gi := int(saved_sockets[i])
-		if gi >= 0 and gi < gems.size() and not gem_sockets.has(gi):
-			gem_sockets[i] = gi
+			_gem_uid = maxi(_gem_uid, int(g.get("uid", 0)))
+	var legacy_gems := false
+	for g in data.get("gems", []):
+		if g is Dictionary and Content.GEMS.has(str(g.get("element", ""))):
+			var uid := int(g.get("uid", 0))
+			if uid <= 0:
+				_gem_uid += 1
+				uid = _gem_uid
+				legacy_gems = true
+			gems.append({"uid": uid, "element": str(g["element"]), "size": "big" if str(g.get("size", "")) == "big" else "small",
+				"level": clampi(int(g.get("level", 1)), 1, Content.GEM_MAX)})
+	var saved_sockets = data.get("gem_sockets", {})
+	if saved_sockets is Dictionary and not legacy_gems:
+		for el in saved_sockets:
+			if gem_sockets.has(el):
+				var row: Array = saved_sockets[el]
+				for i in mini(row.size(), 1 + Content.GEM_SMALL_SLOTS):
+					var gem := gem_by_uid(int(row[i]))
+					if not gem.is_empty() and gem["element"] == el and (gem["size"] == "big") == (i == 0) and not gem_equipped(int(row[i])):
+						gem_sockets[el][i] = int(row[i])
+	else:  # anciennes sauvegardes : on équipe tout ce qui rentre
+		for g in gems:
+			if _free_gem_slot(g["element"], g["size"]) >= 0:
+				gem_sockets[g["element"]][_free_gem_slot(g["element"], g["size"])] = int(g["uid"])
+	bought_packs = []
+	for id in data.get("bought_packs", []):
+		bought_packs.append(str(id))
 	tower_cleared = []
 	for id in data.get("tower_cleared", []):
 		if Content.TOWER.has(id) and not tower_cleared.has(id):
@@ -1891,7 +2089,7 @@ func attack_style() -> Dictionary:
 	var style := ClassData.basic(GameData.selected_hero).duplicate()
 	if style["projectile"] != "":
 		style["range"] += range_bonus()
-	style["hit_delay"] = 0.3 if style["projectile"] != "" else 0.24
+	style["hit_delay"] = 0.2 if style["projectile"] != "" else 0.16
 	return style
 
 
@@ -1955,6 +2153,7 @@ func receive_loot(loot: Dictionary) -> void:
 		inventory.add(id, loot[id])
 		FloatingText.spawn(self, "+%d %s" % [loot[id], GameData.item_name(id)], Color(1.0, 0.85, 0.3))
 	message.emit("Butin : %s." % GameData.describe_inputs(loot))
+	loot_received.emit(loot)
 
 
 ## Applique un coup sur un monstre : bonus des passifs, exécution, dos, critique, puis les effets
@@ -2149,8 +2348,11 @@ func _desired_velocity(delta: float) -> Vector3:
 	var destination: Variant = null
 	if _target != null:
 		if not _target_is_valid():
+			var was_fighting := _target is Mob
 			_clear_target()
 			var next := _nearest_attacker(7.0)
+			if next == null and was_fighting:
+				next = _nearest_mob(5.5)  # on enchaîne sur le monstre le plus proche
 			if next:
 				_target = next
 		elif _flat_distance(_target.global_position) > _reach(_target):
@@ -2374,7 +2576,7 @@ func _attack(mob: Mob) -> void:
 	if GameData.selected_hero == "gardien":
 		effects["threat"] = 25
 	_break_camouflage()
-	_attack_timer = style["cooldown"] / attack_speed()
+	_attack_timer = style["cooldown"] * 0.85 / attack_speed()  # rythme plus vif
 	_pending_hit = {"target": mob, "time": style["hit_delay"], "damage": damage, "power": power, "effects": effects}
 	_play_attack_anim("attack1" if _combo != 1 else "attack2")
 	if style["projectile"] == "":
@@ -2386,8 +2588,8 @@ func _play_attack_anim(anim_name: String) -> void:
 	if anim and anim.has_animation(anim_name):
 		anim.play(anim_name, 0.06)
 		anim.seek(0.0, true)
-		anim.speed_scale = 1.35
-		_attack_anim_time = anim.get_animation(anim_name).length / 1.35 * 0.8
+		anim.speed_scale = 1.6
+		_attack_anim_time = anim.get_animation(anim_name).length / 1.6 * 0.62
 	else:
 		_attack_anim_time = 0.45
 
@@ -2457,6 +2659,14 @@ func _nearest_attacker(radius: float) -> Mob:
 	var best: Mob = null
 	for mob in _mobs_in_radius(global_position, radius):
 		if mob.is_targeting(self) and (best == null or _flat_distance(mob.global_position) < _flat_distance(best.global_position)):
+			best = mob
+	return best
+
+
+func _nearest_mob(radius: float) -> Mob:
+	var best: Mob = null
+	for mob in _mobs_in_radius(global_position, radius):
+		if best == null or _flat_distance(mob.global_position) < _flat_distance(best.global_position):
 			best = mob
 	return best
 

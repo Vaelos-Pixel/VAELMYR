@@ -200,7 +200,7 @@ func _run() -> void:
 	player.gold = 2700
 	_check(player.buy_premium(30) and player.gold == 0 and absf(player.premium_days_left() - 30.0) < 0.01, "boutique : 30 jours de premium pour 2 700 or")
 	hud._refresh_shop()
-	_check(hud._shop_offers.get_child_count() > 4, "boutique affichée")
+	_check(hud._shop_offers.get_child_count() >= 2, "boutique affichée")
 	# Pas de zoom quand une fenêtre est ouverte
 	var rig = main.get_node("CameraRig")
 	var zoom_before: float = rig.distance
@@ -247,7 +247,7 @@ func _run() -> void:
 	await process_frame
 	var tower: TowerDungeon = main.dungeon
 	_check(tower != null and tower.dungeon_id == "abysses" and not is_instance_valid(hall_d), "du hall à l'étage 1 sans repasser par la ville")
-	_check(tower.rooms.size() == 5 and player.global_position.distance_to(tower.global_position + tower.rooms[0]["center"]) < 12.0, "étage en 5 salles, entrée dans la première")
+	_check(tower.rooms.size() == 7 and player.global_position.distance_to(tower.global_position + tower.rooms[0]["center"]) < 12.0, "étage en 7 salles (5 gardées), entrée dans la première")
 	await _wait_until(func() -> bool: return tower.alive.size() >= 7, 4.0)
 	_check(tower.rooms[1]["mobs"].size() == Content.TOWER["abysses"]["rooms"][0].size(), "salle 1 : ses monstres se réveillent")
 	_check(is_instance_valid(tower.rooms[1].get("barrier")), "barrière à la sortie de la salle 1")
@@ -262,46 +262,95 @@ func _run() -> void:
 				mob._last_attacker = player
 				mob.health.damage(999999.0)
 		await process_frame
-	_check(tower.done, "les trois salles et le seigneur vaincus")
+	_check(tower.done, "les cinq salles et le seigneur vaincus")
+	_check(hud._combat_meter.kills >= 40 and hud._combat_meter.dust.get("water", 0) > 20, "compteur : %d monstres, %d poussières" % [hud._combat_meter.kills, hud._combat_meter.dust.get("water", 0)])
 	_check(player.inventory.count("dust_water") > dust_before + 20, "poussière des marées récoltée (%d)" % (player.inventory.count("dust_water") - dust_before))
-	_check(player.gems.size() == gems_before + 1 and player.gems[-1]["element"] == "water", "le seigneur lâche une gemme des marées")
+	_check(player.gems.size() == gems_before + 2 and player.gems[-1]["size"] == "big" and player.gems[-1]["element"] == "water", "1re victoire : une petite et une grande gemme des marées")
 	_check(player.tower_cleared.has("abysses") and player.tower_floor_open("cimes"), "étage 2 ouvert après la victoire")
 	_check(tower.find_children("*", "Portal", true, false).size() == 2, "portails vers la ville et vers le hall")
 	main.leave_dungeon()
 	await process_frame
 	_check(main.dungeon == null and main.get_node("Sun").light_energy > 0.5, "retour en ville, lumière normale")
 
-	# --- Gemmes : sertir, améliorer, dissoudre ---
-	player.gem_sockets = [-1, -1, -1]
+	# --- Gemmes : équiper depuis l'inventaire, améliorer, tailler, fusionner, dissoudre ---
+	player.gems.clear()
+	player.gem_sockets = Player.empty_gem_sockets()
 	player._refresh_equipment()
 	var dmg_before := player.get_damage()
-	player.add_gem("fire", 1)
-	var fire_i := player.gems.size() - 1
-	player.socket_gem(fire_i, 0)
-	_check(player.gem_sockets[0] == fire_i and player.get_damage() > dmg_before, "gemme de braise sertie : plus de dégâts")
+	var fire_uid := player.add_gem("fire", 1)
+	_check(player.gem_equipped(fire_uid) and player.gem_sockets["fire"][1] == fire_uid and player.get_damage() > dmg_before, "petite gemme de braise équipée d'office : plus de dégâts")
 	var dmg_lvl1 := player.get_damage()
-	player.add_silver(100000, false)
+	player.add_silver(200000, false)
 	player.inventory.add("dust_fire", 500)
-	_check(player.upgrade_gem(fire_i) and player.gems[fire_i]["level"] == 2 and player.get_damage() > dmg_lvl1, "amélioration avec la poussière de braise")
+	_check(player.upgrade_gem(fire_uid) and player.gem_by_uid(fire_uid)["level"] == 2 and player.get_damage() > dmg_lvl1, "amélioration avec la poussière de braise")
 	_check(player.inventory.count("dust_fire") == 500 - int(Content.gem_cost(1)["dust"]), "coût en poussière prélevé")
+	for k in 4:
+		player.add_gem("fire", 1)
+	var filled := 0
+	for uid in player.gem_sockets["fire"]:
+		if int(uid) >= 0:
+			filled += 1
+	_check(filled == 4 and player.loose_small_gems("fire").size() == 1, "4 petites gemmes de feu équipées, la 5e en réserve")
+	var big_uid := player.add_gem("fire", 1, "big")
+	_check(player.gem_sockets["fire"][0] == big_uid, "la grosse gemme va dans l'emplacement de grosse gemme")
+	var cut_uid := player.cut_gem("fire")
+	_check(cut_uid >= 0 and player.loose_small_gems("fire").size() == 2, "tailler une petite gemme avec la poussière")
+	player.add_gem("fire", 3)
+	var before_fuse := player.gems.size()
+	var fused := player.fuse_gems("fire")
+	_check(fused >= 0 and player.gem_by_uid(fused)["size"] == "big" and player.gems.size() == before_fuse - 2 and player.loose_small_gems("fire").is_empty(), "fusion : trois petites donnent une grande")
+	player.unequip_gem(big_uid)
+	_check(not player.gem_equipped(big_uid) and player.equip_gem(fused) and player.gem_sockets["fire"][0] == fused, "retirer puis équiper une grosse gemme")
 	player.inventory.remove("dust_fire", player.inventory.count("dust_fire"))
-	_check(not player.upgrade_gem(fire_i), "sans poussière, pas d'amélioration")
+	_check(not player.upgrade_gem(fire_uid), "sans poussière, pas d'amélioration")
 	var hp_before := player.health.max_health
-	var water_i := player.gems.find(player.gems.filter(func(g): return g["element"] == "water")[0])
-	player.socket_gem(water_i, 1)
+	player.add_gem("water", 1)
 	_check(player.health.max_health > hp_before, "gemme des marées : plus de vie")
 	var gem_save := player.to_save()
+	var n_saved := player.gems.size()
 	player.gems.clear()
-	player.gem_sockets = [-1, -1, -1]
+	player.gem_sockets = Player.empty_gem_sockets()
 	player.load_save(gem_save)
-	_check(player.gems.size() >= 2 and player.gem_sockets[0] == fire_i and player.gems[fire_i]["level"] == 2, "gemmes et chatons sauvegardés")
+	_check(player.gems.size() == n_saved and player.gem_sockets["fire"][0] == fused and player.gem_by_uid(fire_uid)["level"] == 2, "gemmes et emplacements sauvegardés")
 	var n := player.gems.size()
-	player.dissolve_gem(fire_i)
-	_check(player.gems.size() == n - 1 and player.gem_sockets[0] == -1 and player.inventory.count("dust_fire") > 0, "dissoudre rend de la poussière")
-	hud.open_gems()
+	player.dissolve_gem(big_uid)
+	_check(player.gems.size() == n - 1 and player.gem_by_uid(big_uid).is_empty() and player.inventory.count("dust_fire") > 0, "dissoudre rend de la poussière")
+	hud.open_inventory_tab("gems")
 	await process_frame
-	_check(hud._gem_window.visible and hud._gem_list.get_child_count() == player.gems.size(), "atelier des gemmes affiché")
+	_check(hud._gem_view.visible and hud._gem_view_box.get_child_count() >= 6, "inventaire : onglet des gemmes")
+	hud._set_inv_tab("dust")
+	await process_frame
+	_check(hud._dust_view.visible and not hud._bag_view.visible, "inventaire : onglet des poussières")
+	hud._set_inv_tab("bag")
+	hud._inventory_window.visible = false
+	player.jeweler_opened.emit()
+	await process_frame
+	_check(hud._gem_window.visible and hud._gem_list.get_child_count() >= player.gems.size(), "Séraphine ouvre l'atelier de la joaillière")
 	hud._gem_window.visible = false
+	var jeweler: Npc = null
+	for npc in main.find_children("*", "Npc", true, false):
+		if npc.role == "jeweler":
+			jeweler = npc
+	_check(jeweler != null and jeweler.global_position.distance_to(main.portal_spot()) < 9.0, "Séraphine tient son échoppe près du portail")
+
+	# --- Boutique : skins et packs ; fenêtre du personnage ---
+	player.add_gold(5000)
+	var gold_before := player.gold
+	_check(player.buy_skin("corsaire") and player.skins.has("corsaire") and player.gold == gold_before - 900, "skin acheté avec des pièces d'or")
+	_check(not player.buy_skin("corsaire"), "un skin ne s'achète qu'une fois")
+	_check(player.buy_pack("etoiles") and player.skins.has("astral") and player.titles.has("enfant_etoiles") and player.pack_owned("etoiles"), "pack des Étoiles : skin, titre, poussières et gemme")
+	_check(not player.buy_pack("etoiles"), "un pack ne s'achète qu'une fois")
+	hud._shop_window.visible = true
+	for tab in ["featured", "skins", "packs", "premium", "gold"]:
+		hud._shop_tab = tab
+		hud._refresh_shop()
+	await process_frame
+	_check(hud._shop_offers.get_child_count() >= 2, "boutique : les cinq onglets s'affichent")
+	hud._shop_window.visible = false
+	hud.toggle_character_sheet()
+	await process_frame
+	_check(hud._char_window.visible and hud._char_body.get_child_count() == 2, "fenêtre Personnage et compétences (P)")
+	hud.toggle_character_sheet()
 	hud.open_dungeon_picker()
 	await process_frame
 	_check(hud._dungeon_window.visible and hud._dungeon_list.get_child_count() >= 6, "portail : la Tour de l'Ombre et les donjons")

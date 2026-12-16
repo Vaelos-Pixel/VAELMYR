@@ -134,6 +134,7 @@ var _collection_view: Control
 var _collection_list: VBoxContainer
 var _inv_tab := "bag"
 var _inv_tab_buttons := {}
+var _inv_doll_parts: Array = [] ## poupée, stats et passifs : masqués dans les onglets Gemmes et Poussières
 var _inv_title: Label
 var _portrait_title: Label
 
@@ -153,6 +154,7 @@ var _bank_grid: GridContainer
 var _quest_window: PanelContainer
 var _quest_log: VBoxContainer
 var _quest_tracker: VBoxContainer
+var _combat_meter: CombatMeter
 var _dialog: PanelContainer
 
 
@@ -185,6 +187,7 @@ func setup(target: Player) -> void:
 		_silver_label.text = _silver_text(player.silver)
 		_refresh_admin())
 	player.island_npc.connect(_on_island_npc)
+	player.jeweler_opened.connect(open_gems)
 	player.stable_opened.connect(func():
 		_refresh_stable()
 		_stable_window.visible = true
@@ -234,11 +237,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("toggle_shop"):
 		_toggle(_shop_window)
 		_refresh_shop()
+	elif event.is_action_pressed("toggle_character"):
+		toggle_character_sheet()
 	elif event.is_action_pressed("toggle_gems"):
-		if _gem_window.visible:
-			_gem_window.visible = false
+		if _inventory_window.visible and _inv_tab == "gems":
+			_inventory_window.visible = false
 		else:
-			open_gems()
+			open_inventory_tab("gems")
 	elif event.is_action_pressed("toggle_calendar"):
 		if _calendar_window.visible:
 			_calendar_window.visible = false
@@ -548,6 +553,9 @@ func _build_dungeon_tracker() -> void:
 func on_dungeon_entered(dungeon: Dungeon) -> void:
 	_current_dungeon = dungeon
 	_dungeon_tracker.visible = true
+	if _combat_meter:
+		_combat_meter.reset()
+		_combat_meter.in_dungeon = true
 	dungeon.progress_changed.connect(_update_dungeon_tracker)
 	_update_dungeon_tracker()
 	_show_banner(dungeon.info["name"], dungeon.banner_text(), dungeon.info["color"])
@@ -574,6 +582,8 @@ func on_dungeon_finished(success: bool) -> void:
 func on_dungeon_left() -> void:
 	_current_dungeon = null
 	_dungeon_tracker.visible = false
+	if _combat_meter:
+		_combat_meter.in_dungeon = false
 
 
 func _build_stable() -> void:
@@ -889,14 +899,18 @@ func _refresh_skill_counts() -> void:
 func _refresh_inventory() -> void:
 	for slot in _equip_slots:
 		_fill_slot(_equip_slots[slot], player.equipment[slot], 0, GameData.SLOT_NAMES[slot])
-	_fill_grid(_bag_grid, player.inventory)
+	_fill_grid(_bag_grid, player.inventory, 0, ["Poussière"])
 	_refresh_stats()
+	if _gem_view and _gem_view.visible:
+		_refresh_gem_tab()
+	elif _dust_view and _dust_view.visible:
+		_refresh_dust_tab()
 
 
-func _fill_grid(grid: GridContainer, inv: Inventory, first := 0) -> void:
+func _fill_grid(grid: GridContainer, inv: Inventory, first := 0, hide_types: Array = []) -> void:
 	var ids: Array = []
 	for id in inv.items:
-		if inv.count(id) > 0:
+		if inv.count(id) > 0 and not hide_types.has(GameData.ITEMS.get(id, {}).get("type", "")):
 			ids.append(id)
 	ids.sort_custom(func(a, b): return _sort_key(a) < _sort_key(b))
 	ids = ids.slice(first)
@@ -926,7 +940,7 @@ func _refresh_stats() -> void:
 		g, roundi(player.get_damage()), g, roundi(player.crit_chance() * 100), g, player.move_speed * player.speed_multiplier(), g, roundi(player.shield)]
 	var used := 0
 	for id in player.inventory.items:
-		if player.inventory.count(id) > 0:
+		if player.inventory.count(id) > 0 and GameData.ITEMS.get(id, {}).get("type", "") != "Poussière":
 			used += 1
 	_bag_count.text = "%d / %d emplacements" % [used, BAG_SLOTS]
 	if _preview:
@@ -1654,6 +1668,7 @@ func _build() -> void:
 	_build_admin()
 	_build_shop()
 	_build_gems()
+	_build_character_sheet()
 	_build_plot()
 	_build_calendar()
 	_build_dungeon_tracker()
@@ -1933,7 +1948,10 @@ func _build_minimap() -> void:
 	tracker_holder.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	tracker_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tracker_holder.add_theme_constant_override("separation", 6)
-	tracker_holder.add_child(_outlined(_label("I sac · C ateliers · J quêtes · N destinée · M carte", 11, TEXT_DIM)))
+	tracker_holder.add_child(_outlined(_label("I sac · G gemmes · J quêtes · N destinée · M carte", 11, TEXT_DIM)))
+	_combat_meter = CombatMeter.new()
+	_combat_meter.setup(player)
+	tracker_holder.add_child(_combat_meter)
 	_quest_tracker = VBoxContainer.new()
 	_quest_tracker.add_theme_constant_override("separation", 8)
 	_quest_tracker.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2086,11 +2104,12 @@ func _build_bottom_bar() -> void:
 	menus.add_child(_menu_button("coin", "Boutique : pièces d'or et premium (B)", func():
 		_toggle(_shop_window)
 		_refresh_shop()))
-	menus.add_child(_menu_button("gem", "Atelier des gemmes (G)", func():
-		if _gem_window.visible:
-			_gem_window.visible = false
+	menus.add_child(_menu_button("skills", "Personnage et compétences (P)", toggle_character_sheet))
+	menus.add_child(_menu_button("gem", "Gemmes équipées (G)", func():
+		if _inventory_window.visible and _inv_tab == "gems":
+			_inventory_window.visible = false
 		else:
-			open_gems()))
+			open_inventory_tab("gems")))
 	menus.add_child(_menu_button("gift", "Calendrier de l'Avent (K)", func():
 		if _calendar_window.visible:
 			_calendar_window.visible = false
@@ -2273,6 +2292,15 @@ func _draw_menu_glyph(art: Control, glyph: String) -> void:
 			art.draw_circle(c + Vector2(-2, -2), 9.0, Color(0.97, 0.8, 0.36))
 			art.draw_arc(c + Vector2(-2, -2), 6.0, 0, TAU, 16, Color(0.72, 0.52, 0.16), 1.5)
 			art.draw_line(c + Vector2(-2, -6), c + Vector2(-2, 2), Color(0.72, 0.52, 0.16), 2.0)
+		"skills":
+			var star := PackedVector2Array()
+			for k in 10:
+				var r := 11.0 if k % 2 == 0 else 4.5
+				var ang := -PI / 2 + k * PI / 5
+				star.append(c + Vector2(cos(ang), sin(ang)) * r)
+			art.draw_colored_polygon(star, Color(0.98, 0.78, 0.35))
+			star.append(star[0])
+			art.draw_polyline(star, ink, 1.4)
 		"gem":
 			var pts := PackedVector2Array([c + Vector2(-10, -4), c + Vector2(-5, -10), c + Vector2(5, -10), c + Vector2(10, -4), c + Vector2(0, 11)])
 			art.draw_colored_polygon(pts, Color(0.55, 0.4, 0.95))
@@ -2457,6 +2485,7 @@ func _build_inventory() -> void:
 	doll.add_theme_constant_override("separation", 10)
 	doll.alignment = BoxContainer.ALIGNMENT_CENTER
 	body.add_child(doll)
+	_inv_doll_parts.append(doll)
 	var left := VBoxContainer.new()
 	left.add_theme_constant_override("separation", 10)
 	left.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -2516,12 +2545,14 @@ func _build_inventory() -> void:
 	_stats_label.add_theme_color_override("default_color", TEXT)
 	_stats_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	body.add_child(_stats_label)
+	_inv_doll_parts.append(_stats_label)
 
 	# Les trois passifs de la classe (survol = description)
 	var passive_row := HBoxContainer.new()
 	passive_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	passive_row.add_theme_constant_override("separation", 6)
 	body.add_child(passive_row)
+	_inv_doll_parts.append(passive_row)
 	for passive in ClassData.PASSIVES.get(GameData.selected_hero, []):
 		var badge := PanelContainer.new()
 		var badge_style := _flat_style(Color(0.09, 0.075, 0.06, 0.95))
@@ -2544,7 +2575,7 @@ func _build_inventory() -> void:
 	# Onglets : Sac, Skins, Titres
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 4)
-	for entry in [["bag", "Sac"], ["skins", "Skins"], ["titles", "Titres"]]:
+	for entry in [["bag", "Sac"], ["gems", "Gemmes"], ["dust", "Poussières"], ["skins", "Skins"], ["titles", "Titres"]]:
 		var tab_id: String = entry[0]
 		var tab := _button(entry[1], func(): _set_inv_tab(tab_id), Vector2(0, 30))
 		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2599,18 +2630,28 @@ func _build_inventory() -> void:
 	coll_scroll.visible = false
 	_collection_view = coll_scroll
 	body.add_child(coll_scroll)
+	_build_inventory_gem_tabs(body)
 	_set_inv_tab("bag")
 
 
 func _set_inv_tab(tab: String) -> void:
 	_inv_tab = tab
 	_bag_view.visible = tab == "bag"
-	_collection_view.visible = tab != "bag"
+	_collection_view.visible = tab == "skins" or tab == "titles"
+	if _gem_view:
+		_gem_view.visible = tab == "gems"
+		_dust_view.visible = tab == "dust"
+	for part in _inv_doll_parts:
+		(part as Control).visible = tab != "gems" and tab != "dust"
 	for id in _inv_tab_buttons:
 		var b: Button = _inv_tab_buttons[id]
 		b.modulate = Color.WHITE if id == tab else Color(0.6, 0.6, 0.6)
-	if tab != "bag":
+	if tab == "skins" or tab == "titles":
 		_refresh_collection()
+	elif tab == "gems":
+		_refresh_gem_tab()
+	elif tab == "dust":
+		_refresh_dust_tab()
 
 
 func _refresh_weight() -> void:
@@ -3281,76 +3322,322 @@ func _refresh_admin() -> void:
 # --- Boutique : pièces d'or et premium ------------------------------------------------
 
 var _shop_window: PanelContainer
-var _shop_status: Label
+var _shop_status: HBoxContainer
 var _shop_offers: VBoxContainer
+var _shop_tab := "featured"
+var _shop_tab_buttons := {}
+const SHOP_TABS := [["featured", "À la une"], ["skins", "Skins"], ["packs", "Packs"], ["premium", "Premium"], ["gold", "Pièces d'or"]]
 
 
 func _build_shop() -> void:
-	_shop_window = _window("Boutique de Vaelmyr", Vector2(600, 90), false)
+	_shop_window = _center_window("Boutique de Vaelmyr", Vector2(1040, 680))
 	_shop_window.z_index = 55
 	_extra_windows.append(_shop_window)
 	var body: VBoxContainer = _shop_window.get_node("Body")
-	_shop_status = _label("", 16, GOLD)
-	body.add_child(_shop_status)
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 4)
+	for entry in SHOP_TABS:
+		var id: String = entry[0]
+		var b := _button(entry[1], func():
+			_shop_tab = id
+			_refresh_shop(), Vector2(118, 34))
+		_shop_tab_buttons[id] = b
+		top.add_child(b)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(spacer)
+	_shop_status = HBoxContainer.new()
+	_shop_status.add_theme_constant_override("separation", 8)
+	top.add_child(_shop_status)
+	body.add_child(top)
+	body.add_child(_separator())
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size.y = 560
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_shop_offers = VBoxContainer.new()
-	_shop_offers.add_theme_constant_override("separation", 8)
-	body.add_child(_shop_offers)
+	_shop_offers.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_shop_offers.add_theme_constant_override("separation", 10)
+	scroll.add_child(_shop_offers)
+	body.add_child(scroll)
+	player.gold_changed.connect(func(_g):
+		if _shop_window.visible:
+			_refresh_shop())
 
 
 func _refresh_shop() -> void:
 	if _shop_offers == null or player == null:
 		return
-	var premium := "pas de premium" if not player.is_premium() else "premium encore %s" % _days_text(player.premium_days_left())
-	_shop_status.text = "✦ %s pièces d'or   ·   ★ %s" % [_thousands(player.gold), premium]
+	for id in _shop_tab_buttons:
+		(_shop_tab_buttons[id] as Button).modulate = Color.WHITE if id == _shop_tab else Color(0.62, 0.62, 0.62)
+	_clear(_shop_status)
+	_shop_status.add_child(_pill("✦ %s or" % _thousands(player.gold), GOLD))
+	_shop_status.add_child(_pill("★ premium : %s" % (_days_text(player.premium_days_left()) if player.is_premium() else "non"),
+		Color(0.75, 0.85, 1.0) if player.is_premium() else TEXT_DIM))
 	_clear(_shop_offers)
-	_shop_offers.add_child(_label("Premium", 18, GOLD))
-	_shop_offers.add_child(_label("Ton île personnelle, et d'autres avantages à venir. Les jours s'ajoutent à ton premium en cours.", 13, TEXT_DIM))
+	match _shop_tab:
+		"featured":
+			_shop_featured()
+		"skins":
+			_shop_skins()
+		"packs":
+			_shop_packs()
+		"premium":
+			_shop_premium()
+		"gold":
+			_shop_gold()
+
+
+## Grande bannière : le dernier pack, avec son skin en grand.
+func _shop_featured() -> void:
+	var pack: Dictionary = Content.SHOP_PACKS[Content.SHOP_PACKS.size() - 1]
+	var color: Color = pack["color"]
+	var banner := PanelContainer.new()
+	var bs := _flat_style(Color(color.darkened(0.85), 0.98), 16.0)
+	bs.border_color = color.darkened(0.2)
+	bs.set_border_width_all(1)
+	bs.border_width_top = 3
+	bs.set_corner_radius_all(6)
+	banner.add_theme_stylebox_override("panel", bs)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 20)
+	h.add_child(_shop_art(pack["icon"], color, Vector2(260, 260)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 6)
+	v.add_child(_pill("NOUVEAU", color.lightened(0.3)))
+	v.add_child(_outlined(_label(pack["name"], 32, color.lightened(0.4))))
+	var d := _wrap_label(pack["desc"], 15, TEXT)
+	d.custom_minimum_size.x = 520
+	v.add_child(d)
+	v.add_child(_pack_contents(pack))
+	v.add_child(_price_row(pack))
+	h.add_child(v)
+	banner.add_child(h)
+	_shop_offers.add_child(banner)
+	_shop_offers.add_child(_section_title("Également en boutique"))
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 10)
+	for i in range(1, 4):
+		row.add_child(_pack_card(Content.SHOP_PACKS[i], true))
+	_shop_offers.add_child(row)
+
+
+func _shop_skins() -> void:
+	_shop_offers.add_child(_wrap_label("Les skins changent l'apparence de ton héros, quelle que soit ta classe : ton arme reste visible. On les porte depuis l'inventaire, onglet Skins.", 13, TEXT_DIM))
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	for id in Content.SKIN_ORDER:
+		var info: Dictionary = Content.SKINS[id]
+		var skin_id: String = id
+		var color: Color = info["color"]
+		var card := PanelContainer.new()
+		var cs := _flat_style(Color(0.08, 0.07, 0.065, 0.97), 10.0)
+		cs.border_color = color.darkened(0.3)
+		cs.set_border_width_all(1)
+		cs.border_width_bottom = 3
+		cs.set_corner_radius_all(6)
+		card.add_theme_stylebox_override("panel", cs)
+		card.custom_minimum_size = Vector2(236, 0)
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 6)
+		v.add_child(_shop_art("skin_" + id, color, Vector2(214, 190)))
+		v.add_child(_label(info["name"], 17, color.lightened(0.35)))
+		var d := _wrap_label(info["desc"], 12, TEXT_DIM)
+		d.custom_minimum_size = Vector2(214, 50)
+		v.add_child(d)
+		if player.skins.has(id):
+			var wearing: bool = player.active_skin == id
+			var b := _button("Porté" if wearing else "Porter", func():
+				player.wear_skin(skin_id)
+				_refresh_shop(), Vector2(0, 36), not wearing)
+			b.disabled = wearing
+			v.add_child(b)
+		elif int(info.get("gold", 0)) > 0:
+			var price := int(info["gold"])
+			var b := _button("✦ %s or" % _thousands(price), func():
+				if player.buy_skin(skin_id):
+					_show_banner("Nouveau skin", info["name"], color)
+				_refresh_shop(), Vector2(0, 36), true)
+			b.disabled = player.gold < price
+			v.add_child(b)
+		else:
+			v.add_child(_pill("🔒 " + str(info["source"]), Color(0.8, 0.65, 0.5)))
+		card.add_child(v)
+		grid.add_child(card)
+	_shop_offers.add_child(grid)
+
+
+func _shop_packs() -> void:
+	_shop_offers.add_child(_wrap_label("Chaque pack ne s'achète qu'une fois. Son contenu arrive directement dans ton inventaire.", 13, TEXT_DIM))
+	for pack in Content.SHOP_PACKS:
+		_shop_offers.add_child(_pack_card(pack, false))
+
+
+func _shop_premium() -> void:
+	var info := _wrap_label("Le premium ouvre ton île personnelle (elle reste à toi pour toujours) et d'autres avantages à venir. Les jours s'ajoutent à ton premium en cours.", 14, TEXT)
+	_shop_offers.add_child(info)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
 	for offer in Content.PREMIUM_OFFERS:
 		var days := int(offer["days"])
 		var price := int(offer["gold"])
-		var card := _shop_card("★ %d jours" % days, "%s or" % _thousands(price), player.gold >= price, func():
-			if player.buy_premium(days):
-				_show_banner("Premium activé", "Encore %s · ton île t'attend (Maren, porte sud)" % _days_text(player.premium_days_left()), GOLD)
-			_refresh_shop())
+		var card := _shop_offer_card("★ %d jours" % days, "%s or" % _thousands(price), Color(0.6, 0.75, 1.0),
+			"%s or par jour" % String.num(float(price) / days, 0), player.gold >= price, func():
+				if player.buy_premium(days):
+					_show_banner("Premium activé", "Encore %s · ton île t'attend (Maren, porte sud)" % _days_text(player.premium_days_left()), GOLD)
+				_refresh_shop())
 		row.add_child(card)
 	_shop_offers.add_child(row)
-	_shop_offers.add_child(_separator())
-	_shop_offers.add_child(_label("Pièces d'or", 18, GOLD))
-	var note := _label("L'achat avec de l'argent réel n'est pas encore branché : il faudra un vrai service de paiement (Stripe, Steam…) et un serveur de jeu. Les boutons montrent la future boutique ; pour tester, utilise le panneau admin (F9).", 13, Color(0.95, 0.7, 0.45))
-	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	note.custom_minimum_size.x = 560
+
+
+func _shop_gold() -> void:
+	var note := _wrap_label("L'achat avec de l'argent réel n'est pas encore branché : il faudra un vrai service de paiement (Stripe, Steam…) et un serveur de jeu. Les boutons montrent la future boutique ; aucun argent n'est demandé. Pour tester, le panneau admin (F9) donne de l'or.", 13, Color(0.95, 0.7, 0.45))
 	_shop_offers.add_child(note)
-	var packs := HBoxContainer.new()
-	packs.add_theme_constant_override("separation", 8)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
 	for pack in Content.GOLD_PACKS:
 		var title := "✦ %s or" % _thousands(int(pack["gold"]))
-		if pack.has("bonus"):
-			title += "\n" + str(pack["bonus"]).replace(" ", " ") + " offert"
-		packs.add_child(_shop_card(title, str(pack["price"]), true, func():
+		row.add_child(_shop_offer_card(title, str(pack["price"]), GOLD, (str(pack["bonus"]) + " offert") if pack.has("bonus") else "", true, func():
 			_story_popup("Paiement pas encore disponible", "Boutique de Vaelmyr",
 				"Le paiement par carte n'est pas encore branché : aucun argent n'est demandé ni débité. Il faudra un prestataire de paiement et un serveur pour que l'or acheté soit sécurisé. En attendant, le panneau admin (F9) donne de l'or pour tester.",
 				"", [["Compris", Callable()], ["Ouvrir le panneau admin", func():
 					_admin_window.visible = true
 					_refresh_admin()]])))
-	_shop_offers.add_child(packs)
+	_shop_offers.add_child(row)
 
 
-func _shop_card(title: String, price: String, enabled: bool, callback: Callable) -> PanelContainer:
+## Illustration d'une offre : l'icône rendue sur un halo de sa couleur.
+func _shop_art(icon_id: String, color: Color, size: Vector2) -> Control:
+	var art := Panel.new()
+	art.custom_minimum_size = size
+	var st := _flat_style(Color(0.03, 0.028, 0.03))
+	st.set_corner_radius_all(5)
+	art.add_theme_stylebox_override("panel", st)
+	var glow := TextureRect.new()
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(color, 0.55))
+	gradient.set_color(1, Color(color, 0.0))
+	var tex := GradientTexture2D.new()
+	tex.gradient = gradient
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.55)
+	tex.fill_to = Vector2(0.5, 0.0)
+	glow.texture = tex
+	glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art.add_child(glow)
+	var icon := TextureRect.new()
+	icon.texture = GameData.item_icon(icon_id)
+	icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	icon.offset_left = 8
+	icon.offset_top = 8
+	icon.offset_right = -8
+	icon.offset_bottom = -8
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art.add_child(icon)
+	return art
+
+
+func _pack_contents(pack: Dictionary) -> HFlowContainer:
+	var flow := HFlowContainer.new()
+	flow.add_theme_constant_override("h_separation", 6)
+	flow.add_theme_constant_override("v_separation", 4)
+	var gives: Dictionary = pack["gives"]
+	if gives.has("skin"):
+		flow.add_child(_pill("Skin · " + str(Content.SKINS[gives["skin"]]["name"]), Color(0.9, 0.8, 1.0)))
+	if gives.has("title"):
+		flow.add_child(_pill("Titre « %s »" % Content.TITLES[gives["title"]]["name"], Color(0.95, 0.82, 0.55)))
+	if gives.has("mount"):
+		flow.add_child(_pill("Monture · " + Content.mount_name(gives["mount"]), Color(0.85, 0.75, 0.6)))
+	if gives.has("premium"):
+		flow.add_child(_pill("★ %d jours de premium" % gives["premium"], Color(0.7, 0.82, 1.0)))
+	if gives.has("silver"):
+		flow.add_child(_pill("◉ %s argent" % _thousands(int(gives["silver"])), Color(0.85, 0.85, 0.9)))
+	for el in gives.get("dust", {}):
+		flow.add_child(_pill("%d %s" % [gives["dust"][el], GameData.item_name(Content.GEMS[el]["dust"]).to_lower()], Color(Content.GEMS[el]["color"]).lightened(0.3)))
+	var gem_count := {}
+	for el in gives.get("gems", []):
+		gem_count[el] = int(gem_count.get(el, 0)) + 1
+	for el in gem_count:
+		flow.add_child(_pill("%d× %s" % [gem_count[el], Content.GEMS[el]["name"].to_lower()], Color(Content.GEMS[el]["color"]).lightened(0.3)))
+	for el in gives.get("big_gems", []):
+		flow.add_child(_pill("Grande " + Content.GEMS[el]["name"].to_lower(), Color(Content.GEMS[el]["color"]).lightened(0.3)))
+	return flow
+
+
+func _price_row(pack: Dictionary) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	var owned := player.pack_owned(pack["id"])
+	if owned:
+		row.add_child(_pill("✔ Déjà acheté", GOOD))
+		return row
+	var worth := _label("valeur %s or" % _thousands(int(pack["worth"])), 13, TEXT_DIM)
+	row.add_child(worth)
+	var off := roundi(100.0 * (1.0 - float(pack["gold"]) / float(pack["worth"])))
+	row.add_child(_pill("−%d %%" % off, Color(0.5, 0.95, 0.6)))
+	var pack_id: String = pack["id"]
+	var b := _button("✦ %s or" % _thousands(int(pack["gold"])), func():
+		if player.buy_pack(pack_id):
+			_show_banner(pack["name"], "Le contenu est dans ton inventaire", pack["color"])
+		_refresh_shop(), Vector2(170, 40), true)
+	b.disabled = player.gold < int(pack["gold"])
+	row.add_child(b)
+	return row
+
+
+func _pack_card(pack: Dictionary, compact: bool) -> PanelContainer:
+	var color: Color = pack["color"]
 	var card := PanelContainer.new()
-	var style := _frame_style(8.0)
-	style.bg_color = Color(0.1, 0.085, 0.07, 0.95)
-	card.add_theme_stylebox_override("panel", style)
-	card.custom_minimum_size = Vector2(134, 0)
+	var cs := _flat_style(Color(0.085, 0.075, 0.068, 0.97), 10.0)
+	cs.border_color = color.darkened(0.35)
+	cs.set_border_width_all(1)
+	cs.border_width_left = 4
+	cs.set_corner_radius_all(5)
+	card.add_theme_stylebox_override("panel", cs)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var h: BoxContainer = VBoxContainer.new() if compact else HBoxContainer.new()
+	h.add_theme_constant_override("separation", 12)
+	h.add_child(_shop_art(pack["icon"], color, Vector2(140, 120) if compact else Vector2(150, 150)))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 5)
+	v.add_child(_label(pack["name"], 19, color.lightened(0.35)))
+	if not compact:
+		var d := _wrap_label(pack["desc"], 13, TEXT_DIM)
+		d.custom_minimum_size.x = 560
+		v.add_child(d)
+	v.add_child(_pack_contents(pack))
+	v.add_child(_price_row(pack))
+	h.add_child(v)
+	card.add_child(h)
+	return card
+
+
+func _shop_offer_card(title: String, price: String, color: Color, sub: String, enabled: bool, callback: Callable) -> PanelContainer:
+	var card := PanelContainer.new()
+	var st := _flat_style(Color(0.085, 0.075, 0.068, 0.97), 14.0)
+	st.border_color = color.darkened(0.35)
+	st.set_border_width_all(1)
+	st.border_width_top = 3
+	st.set_corner_radius_all(6)
+	card.add_theme_stylebox_override("panel", st)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
+	box.add_theme_constant_override("separation", 8)
 	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	var head := _label(title, 15, GOLD)
+	var head := _outlined(_label(title, 22, color.lightened(0.2)))
 	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(head)
-	var buy := _button(price, callback, Vector2(118, 34), true)
+	var s := _label(sub, 12, TEXT_DIM)
+	s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(s)
+	var buy := _button(price, callback, Vector2(0, 40), true)
 	buy.disabled = not enabled
 	box.add_child(buy)
 	card.add_child(box)
@@ -3581,82 +3868,25 @@ func _offer_card(title: String, desc: String, cost: Dictionary, action: String, 
 	return card
 
 
-# --- Atelier des gemmes (G) ------------------------------------------------------------------
-# À gauche le collier : un grand chaton majeur et deux mineurs. À droite les poussières, les gemmes
-# possédées et la fiche de la gemme choisie (améliorer, sertir, retirer, dissoudre).
+# --- Gemmes : onglets de l'inventaire et atelier de la joaillière -------------------------------
+# Les gemmes s'équipent depuis l'inventaire (onglet Gemmes : une grosse et quatre petites par élément).
+# Séraphine, la joaillière de la ville, les améliore, en taille de nouvelles et en fusionne.
 
+var _gem_view: ScrollContainer
+var _gem_view_box: VBoxContainer
+var _dust_view: ScrollContainer
+var _dust_view_box: VBoxContainer
 var _gem_window: PanelContainer
-var _gem_amulet: Control
-var _gem_bonus: VBoxContainer
 var _gem_dust: HBoxContainer
-var _gem_list: GridContainer
+var _gem_filter := "all"
+var _gem_filter_buttons := {}
+var _gem_list: VBoxContainer
 var _gem_detail: VBoxContainer
-var _gem_selected := -1
+var _gem_showcase: Control
+var _gem_forge: HBoxContainer
+var _gem_selected := -1 ## uid de la gemme choisie chez la joaillière
 var _gem_flash := 0.0
-const GEM_SOCKET_POS := [Vector2(150, 92), Vector2(78, 222), Vector2(222, 222)]
-const GEM_SOCKET_R := [52.0, 40.0, 40.0]
-const GEM_SOCKET_NAMES := ["Chaton majeur", "Chaton mineur", "Chaton mineur"]
-
-
-func _build_gems() -> void:
-	_gem_window = _center_window("Atelier des gemmes", Vector2(900, 600))
-	_gem_window.z_index = 24
-	_extra_windows.append(_gem_window)
-	var body: VBoxContainer = _gem_window.get_node("Body")
-	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 16)
-	body.add_child(h)
-	var left := VBoxContainer.new()
-	left.custom_minimum_size.x = 300
-	left.add_theme_constant_override("separation", 6)
-	left.add_child(_section_title("Sertissage"))
-	_gem_amulet = Control.new()
-	_gem_amulet.custom_minimum_size = Vector2(300, 312)
-	_gem_amulet.mouse_filter = Control.MOUSE_FILTER_STOP
-	_gem_amulet.draw.connect(_draw_amulet)
-	_gem_amulet.gui_input.connect(_on_amulet_input)
-	left.add_child(_gem_amulet)
-	left.add_child(_section_title("Bonus des gemmes"))
-	_gem_bonus = VBoxContainer.new()
-	_gem_bonus.add_theme_constant_override("separation", 2)
-	left.add_child(_gem_bonus)
-	h.add_child(left)
-	var right := VBoxContainer.new()
-	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right.add_theme_constant_override("separation", 8)
-	right.add_child(_section_title("Poussières"))
-	_gem_dust = HBoxContainer.new()
-	_gem_dust.add_theme_constant_override("separation", 10)
-	right.add_child(_gem_dust)
-	right.add_child(_section_title("Tes gemmes"))
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 190)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_gem_list = GridContainer.new()
-	_gem_list.columns = 2
-	_gem_list.add_theme_constant_override("h_separation", 8)
-	_gem_list.add_theme_constant_override("v_separation", 8)
-	_gem_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(_gem_list)
-	right.add_child(scroll)
-	_gem_detail = VBoxContainer.new()
-	_gem_detail.add_theme_constant_override("separation", 6)
-	right.add_child(_gem_detail)
-	h.add_child(right)
-	player.gems_changed.connect(func():
-		if _gem_window.visible:
-			_refresh_gems())
-	player.inventory.changed.connect(func():
-		if _gem_window.visible:
-			_refresh_gems())
-
-
-func open_gems() -> void:
-	if _gem_selected < 0 or _gem_selected >= player.gems.size():
-		_gem_selected = player.gem_sockets[0] if player.gem_sockets[0] >= 0 else (0 if not player.gems.is_empty() else -1)
-	_gem_window.visible = true
-	_refresh_gems()
-	Sfx.play("open")
+const GEM_ELEMENT_ICONS := {"water": "≈", "air": "≋", "fire": "♨", "cosmic": "✦"}
 
 
 func _gem_color(gem: Dictionary) -> Color:
@@ -3673,251 +3903,879 @@ func _rank_color(level: int) -> Color:
 	return Color(0.75, 0.75, 0.72)
 
 
-func _refresh_gems() -> void:
-	if _gem_window == null or player == null:
-		return
-	if _gem_selected >= player.gems.size():
-		_gem_selected = player.gems.size() - 1
-	_gem_amulet.queue_redraw()
-	# Bonus cumulés
-	_clear(_gem_bonus)
+func _gem_tooltip(gem: Dictionary) -> String:
+	var level := int(gem["level"])
+	var color := _gem_color(gem)
+	var lines := PackedStringArray()
+	lines.append("[font_size=18][color=#%s]%s[/color][/font_size]" % [color.lightened(0.2).to_html(false), Content.gem_name(gem)])
+	lines.append("[color=#%s]%s · niveau %d / %d · %s[/color]" % [_rank_color(level).to_html(false),
+		"Grosse gemme" if gem["size"] == "big" else "Petite gemme", level, Content.GEM_MAX, Content.gem_rank(level)])
+	for stat in Content.GEMS[gem["element"]]["stats"]:
+		lines.append("[color=#%s]%s[/color]" % [GOOD.to_html(false), Content.stat_text(stat, Player.gem_stat(gem, stat))])
+	var equipped := player.gem_equipped(int(gem["uid"]))
+	lines.append("[color=#%s]%s[/color]" % [TEXT_DIM.to_html(false),
+		"Équipée · clic pour la retirer" if equipped else "Clic pour l'équiper"])
+	return "\n".join(lines)
+
+
+## Case d'une gemme (vide si gem est vide) : icône, niveau, liseré à la couleur de l'élément.
+func _gem_cell(gem: Dictionary, cell: float, element: String, big: bool) -> Panel:
+	var slot := Panel.new()
+	slot.custom_minimum_size = Vector2(cell, cell)
+	var color: Color = Content.GEMS[element]["color"]
+	var style := _slot_style(color.darkened(0.3) if not gem.is_empty() else Color(0.26, 0.22, 0.17), not gem.is_empty())
+	if big:
+		style.border_color = GOLD if not gem.is_empty() else GOLD_DARK
+		style.set_border_width_all(2)
+		style.border_width_bottom = 3
+		style.set_corner_radius_all(int(cell * 0.5))
+	slot.add_theme_stylebox_override("panel", style)
+	slot.mouse_filter = Control.MOUSE_FILTER_STOP
+	if gem.is_empty():
+		var hint := _label("◆" if big else "◇", int(cell * 0.32), Color(color, 0.28))
+		hint.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		slot.add_child(hint)
+		var el_name: String = Content.GEMS[element]["element"]
+		slot.mouse_entered.connect(func(): _show_tooltip("[color=#%s]Emplacement %s · %s[/color]\nÉquipe une %s gemme de cet élément depuis ta réserve." % [
+			TEXT_DIM.to_html(false), "de grosse gemme" if big else "de petite gemme", el_name, "grosse" if big else "petite"]))
+		slot.mouse_exited.connect(_hide_tooltip)
+		return slot
+	var glow := TextureRect.new()
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(color, 0.45))
+	gradient.set_color(1, Color(color, 0.0))
+	var tex := GradientTexture2D.new()
+	tex.gradient = gradient
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(0.5, 0.0)
+	glow.texture = tex
+	glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	slot.add_child(glow)
+	var icon := TextureRect.new()
+	icon.texture = GameData.item_icon(Content.gem_icon(gem))
+	icon.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var m := cell * 0.1
+	icon.offset_left = m
+	icon.offset_top = m
+	icon.offset_right = -m
+	icon.offset_bottom = -m
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	slot.add_child(icon)
+	var level := int(gem["level"])
+	var lv := _outlined(_label("+%d" % level, 12 if cell < 50 else 14, _rank_color(level)))
+	lv.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
+	lv.offset_left = -34
+	lv.offset_top = -19
+	lv.offset_right = -3.0 if not big else -cell * 0.18
+	lv.offset_bottom = -1
+	lv.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	slot.add_child(lv)
+	slot.mouse_entered.connect(func(): _show_tooltip(_gem_tooltip(gem)))
+	slot.mouse_exited.connect(_hide_tooltip)
+	return slot
+
+
+func _build_inventory_gem_tabs(body: VBoxContainer) -> void:
+	_gem_view = ScrollContainer.new()
+	_gem_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_gem_view.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_gem_view_box = VBoxContainer.new()
+	_gem_view_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gem_view_box.add_theme_constant_override("separation", 6)
+	_gem_view.add_child(_gem_view_box)
+	_gem_view.visible = false
+	body.add_child(_gem_view)
+	_dust_view = ScrollContainer.new()
+	_dust_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_dust_view.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_dust_view_box = VBoxContainer.new()
+	_dust_view_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dust_view_box.add_theme_constant_override("separation", 6)
+	_dust_view.add_child(_dust_view_box)
+	_dust_view.visible = false
+	body.add_child(_dust_view)
+	player.gems_changed.connect(func():
+		if _inventory_window.visible and _inv_tab == "gems":
+			_refresh_gem_tab()
+		if _gem_window and _gem_window.visible:
+			_refresh_gems())
+	player.inventory.changed.connect(func():
+		if _inventory_window.visible and _inv_tab == "dust":
+			_refresh_dust_tab()
+		if _gem_window and _gem_window.visible:
+			_refresh_gems())
+
+
+## Ouvre l'inventaire directement sur un onglet (G : les gemmes).
+func open_inventory_tab(tab: String) -> void:
+	_inventory_window.visible = true
+	_refresh_inventory()
+	_set_inv_tab(tab)
+	Sfx.play("open")
+
+
+func _refresh_gem_tab() -> void:
+	_clear(_gem_view_box)
+	# Bonus cumulés, en une ligne de pastilles
+	var bonus := HFlowContainer.new()
+	bonus.add_theme_constant_override("h_separation", 6)
+	bonus.add_theme_constant_override("v_separation", 4)
 	var any := false
 	for stat in Content.STAT_NAMES:
 		var v := player.gem_bonus(stat)
 		if v > 0.0:
 			any = true
-			_gem_bonus.add_child(_label(Content.stat_text(stat, v), 14, GOOD))
+			bonus.add_child(_pill(Content.stat_text(stat, v), GOOD))
 	if not any:
-		_gem_bonus.add_child(_wrap_label("Aucune gemme sertie. Les seigneurs de la Tour de l'Ombre en lâchent une à chaque victoire.", 13, TEXT_DIM))
+		bonus.add_child(_pill("Aucune gemme équipée", TEXT_DIM))
+	_gem_view_box.add_child(bonus)
+	for el in Content.GEM_ORDER:
+		var info: Dictionary = Content.GEMS[el]
+		var color: Color = info["color"]
+		var row := PanelContainer.new()
+		var rs := _flat_style(Color(color.darkened(0.82), 0.95), 6.0)
+		rs.border_color = color.darkened(0.45)
+		rs.border_width_left = 3
+		rs.set_corner_radius_all(3)
+		row.add_theme_stylebox_override("panel", rs)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		var name_col := VBoxContainer.new()
+		name_col.custom_minimum_size.x = 92
+		name_col.add_theme_constant_override("separation", -2)
+		name_col.alignment = BoxContainer.ALIGNMENT_CENTER
+		name_col.add_child(_outlined(_label("%s %s" % [GEM_ELEMENT_ICONS[el], info["element"]], 15, color.lightened(0.25))))
+		var count := 0
+		for uid in player.gem_sockets[el]:
+			if int(uid) >= 0:
+				count += 1
+		name_col.add_child(_label("%d / %d équipées" % [count, 1 + Content.GEM_SMALL_SLOTS], 11, TEXT_DIM))
+		h.add_child(name_col)
+		var sockets: Array = player.gem_sockets[el]
+		for i in sockets.size():
+			var gem := player.gem_by_uid(int(sockets[i]))
+			var cell := _gem_cell(gem, 58.0 if i == 0 else 46.0, el, i == 0)
+			cell.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			if not gem.is_empty():
+				var uid := int(gem["uid"])
+				cell.gui_input.connect(func(event: InputEvent):
+					if event is InputEventMouseButton and event.pressed:
+						player.unequip_gem(uid)
+						Sfx.play("equip")
+						_hide_tooltip())
+			h.add_child(cell)
+			if i == 0:
+				var sep := VSeparator.new()
+				sep.custom_minimum_size.x = 4
+				h.add_child(sep)
+		row.add_child(h)
+		_gem_view_box.add_child(row)
+	_gem_view_box.add_child(_section_title("Réserve"))
+	var loose := []
+	for g in player.gems:
+		if not player.gem_equipped(int(g["uid"])):
+			loose.append(g)
+	loose.sort_custom(func(a, b):
+		var ka := "%d%s%02d" % [Content.GEM_ORDER.find(a["element"]), "0" if a["size"] == "big" else "1", 99 - int(a["level"])]
+		var kb := "%d%s%02d" % [Content.GEM_ORDER.find(b["element"]), "0" if b["size"] == "big" else "1", 99 - int(b["level"])]
+		return ka < kb)
+	if loose.is_empty():
+		_gem_view_box.add_child(_wrap_label("Aucune gemme en réserve. Les seigneurs de la Tour de l'Ombre en lâchent, et Séraphine la joaillière (en ville) en taille avec tes poussières.", 12, TEXT_DIM))
+	else:
+		var grid := GridContainer.new()
+		grid.columns = 8
+		grid.add_theme_constant_override("h_separation", 5)
+		grid.add_theme_constant_override("v_separation", 5)
+		for g in loose:
+			var gem: Dictionary = g
+			var cell := _gem_cell(gem, 48.0, gem["element"], false)
+			if gem["size"] == "big":
+				var st := cell.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+				st.border_color = GOLD
+				st.set_border_width_all(2)
+				cell.add_theme_stylebox_override("panel", st)
+			var uid := int(gem["uid"])
+			cell.gui_input.connect(func(event: InputEvent):
+				if event is InputEventMouseButton and event.pressed:
+					if player.equip_gem(uid):
+						Sfx.play("equip")
+					_hide_tooltip())
+			grid.add_child(cell)
+		_gem_view_box.add_child(grid)
+	_gem_view_box.add_child(_label("Clic : équiper ou retirer · améliorations chez Séraphine, en ville", 11, TEXT_DIM))
+
+
+func _pill(text: String, color: Color) -> PanelContainer:
+	var pill := PanelContainer.new()
+	var st := _flat_style(Color(0.1, 0.09, 0.08, 0.95))
+	st.border_color = Color(color, 0.5)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(9)
+	st.content_margin_left = 8
+	st.content_margin_right = 8
+	st.content_margin_top = 1
+	st.content_margin_bottom = 1
+	pill.add_theme_stylebox_override("panel", st)
+	pill.add_child(_label(text, 12, color))
+	return pill
+
+
+func _refresh_dust_tab() -> void:
+	_clear(_dust_view_box)
+	_dust_view_box.add_child(_wrap_label("Les poussières tombent des monstres de la Tour de l'Ombre, une par étage. Elles servent à améliorer et à tailler les gemmes chez Séraphine, la joaillière.", 12, TEXT_DIM))
+	for el in Content.GEM_ORDER:
+		var info: Dictionary = Content.GEMS[el]
+		var dust: String = info["dust"]
+		var color: Color = info["color"]
+		var card := PanelContainer.new()
+		var cs := _flat_style(Color(color.darkened(0.82), 0.95), 8.0)
+		cs.border_color = color.darkened(0.4)
+		cs.set_border_width_all(1)
+		cs.border_width_left = 4
+		cs.set_corner_radius_all(4)
+		card.add_theme_stylebox_override("panel", cs)
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		var cell := _make_slot(Vector2(56, 56))
+		_fill_slot(cell, dust, 0)
+		_attach_item_tooltip(cell)
+		cell.mouse_filter = Control.MOUSE_FILTER_STOP
+		h.add_child(cell)
+		var col := VBoxContainer.new()
+		col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		col.add_theme_constant_override("separation", 0)
+		col.add_child(_label(GameData.item_name(dust), 16, color.lightened(0.25)))
+		var floor_name := ""
+		for id in Content.TOWER_ORDER:
+			if Content.TOWER[id]["element"] == el:
+				floor_name = "Étage %d · %s" % [Content.TOWER[id]["floor"], Content.TOWER[id]["name"]]
+		col.add_child(_label(floor_name, 12, TEXT_DIM))
+		var best := -1
+		for g in player.gems:
+			if g["element"] == el and player.gem_equipped(int(g["uid"])) and int(g["level"]) < Content.GEM_MAX:
+				var c := int(Content.gem_cost(int(g["level"]), g["size"] == "big")["dust"])
+				if best < 0 or c < best:
+					best = c
+		var next := "Prochaine amélioration : %d" % best if best > 0 else "Tailler une gemme : %d" % Content.GEM_CUT["dust"]
+		col.add_child(_label(next, 12, Color(0.75, 0.7, 0.6)))
+		h.add_child(col)
+		h.add_child(_outlined(_label(_thousands(player.inventory.count(dust)), 26, TEXT)))
+		card.add_child(h)
+		_dust_view_box.add_child(card)
+
+
+# --- Atelier d'Séraphine, la joaillière ------------------------------------------------------------
+
+func _build_gems() -> void:
+	_gem_window = _center_window("Séraphine · Joaillière de Vaelmyr", Vector2(960, 640))
+	_gem_window.z_index = 24
+	_extra_windows.append(_gem_window)
+	var body: VBoxContainer = _gem_window.get_node("Body")
+	_gem_dust = HBoxContainer.new()
+	_gem_dust.add_theme_constant_override("separation", 8)
+	body.add_child(_gem_dust)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 14)
+	h.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(h)
+	# Colonne de gauche : filtres et liste
+	var left := VBoxContainer.new()
+	left.custom_minimum_size.x = 330
+	left.add_theme_constant_override("separation", 6)
+	var filters := HBoxContainer.new()
+	filters.add_theme_constant_override("separation", 3)
+	for entry in [["all", "Toutes"], ["water", "Eau"], ["air", "Air"], ["fire", "Feu"], ["cosmic", "Cosmique"]]:
+		var id: String = entry[0]
+		var b := _button(entry[1], func():
+			_gem_filter = id
+			_gem_selected = -1
+			_refresh_gems(), Vector2(0, 28))
+		b.add_theme_font_size_override("font_size", 12)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_gem_filter_buttons[id] = b
+		filters.add_child(b)
+	left.add_child(filters)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size.y = 420
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_gem_list = VBoxContainer.new()
+	_gem_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gem_list.add_theme_constant_override("separation", 4)
+	scroll.add_child(_gem_list)
+	left.add_child(scroll)
+	h.add_child(left)
+	# Colonne de droite : vitrine de la gemme, amélioration, puis l'établi (tailler, fusionner)
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_theme_constant_override("separation", 8)
+	var show := HBoxContainer.new()
+	show.add_theme_constant_override("separation", 12)
+	_gem_showcase = Control.new()
+	_gem_showcase.custom_minimum_size = Vector2(210, 230)
+	_gem_showcase.draw.connect(_draw_gem_showcase)
+	show.add_child(_gem_showcase)
+	_gem_detail = VBoxContainer.new()
+	_gem_detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_gem_detail.add_theme_constant_override("separation", 6)
+	show.add_child(_gem_detail)
+	right.add_child(show)
+	right.add_child(_section_title("Établi"))
+	_gem_forge = HBoxContainer.new()
+	_gem_forge.add_theme_constant_override("separation", 10)
+	right.add_child(_gem_forge)
+	h.add_child(right)
+
+
+func open_gems() -> void:
+	if player.gem_by_uid(_gem_selected).is_empty():
+		_gem_selected = int(player.gems[0]["uid"]) if not player.gems.is_empty() else -1
+	_gem_window.visible = true
+	_refresh_gems()
+	Sfx.play("open")
+
+
+func _gem_focus_element() -> String:
+	if _gem_filter != "all":
+		return _gem_filter
+	var gem := player.gem_by_uid(_gem_selected)
+	return gem["element"] if not gem.is_empty() else "water"
+
+
+func _refresh_gems() -> void:
+	if _gem_window == null or player == null:
+		return
+	if player.gem_by_uid(_gem_selected).is_empty():
+		_gem_selected = -1
+	if _gem_selected < 0:
+		for g in player.gems:
+			if _gem_filter == "all" or g["element"] == _gem_filter:
+				_gem_selected = int(g["uid"])
+				break
+	for id in _gem_filter_buttons:
+		(_gem_filter_buttons[id] as Button).modulate = Color.WHITE if id == _gem_filter else Color(0.6, 0.6, 0.6)
 	# Poussières
 	_clear(_gem_dust)
 	for el in Content.GEM_ORDER:
-		var dust: String = Content.GEMS[el]["dust"]
+		var info: Dictionary = Content.GEMS[el]
 		var chip := PanelContainer.new()
-		chip.add_theme_stylebox_override("panel", _slot_style(Color(Content.GEMS[el]["color"]).darkened(0.35), true))
+		var cs := _flat_style(Color(Color(info["color"]).darkened(0.8), 0.95), 4.0)
+		cs.border_color = Color(info["color"]).darkened(0.35)
+		cs.set_border_width_all(1)
+		cs.set_corner_radius_all(4)
+		cs.content_margin_left = 8
+		cs.content_margin_right = 12
+		chip.add_theme_stylebox_override("panel", cs)
+		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 4)
+		row.add_theme_constant_override("separation", 6)
 		var icon := TextureRect.new()
-		icon.texture = GameData.item_icon(dust)
-		icon.custom_minimum_size = Vector2(30, 30)
+		icon.texture = GameData.item_icon(info["dust"])
+		icon.custom_minimum_size = Vector2(34, 34)
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		row.add_child(icon)
-		row.add_child(_label(_thousands(player.inventory.count(dust)), 16, TEXT))
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", -3)
+		col.add_child(_label(GameData.item_name(info["dust"]), 11, TEXT_DIM))
+		col.add_child(_label(_thousands(player.inventory.count(info["dust"])), 17, Color(info["color"]).lightened(0.3)))
+		row.add_child(col)
 		chip.add_child(row)
-		chip.tooltip_text = GameData.item_name(dust)
-		chip.mouse_filter = Control.MOUSE_FILTER_PASS
 		_gem_dust.add_child(chip)
-	# Liste des gemmes
+	# Liste
 	_clear(_gem_list)
-	if player.gems.is_empty():
-		_gem_list.add_child(_wrap_label("Tu n'as pas encore de gemme. Entre dans la Tour de l'Ombre par le portail des donjons et bats le seigneur d'un étage.", 13, TEXT_DIM))
-	for i in player.gems.size():
-		_gem_list.add_child(_gem_card(i))
+	var shown := 0
+	for el in Content.GEM_ORDER:
+		if _gem_filter != "all" and _gem_filter != el:
+			continue
+		var group := []
+		for g in player.gems:
+			if g["element"] == el:
+				group.append(g)
+		if group.is_empty():
+			continue
+		group.sort_custom(func(a, b):
+			if a["size"] != b["size"]:
+				return a["size"] == "big"
+			return int(a["level"]) > int(b["level"]))
+		_gem_list.add_child(_section_title("%s %s · %d" % [GEM_ELEMENT_ICONS[el], Content.GEMS[el]["element"], group.size()]))
+		for g in group:
+			_gem_list.add_child(_gem_row(g))
+			shown += 1
+	if shown == 0:
+		_gem_list.add_child(_wrap_label("Aucune gemme ici. Les seigneurs de la Tour de l'Ombre en lâchent, et l'établi permet d'en tailler avec tes poussières.", 13, TEXT_DIM))
 	_refresh_gem_detail()
+	_refresh_gem_forge()
+	_gem_showcase.queue_redraw()
 
 
-func _gem_card(i: int) -> PanelContainer:
-	var gem: Dictionary = player.gems[i]
+func _gem_row(gem: Dictionary) -> PanelContainer:
+	var uid := int(gem["uid"])
 	var color := _gem_color(gem)
+	var selected := uid == _gem_selected
 	var card := PanelContainer.new()
-	var selected := i == _gem_selected
-	var style := _flat_style(Color(0.11, 0.095, 0.085, 0.96) if not selected else Color(0.17, 0.14, 0.1, 0.98), 6.0)
-	style.border_color = GOLD if selected else color.darkened(0.45)
-	style.set_border_width_all(2 if selected else 1)
+	var style := _flat_style(Color(0.17, 0.14, 0.1, 0.98) if selected else Color(0.1, 0.088, 0.078, 0.96), 5.0)
+	style.set_border_width_all(1)
 	style.border_width_left = 4
+	style.border_color = GOLD if selected else color.darkened(0.4)
 	style.set_corner_radius_all(3)
 	card.add_theme_stylebox_override("panel", style)
-	card.custom_minimum_size = Vector2(250, 0)
 	card.mouse_filter = Control.MOUSE_FILTER_STOP
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var icon := TextureRect.new()
-	icon.texture = GameData.item_icon("gem_" + gem["element"])
-	icon.custom_minimum_size = Vector2(44, 44)
+	icon.texture = GameData.item_icon(Content.gem_icon(gem))
+	icon.custom_minimum_size = Vector2(40, 40)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(icon)
 	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", -2)
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	col.add_child(_label(Content.GEMS[gem["element"]]["name"], 15, color.lightened(0.2)))
+	col.add_child(_label(Content.gem_name(gem), 14, color.lightened(0.25)))
 	var level := int(gem["level"])
-	var socket := player.gem_socket_of(i)
-	var where := "" if socket < 0 else ("  ·  majeur" if socket == 0 else "  ·  serti")
-	col.add_child(_label("Niv %d · %s%s" % [level, Content.gem_rank(level), where], 12, _rank_color(level)))
+	col.add_child(_label("%s · %s" % ["Grosse" if gem["size"] == "big" else "Petite", Content.gem_rank(level)], 11, TEXT_DIM))
 	row.add_child(col)
+	if player.gem_equipped(uid):
+		row.add_child(_pill("équipée", GOOD))
+	row.add_child(_outlined(_label("+%d" % level, 17, _rank_color(level))))
 	card.add_child(row)
 	card.gui_input.connect(func(event: InputEvent):
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-			_gem_selected = i
+			_gem_selected = uid
+			Sfx.play("click")
 			_refresh_gems())
 	return card
 
 
 func _refresh_gem_detail() -> void:
 	_clear(_gem_detail)
-	if _gem_selected < 0 or _gem_selected >= player.gems.size():
+	var gem := player.gem_by_uid(_gem_selected)
+	if gem.is_empty():
+		_gem_detail.add_child(_wrap_label("Choisis une gemme dans la liste pour l'améliorer, ou taille-en une à l'établi.", 14, TEXT_DIM))
 		return
-	var i := _gem_selected
-	var gem: Dictionary = player.gems[i]
+	var uid := int(gem["uid"])
 	var level := int(gem["level"])
+	var big: bool = gem["size"] == "big"
 	var color := _gem_color(gem)
-	_gem_detail.add_child(_section_title("Gemme choisie"))
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 10)
-	head.add_child(_outlined(_label(Content.GEMS[gem["element"]]["name"], 20, color.lightened(0.25))))
-	head.add_child(_outlined(_label("Niveau %d / %d · %s" % [level, Content.GEM_MAX, Content.gem_rank(level)], 15, _rank_color(level))))
-	_gem_detail.add_child(head)
-	# Statistiques : maintenant -> niveau suivant
-	var stats: Dictionary = Content.GEMS[gem["element"]]["stats"]
-	var socket := player.gem_socket_of(i)
-	var factor := Content.GEM_MAJOR_FACTOR if socket == 0 else 1.0
-	for stat in stats:
-		var now := Player.gem_stat(gem, stat) * factor
-		var line := Content.stat_text(stat, now)
+	_gem_detail.add_child(_outlined(_label(Content.gem_name(gem), 22, color.lightened(0.3))))
+	_gem_detail.add_child(_label("%s gemme · %s · %s" % ["Grosse" if big else "Petite", Content.GEMS[gem["element"]]["element"],
+		"équipée" if player.gem_equipped(uid) else "en réserve"], 13, TEXT_DIM))
+	# Niveau : une rangée de losanges
+	var pips := HBoxContainer.new()
+	pips.add_theme_constant_override("separation", 1)
+	for k in Content.GEM_MAX:
+		pips.add_child(_label("◆" if k < level else "◇", 14, _rank_color(level) if k < level else Color(0.32, 0.29, 0.25)))
+	pips.add_child(_label("  %d / %d · %s" % [level, Content.GEM_MAX, Content.gem_rank(level)], 13, _rank_color(level)))
+	_gem_detail.add_child(pips)
+	# Statistiques
+	var table := GridContainer.new()
+	table.columns = 3
+	table.add_theme_constant_override("h_separation", 14)
+	for stat in Content.GEMS[gem["element"]]["stats"]:
+		table.add_child(_label(Content.STAT_NAMES[stat], 13, TEXT_DIM))
+		table.add_child(_label(Content.stat_text(stat, Player.gem_stat(gem, stat)).split(" ")[0] + (" %" if stat != "mana" else ""), 15, TEXT))
 		if level < Content.GEM_MAX:
-			var next := Player.gem_stat({"element": gem["element"], "level": level + 1}, stat) * factor
-			line += "   →   " + Content.stat_text(stat, next)
-		_gem_detail.add_child(_label(line, 14, TEXT))
-	if socket != 0:
-		_gem_detail.add_child(_label("Dans le chaton majeur, ses bonus comptent ×%s." % String.num(Content.GEM_MAJOR_FACTOR, 1), 12, TEXT_DIM))
+			var next := gem.duplicate()
+			next["level"] = level + 1
+			table.add_child(_label("→ " + Content.stat_text(stat, Player.gem_stat(next, stat)).split(" ")[0] + (" %" if stat != "mana" else ""), 15, GOOD))
+		else:
+			table.add_child(_label("max", 13, Color(1.0, 0.62, 0.2)))
+	_gem_detail.add_child(table)
+	if big:
+		_gem_detail.add_child(_label("Grosse gemme : ses bonus comptent ×%s." % String.num(Content.GEM_BIG_FACTOR, 1).trim_suffix(".0"), 12, TEXT_DIM))
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 6)
 	if level < Content.GEM_MAX:
-		var cost := Content.gem_cost(level)
+		var cost := Content.gem_cost(level, big)
 		var dust: String = Content.GEMS[gem["element"]]["dust"]
-		var has_dust := player.inventory.count(dust) >= int(cost["dust"])
-		var has_silver := player.silver >= int(cost["silver"])
+		var ok := player.gem_upgrade_problem(uid) == ""
 		var cost_row := HBoxContainer.new()
 		cost_row.add_theme_constant_override("separation", 6)
-		cost_row.add_child(_label("Amélioration :", 13, TEXT_DIM))
+		cost_row.add_child(_label("Coût :", 13, TEXT_DIM))
 		var icon := TextureRect.new()
 		icon.texture = GameData.item_icon(dust)
 		icon.custom_minimum_size = Vector2(22, 22)
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		cost_row.add_child(icon)
-		cost_row.add_child(_label("%d / %d" % [player.inventory.count(dust), cost["dust"]], 14, GOOD if has_dust else BAD))
-		cost_row.add_child(_label("·  %s argent" % _thousands(int(cost["silver"])), 14, GOOD if has_silver else BAD))
+		cost_row.add_child(_label("%d / %d" % [player.inventory.count(dust), cost["dust"]], 14,
+			GOOD if player.inventory.count(dust) >= int(cost["dust"]) else BAD))
+		cost_row.add_child(_label("·  ◉ %s argent" % _thousands(int(cost["silver"])), 14, GOOD if player.silver >= int(cost["silver"]) else BAD))
 		_gem_detail.add_child(cost_row)
 		var up := _button("Améliorer", func():
-			if player.upgrade_gem(i):
-				_gem_flash = 1.0
+			if player.upgrade_gem(uid):
 				Sfx.play("level")
-				_animate_amulet()
-			_refresh_gems(), Vector2(150, 38), true)
-		up.disabled = not (has_dust and has_silver)
+				_animate_gem_flash()
+			_refresh_gems(), Vector2(160, 38), true)
+		up.disabled = not ok
 		actions.add_child(up)
 	else:
 		_gem_detail.add_child(_label("Niveau maximum : cette gemme est légendaire.", 13, Color(1.0, 0.62, 0.2)))
-	for k in Content.GEM_SOCKETS:
-		var target := k
-		var b := _button("Majeur" if k == 0 else "Mineur %d" % k, func():
-			player.socket_gem(i, target)
-			Sfx.play("equip")
-			_refresh_gems(), Vector2(0, 38))
-		b.disabled = socket == k
-		b.tooltip_text = "Sertir dans le " + GEM_SOCKET_NAMES[k].to_lower()
-		actions.add_child(b)
-	if socket >= 0:
-		actions.add_child(_button("Retirer", func():
-			player.unsocket_gem(socket)
-			_refresh_gems(), Vector2(0, 38)))
-	var refund := Content.gem_refund(level)
+	var refund := Content.gem_refund(level, big)
 	actions.add_child(_button("Dissoudre (+%d)" % refund, func():
-		_story_popup("Dissoudre la gemme ?", "Atelier des gemmes",
+		_story_popup("Dissoudre la gemme ?", "Séraphine, joaillière",
 			"La gemme disparaît et rend %d %s. Ce n'est pas réversible." % [refund, GameData.item_name(Content.GEMS[gem["element"]]["dust"]).to_lower()],
 			"", [["Annuler", Callable()], ["Dissoudre", func():
-				player.dissolve_gem(i)
+				player.dissolve_gem(uid)
 				_gem_selected = -1
 				_refresh_gems()]]), Vector2(0, 38)))
 	_gem_detail.add_child(actions)
 
 
-func _animate_amulet() -> void:
+func _refresh_gem_forge() -> void:
+	_clear(_gem_forge)
+	var el := _gem_focus_element()
+	var info: Dictionary = Content.GEMS[el]
+	_gem_forge.add_child(_forge_card("Tailler une petite gemme", "gem_" + el,
+		"%d %s  ·  ◉ %s argent" % [Content.GEM_CUT["dust"], GameData.item_name(info["dust"]).to_lower(), _thousands(int(Content.GEM_CUT["silver"]))],
+		player.gem_cut_problem(el), "Tailler", func():
+			var uid := player.cut_gem(el)
+			if uid >= 0:
+				_gem_selected = uid
+				Sfx.play("craft")
+				_animate_gem_flash()
+			_refresh_gems()))
+	var loose := player.loose_small_gems(el).size()
+	_gem_forge.add_child(_forge_card("Fusionner en grosse gemme", "gem_big_" + el,
+		"%d petites en réserve (tu en as %d)  ·  ◉ %s argent" % [Content.GEM_FUSE["count"], loose, _thousands(int(Content.GEM_FUSE["silver"]))],
+		player.gem_fuse_problem(el), "Fusionner", func():
+			var uid := player.fuse_gems(el)
+			if uid >= 0:
+				_gem_selected = uid
+				Sfx.play("level")
+				_animate_gem_flash()
+			_refresh_gems()))
+
+
+func _forge_card(title: String, icon_id: String, cost: String, problem: String, verb: String, action: Callable) -> PanelContainer:
+	var card := PanelContainer.new()
+	var st := _flat_style(Color(0.1, 0.088, 0.075, 0.97), 8.0)
+	st.border_color = OrnateFrame.BRONZE_DARK
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(4)
+	card.add_theme_stylebox_override("panel", st)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	var icon := TextureRect.new()
+	icon.texture = GameData.item_icon(icon_id)
+	icon.custom_minimum_size = Vector2(46, 46)
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	h.add_child(icon)
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 0)
+	col.add_child(_label(title, 14, GOLD))
+	var c := _wrap_label(cost, 11, TEXT_DIM)
+	c.custom_minimum_size.x = 150
+	col.add_child(c)
+	if problem != "":
+		var p := _wrap_label(problem, 11, Color(0.9, 0.55, 0.45))
+		p.custom_minimum_size.x = 150
+		col.add_child(p)
+	h.add_child(col)
+	var b := _button(verb, action, Vector2(92, 34), problem == "")
+	b.disabled = problem != ""
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(b)
+	card.add_child(h)
+	return card
+
+
+func _animate_gem_flash() -> void:
 	var tween := create_tween()
 	tween.tween_method(func(v: float):
 		_gem_flash = v
-		_gem_amulet.queue_redraw(), 1.0, 0.0, 0.8)
+		_gem_showcase.queue_redraw(), 1.0, 0.0, 0.9)
 
 
-func _on_amulet_input(event: InputEvent) -> void:
-	if not (event is InputEventMouseButton and event.pressed):
-		return
-	for k in Content.GEM_SOCKETS:
-		if (event.position - GEM_SOCKET_POS[k]).length() <= GEM_SOCKET_R[k]:
-			var gi: int = player.gem_sockets[k]
-			if event.button_index == MOUSE_BUTTON_RIGHT and gi >= 0:
-				player.unsocket_gem(k)
-			elif gi >= 0:
-				_gem_selected = gi
-			elif _gem_selected >= 0:
-				player.socket_gem(_gem_selected, k)
-				Sfx.play("equip")
-			_refresh_gems()
-			return
-
-
-func _draw_amulet() -> void:
-	var a := _gem_amulet
+## Vitrine : la gemme choisie sur un coussin, avec halo, rayons qui tournent et éclats.
+func _draw_gem_showcase() -> void:
+	var a := _gem_showcase
+	var c := a.size * 0.5 + Vector2(0, -6)
 	var t := Time.get_ticks_msec() * 0.001
-	var gold := Color(0.86, 0.7, 0.38)
-	var gold_dark := Color(0.45, 0.34, 0.18)
-	# Chaîne du collier
-	var chain := PackedVector2Array()
-	for k in 25:
-		var u := float(k) / 24.0
-		chain.append(Vector2(20 + 260 * u, 20 + 30 * sin(u * PI)))
-	a.draw_polyline(chain, gold_dark, 3.0, true)
-	for k in range(0, 25, 2):
-		a.draw_circle(chain[k], 3.0, gold)
-	# Monture : liens dorés entre les chatons
-	a.draw_line(GEM_SOCKET_POS[0], GEM_SOCKET_POS[1], gold_dark, 6.0)
-	a.draw_line(GEM_SOCKET_POS[0], GEM_SOCKET_POS[2], gold_dark, 6.0)
-	a.draw_line(GEM_SOCKET_POS[1], GEM_SOCKET_POS[2], gold_dark, 4.0)
-	a.draw_line(Vector2(150, 40), GEM_SOCKET_POS[0], gold_dark, 4.0)
-	for k in Content.GEM_SOCKETS:
-		var c: Vector2 = GEM_SOCKET_POS[k]
-		var r: float = GEM_SOCKET_R[k]
-		var gi: int = player.gem_sockets[k]
-		var gem: Dictionary = player.gems[gi] if gi >= 0 and gi < player.gems.size() else {}
-		var tint: Color = _gem_color(gem) if not gem.is_empty() else Color(0.3, 0.28, 0.26)
-		# Halo
-		if not gem.is_empty():
-			var pulse := 0.18 + 0.08 * sin(t * 2.2 + k) + (0.5 * _gem_flash if gi == _gem_selected else 0.0)
-			for ring in 4:
-				a.draw_circle(c, r + 6.0 + ring * 5.0, Color(tint, pulse / (ring + 1.5)))
-		# Griffes et chaton
-		for p in 8:
-			var ang := TAU * p / 8.0 + PI / 8.0
-			var tip := c + Vector2(cos(ang), sin(ang)) * (r + 9.0)
-			a.draw_colored_polygon(PackedVector2Array([c + Vector2(cos(ang - 0.18), sin(ang - 0.18)) * (r - 2.0), tip,
-				c + Vector2(cos(ang + 0.18), sin(ang + 0.18)) * (r - 2.0)]), gold)
-		a.draw_circle(c, r + 3.0, gold_dark)
-		a.draw_circle(c, r, Color(0.06, 0.05, 0.05))
-		a.draw_arc(c, r + 3.0, 0, TAU, 48, gold, 2.0, true)
-		if gem.is_empty():
-			a.draw_arc(c, r * 0.55, 0, TAU, 32, Color(0.4, 0.36, 0.3, 0.6), 1.5, true)
-			a.draw_string(a.get_theme_default_font(), c + Vector2(-r, 5), "+", HORIZONTAL_ALIGNMENT_CENTER, r * 2.0, 20, Color(0.5, 0.45, 0.38))
-		else:
-			var tex := GameData.item_icon("gem_" + gem["element"])
-			if tex:
-				var s := r * 1.75
-				a.draw_texture_rect(tex, Rect2(c - Vector2(s, s) * 0.5, Vector2(s, s)), false)
-			# Éclat qui tourne
-			var sp := c + Vector2(cos(t * 1.3 + k), sin(t * 1.3 + k)) * r * 0.45
-			a.draw_circle(sp, 2.5, Color(1, 1, 1, 0.7))
-			var level := int(gem["level"])
-			var badge := Rect2(c + Vector2(-17, r - 4), Vector2(34, 18))
-			a.draw_rect(badge, Color(0.06, 0.05, 0.05))
-			a.draw_rect(badge, _rank_color(level), false, 1.5)
-			a.draw_string(a.get_theme_default_font(), badge.position + Vector2(0, 14), "+%d" % level, HORIZONTAL_ALIGNMENT_CENTER, 34, 13, _rank_color(level))
-		if gi >= 0 and gi == _gem_selected:
-			a.draw_arc(c, r + 13.0, 0, TAU, 48, Color(1.0, 0.9, 0.6, 0.85), 2.0, true)
-		var font := a.get_theme_default_font()
-		a.draw_string(font, c + Vector2(-60, r + 34), GEM_SOCKET_NAMES[k], HORIZONTAL_ALIGNMENT_CENTER, 120, 12, Color(0.62, 0.58, 0.5))
+	var gem := player.gem_by_uid(_gem_selected)
+	var tint: Color = _gem_color(gem) if not gem.is_empty() else Color(0.4, 0.36, 0.3)
+	a.draw_rect(Rect2(Vector2.ZERO, a.size), Color(0.035, 0.03, 0.03))
+	for ring in 6:
+		a.draw_circle(c, 92.0 - ring * 12.0, Color(tint, 0.035 + 0.025 * ring + 0.12 * _gem_flash))
+	for k in 12:
+		var ang := t * 0.35 + TAU * k / 12.0
+		var p1 := c + Vector2(cos(ang), sin(ang)) * 40.0
+		var p2 := c + Vector2(cos(ang + 0.08), sin(ang + 0.08)) * (96.0 + 8.0 * sin(t * 2.0 + k))
+		var p3 := c + Vector2(cos(ang - 0.08), sin(ang - 0.08)) * (96.0 + 8.0 * sin(t * 2.0 + k))
+		a.draw_colored_polygon(PackedVector2Array([p1, p2, p3]), Color(tint, 0.06 + 0.2 * _gem_flash))
+	# Coussin
+	a.draw_colored_polygon(PackedVector2Array([c + Vector2(-70, 62), c + Vector2(70, 62), c + Vector2(56, 80), c + Vector2(-56, 80)]), Color(0.28, 0.08, 0.1))
+	a.draw_line(c + Vector2(-70, 62), c + Vector2(70, 62), Color(0.75, 0.55, 0.25), 2.0)
+	if not gem.is_empty():
+		var tex := GameData.item_icon(Content.gem_icon(gem))
+		var bob := sin(t * 1.8) * 4.0
+		var s := (150.0 if gem["size"] == "big" else 124.0) * (1.0 + 0.12 * _gem_flash)
+		if tex:
+			a.draw_texture_rect(tex, Rect2(c - Vector2(s, s) * 0.5 + Vector2(0, bob - 6), Vector2(s, s)), false)
+		for k in 5:
+			var ph := t * 1.4 + k * 1.3
+			var sp := c + Vector2(cos(ph * 0.7 + k), sin(ph)) * (38.0 + 10.0 * k)
+			var al := 0.5 + 0.5 * sin(ph * 2.3)
+			a.draw_line(sp + Vector2(-4, 0), sp + Vector2(4, 0), Color(1, 1, 1, al), 1.5)
+			a.draw_line(sp + Vector2(0, -4), sp + Vector2(0, 4), Color(1, 1, 1, al), 1.5)
+	else:
+		a.draw_string(a.get_theme_default_font(), c + Vector2(-90, 6), "Aucune gemme", HORIZONTAL_ALIGNMENT_CENTER, 180, 15, TEXT_DIM)
+	a.draw_rect(Rect2(Vector2.ZERO, a.size), OrnateFrame.BRONZE_DARK, false, 1.0)
 	if _gem_window.visible:
 		a.queue_redraw()
+
+
+# --- Personnage et compétences (P) ---------------------------------------------------------------
+# À gauche le héros : classe, niveau, statistiques et passifs. À droite le kit : l'attaque de base,
+# le clic droit, puis Q, W et E avec leurs deux variantes côte à côte (celle équipée est en or).
+
+var _char_window: PanelContainer
+var _char_body: HBoxContainer
+
+
+func _build_character_sheet() -> void:
+	_char_window = _center_window("Personnage et compétences", Vector2(1080, 680))
+	_char_window.z_index = 23
+	_extra_windows.append(_char_window)
+	var body: VBoxContainer = _char_window.get_node("Body")
+	_char_body = HBoxContainer.new()
+	_char_body.add_theme_constant_override("separation", 16)
+	_char_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(_char_body)
+	player.skills_changed.connect(func():
+		if _char_window.visible:
+			_refresh_character_sheet())
+	player.gems_changed.connect(func():
+		if _char_window.visible:
+			_refresh_character_sheet())
+
+
+func toggle_character_sheet() -> void:
+	if _char_window.visible:
+		_char_window.visible = false
+		return
+	_char_window.visible = true
+	_refresh_character_sheet()
+	Sfx.play("open")
+
+
+func _hero_color() -> Color:
+	match GameData.selected_hero:
+		"gardien": return Color(0.55, 0.72, 1.0)
+		"berserker": return Color(1.0, 0.45, 0.3)
+		"assassin": return Color(0.7, 0.5, 1.0)
+		"archer": return Color(0.5, 0.9, 0.5)
+		"mage": return Color(0.45, 0.75, 1.0)
+		"pretre": return Color(1.0, 0.88, 0.5)
+	return GOLD
+
+
+func _refresh_character_sheet() -> void:
+	_clear(_char_body)
+	var accent := _hero_color()
+	var hero_info: Dictionary = {}
+	for h in GameData.HEROES:
+		if h["id"] == GameData.selected_hero:
+			hero_info = h
+	# --- Colonne du héros
+	var left := VBoxContainer.new()
+	left.custom_minimum_size.x = 330
+	left.add_theme_constant_override("separation", 8)
+	var banner := PanelContainer.new()
+	var bs := _flat_style(Color(accent.darkened(0.82), 0.98), 12.0)
+	bs.border_color = accent.darkened(0.3)
+	bs.set_border_width_all(1)
+	bs.border_width_top = 3
+	bs.set_corner_radius_all(4)
+	banner.add_theme_stylebox_override("panel", bs)
+	var bv := VBoxContainer.new()
+	bv.add_theme_constant_override("separation", 0)
+	bv.add_child(_outlined(_label(GameData.player_name, 24, Color(0.98, 0.88, 0.62))))
+	var title := player.title_text()
+	if title != "":
+		bv.add_child(_label("« %s »" % title, 13, Color(0.95, 0.8, 0.55)))
+	bv.add_child(_label("%s · %s" % [hero_info.get("name", ""), hero_info.get("role", "")], 14, accent.lightened(0.25)))
+	var lv_row := HBoxContainer.new()
+	lv_row.add_theme_constant_override("separation", 8)
+	lv_row.add_child(_outlined(_label("Niveau %d" % player.level, 18, TEXT)))
+	var xp := ProgressBar.new()
+	xp.show_percentage = false
+	xp.custom_minimum_size = Vector2(0, 10)
+	xp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	xp.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	xp.max_value = maxf(1.0, player.xp_needed())
+	xp.value = player.xp
+	xp.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
+	xp.add_theme_stylebox_override("fill", _flat_style(Color(0.62, 0.45, 0.95)))
+	lv_row.add_child(xp)
+	bv.add_child(lv_row)
+	banner.add_child(bv)
+	left.add_child(banner)
+	left.add_child(_section_title("Statistiques"))
+	var stats := GridContainer.new()
+	stats.columns = 2
+	stats.add_theme_constant_override("h_separation", 8)
+	stats.add_theme_constant_override("v_separation", 6)
+	var entries := [
+		["♥", "Vie", "%d" % roundi(player.health.max_health), Color(1.0, 0.42, 0.36)],
+		["◆", "Mana", "%d" % roundi(player.max_mana), Color(0.42, 0.56, 1.0)],
+		["⚔", "Dégâts", "%d" % roundi(player.get_damage()), Color(0.95, 0.72, 0.38)],
+		["✦", "Critique", "%d %%" % roundi(player.crit_chance() * 100.0), Color(1.0, 0.86, 0.4)],
+		["✸", "Dégâts critiques", "×%s" % String.num(player.crit_multiplier(), 2), Color(1.0, 0.6, 0.3)],
+		["≫", "Vitesse d'attaque", "%d %%" % roundi(player.attack_speed() * 100.0), Color(0.5, 0.95, 0.8)],
+		["⛨", "Réduction", "%d %%" % roundi(player.passive("dr") * 100.0), Color(0.6, 0.75, 0.9)],
+		["➶", "Vitesse", String.num(player.move_speed * player.speed_multiplier(), 1), Color(0.75, 0.9, 0.6)],
+	]
+	for e in entries:
+		stats.add_child(_stat_tile(e[0], e[1], e[2], e[3]))
+	left.add_child(stats)
+	left.add_child(_section_title("Passifs de classe"))
+	for passive in ClassData.PASSIVES.get(GameData.selected_hero, []):
+		var card := PanelContainer.new()
+		var cs := _flat_style(Color(0.1, 0.085, 0.07, 0.96), 7.0)
+		cs.border_color = GOLD_DARK
+		cs.border_width_left = 3
+		cs.set_corner_radius_all(3)
+		card.add_theme_stylebox_override("panel", cs)
+		var pv := VBoxContainer.new()
+		pv.add_theme_constant_override("separation", 0)
+		pv.add_child(_label("✦ " + passive["name"], 14, GOLD))
+		var d := _wrap_label(passive["desc"], 12, TEXT_DIM)
+		d.custom_minimum_size.x = 300
+		pv.add_child(d)
+		card.add_child(pv)
+		left.add_child(card)
+	_char_body.add_child(left)
+	# --- Colonne des compétences
+	var right_scroll := ScrollContainer.new()
+	right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_theme_constant_override("separation", 8)
+	right_scroll.add_child(right)
+	right.add_child(_section_title("Attaques"))
+	var basics := HBoxContainer.new()
+	basics.add_theme_constant_override("separation", 8)
+	var basic: Dictionary = ClassData.basic(GameData.selected_hero)
+	basics.add_child(_skill_card({"name": basic["name"], "desc": basic["desc"], "glyph": "sword", "color": accent,
+		"cooldown": basic["cooldown"], "mana": 0.0}, "Clic", "Attaque de base", true, true, Callable()))
+	var rmb_id: String = ClassData.kit(GameData.selected_hero)["rmb"]
+	basics.add_child(_skill_card(ClassData.SKILLS[rmb_id], "Droit", "Clic droit", true, true, Callable(), rmb_id))
+	right.add_child(basics)
+	for slot in 3:
+		var key: String = ClassData.SKILL_KEYS[slot].to_upper()
+		right.add_child(_section_title("Emplacement %s · choisis une compétence" % key))
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var options := ClassData.slot_options(GameData.selected_hero, slot)
+		for option in 2:
+			var unlock: int = 1 if option == 0 else ClassData.ALT_UNLOCK[slot]
+			var s := slot
+			var o := option
+			row.add_child(_skill_card(ClassData.SKILLS[options[option]], key, "Variante %s" % ("A" if option == 0 else "B"),
+				player.skill_choice[slot] == option, player.level >= unlock, func():
+					if player.choose_skill(s, o):
+						Sfx.play("equip"), options[option], unlock))
+		right.add_child(row)
+	right.add_child(_label("Clic sur une variante pour l'équiper · la barre d'action se met à jour tout de suite", 12, TEXT_DIM))
+	_char_body.add_child(right_scroll)
+
+
+func _stat_tile(glyph: String, name: String, value: String, color: Color) -> PanelContainer:
+	var tile := PanelContainer.new()
+	var st := _flat_style(Color(0.085, 0.075, 0.068, 0.96), 6.0)
+	st.border_color = Color(color, 0.35)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(4)
+	tile.add_theme_stylebox_override("panel", st)
+	tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	var g := _label(glyph, 18, color)
+	g.custom_minimum_size.x = 20
+	g.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	h.add_child(g)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", -3)
+	v.add_child(_label(name, 11, TEXT_DIM))
+	v.add_child(_label(value, 16, TEXT))
+	h.add_child(v)
+	tile.add_child(h)
+	return tile
+
+
+## Carte d'une compétence : icône, touche, nom, coût, recharge, description et état.
+func _skill_card(skill: Dictionary, key: String, tag: String, equipped: bool, unlocked: bool, on_pick: Callable,
+		skill_id := "", unlock := 1) -> PanelContainer:
+	var color: Color = skill.get("color", GOLD)
+	var card := PanelContainer.new()
+	var st := _flat_style(Color(0.15, 0.12, 0.08, 0.98) if equipped else Color(0.075, 0.068, 0.062, 0.96), 9.0)
+	st.border_color = GOLD if equipped else Color(0.28, 0.24, 0.19)
+	st.set_border_width_all(2 if equipped else 1)
+	st.set_corner_radius_all(5)
+	if equipped:
+		st.shadow_color = Color(GOLD, 0.18)
+		st.shadow_size = 6
+	card.add_theme_stylebox_override("panel", st)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.custom_minimum_size = Vector2(320, 0)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 10)
+	var icon_box := VBoxContainer.new()
+	icon_box.add_theme_constant_override("separation", 2)
+	var icon := SkillIcon.new()
+	icon.custom_minimum_size = Vector2(56, 56)
+	icon.setup(skill.get("glyph", "sword"), color)
+	icon.set_dimmed(not unlocked)
+	icon_box.add_child(icon)
+	var k := _outlined(_label(key, 13, GOLD))
+	k.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	icon_box.add_child(k)
+	h.add_child(icon_box)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 1)
+	var top := HBoxContainer.new()
+	var n := _label(skill["name"], 16, color.lightened(0.35) if unlocked else TEXT_DIM)
+	n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(n)
+	top.add_child(_label(tag, 11, TEXT_DIM))
+	v.add_child(top)
+	var meta := HBoxContainer.new()
+	meta.add_theme_constant_override("separation", 10)
+	if float(skill.get("mana", 0.0)) > 0.0:
+		meta.add_child(_label("◆ %d mana" % roundi(skill["mana"]), 12, Color(0.55, 0.7, 1.0)))
+	var cd := float(skill.get("cooldown", 0.0))
+	if skill_id != "":
+		cd = player.skill_max_cooldown(skill_id)
+	meta.add_child(_label("⟳ %s s" % String.num(cd, 1).trim_suffix(".0"), 12, Color(0.8, 0.78, 0.7)))
+	v.add_child(meta)
+	var d := _wrap_label(skill["desc"], 12, Color(0.8, 0.76, 0.68))
+	d.custom_minimum_size.x = 220
+	v.add_child(d)
+	if on_pick.is_valid():
+		if equipped:
+			v.add_child(_pill("✔ équipée", GOOD))
+		elif not unlocked:
+			v.add_child(_pill("🔒 niveau %d" % unlock, Color(0.9, 0.5, 0.42)))
+		else:
+			var b := _button("Équiper", on_pick, Vector2(110, 30), true)
+			b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			v.add_child(b)
+	h.add_child(v)
+	card.add_child(h)
+	return card

@@ -46,9 +46,9 @@ static func hit(mob: Node3D, damage: float, crit: bool, color := Color(1.0, 0.85
 	_flash_light(mob, at, color, 0.8 if not crit else 1.8, 0.12)
 	if crit:
 		_shock_ring(mob, at, Color(1.0, 0.9, 0.6), 1.6, 0.25)
-		hitstop(mob.get_tree(), 0.07)
+		hitstop(mob.get_tree(), 0.045, 0.15)
 	else:
-		hitstop(mob.get_tree(), 0.03 if damage > 0.0 else 0.0)
+		hitstop(mob.get_tree(), 0.014 if damage > 0.0 else 0.0, 0.35)
 
 
 ## Mort d'un monstre : éclats, onde au sol, gel d'image plus long.
@@ -61,7 +61,7 @@ static func kill(mob: Node3D, big := false) -> void:
 	_sparks(mob, at, Color(1, 1, 1), 16, 5.0, 0.1)
 	_shock_ring(mob, Vector3(at.x, 0.1, at.z), Color(1.0, 0.7, 0.35), 3.2 if not big else 6.0, 0.45, true)
 	_flash_light(mob, at, Color(1.0, 0.7, 0.4), 2.5, 0.25)
-	hitstop(mob.get_tree(), 0.11 if not big else 0.2, 0.04)
+	hitstop(mob.get_tree(), 0.05 if not big else 0.18, 0.12 if not big else 0.04)
 
 
 ## Lancement d'une compétence : cercle runique au sol de la couleur du sort.

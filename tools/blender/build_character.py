@@ -733,13 +733,129 @@ def santa_body(body):
         body.bind(box(bm, (0.12, 0.1, 0.12), (-0.11 + k * 0.11, -0.24, 1.47 + 0.02 * k), c), "spine")
 
 
-SKINS = {"santa": santa_body}
+def build_joailliere(body, weapon, offhand):
+    """Séraphine, la joaillière : robe prune bordée d'or, tablier de cuir à outils, chignon roux, loupe
+    sur l'œil, collier de gemmes ; une gemme brillante dans la main."""
+    legs(body, "pants", "boots")
+    robe(body, "purple_dark", "gold")
+    torso(body, "purple", "purple_dark", "leather", buckle="gold")
+    bm = body.bm
+    body.bind(box(bm, (0.3, 0.04, 0.42), (0, 0.17, 0.92), "leather"), "hips")  # tablier
+    for k, col in enumerate(("crystal", "bauble_red", "gift_green")):
+        body.bind(box(bm, (0.03, 0.03, 0.1), (-0.08 + k * 0.08, 0.2, 1.02), col), "hips")
+    arms(body, "purple", "skin", bracer="gold")
+    head(body, "skin", "beard", "short", brows="beard")
+    body.bind(ico(bm, 0.12, (0, -0.13, 1.82), "beard", 1), "head")  # chignon
+    body.bind(cyl(bm, 0.05, 0.05, 0.03, 8, (0.075, 0.18, 1.6), "gold", rot=(math.pi / 2, 0, 0)), "head")  # loupe
+    body.bind(cyl(bm, 0.035, 0.035, 0.031, 8, (0.075, 0.181, 1.6), "crystal", rot=(math.pi / 2, 0, 0)), "head")
+    for k, col in enumerate(("water_light", "lava", "wind", "nebula")):
+        a = (k - 1.5) * 0.35
+        body.bind(ico(bm, 0.03, (math.sin(a) * 0.13, 0.15 + math.cos(a) * 0.02, 1.3 - abs(k - 1.5) * 0.02), col, 1), "spine")
+    hx = -HAND_X
+    weapon.bind(ico(weapon.bm, 0.06, (hx, 0.08, HAND_Z + 0.04), "astral", 1), "forearm.R")
+
+
+def shadow_knight_body(body):
+    """Chevalier de l'Ombre (skin) : armure d'obsidienne aux liserés violets, heaume cornu aux yeux
+    luisants et cape en lambeaux."""
+    bm = body.bm
+    legs(body, "shadow", "obsidian", thick=1.12, greaves="obsidian")
+    torso(body, "obsidian", "shadow", "shadow_light", buckle="astral", width=1.14, skirt="shadow",
+          skirt_len=0.28, trim="purple")
+    body.bind(box(bm, (0.26, 0.05, 0.3), (0, 0.15, 1.2), "shadow_light"), "spine")  # plastron
+    body.bind(box(bm, (0.08, 0.04, 0.16), (0, 0.18, 1.2), "astral", rot=(0, math.pi / 4, 0)), "spine")
+    for z in (1.04, 1.12):
+        body.bind(box(bm, (0.34, 0.04, 0.03), (0, 0.15, z), "purple"), "spine")
+    arms(body, "shadow", "obsidian", bracer="shadow_light", thick=1.12, shoulder="obsidian",
+         shoulder_size=(0.26, 0.26, 0.18), glove="obsidian")
+    for s in (1, -1):
+        body.bind(cyl(bm, 0.05, 0.0, 0.2, 5, (0.3 * s, 0, 1.43), "purple_dark", rot=(0, 0.5 * s, 0)), "spine")
+    head(body, "skin", "hair", "none", eyes=False, ears=False)
+    body.bind(rounded_box(bm, (0.42, 0.42, 0.44), (0, 0.0, 1.63), "obsidian", roundness=0.25), "head")
+    body.bind(box(bm, (0.32, 0.06, 0.06), (0, 0.19, 1.63), "shadow"), "head")
+    for s in (1, -1):
+        body.bind(box(bm, (0.07, 0.03, 0.035), (0.08 * s, 0.215, 1.635), "astral"), "head")  # yeux
+        body.bind(cyl(bm, 0.055, 0.0, 0.34, 5, (0.19 * s, 0, 1.8), "horn", rot=(0, 0.75 * s, 0)), "head")
+    body.bind(box(bm, (0.05, 0.4, 0.06), (0, 0, 1.86), "purple"), "head")
+    cape(body, "shadow", "purple_dark", length=0.95, width=1.15)
+    for k in range(4):
+        body.bind(box(bm, (0.08, 0.03, 0.12), (-0.18 + 0.12 * k, -0.33, 0.44 + 0.05 * (k % 2)), "shadow"), "cape")
+
+
+def solar_paladin_body(body):
+    """Paladin solaire (skin) : armure blanche et or, soleil sur le torse, couronne de rayons et cape crème."""
+    bm = body.bm
+    legs(body, "robe_white", "gold_dark", thick=1.1, greaves="steel")
+    torso(body, "robe_white", "robe_shade", "gold_dark", buckle="holy", width=1.12, skirt="robe_white",
+          skirt_len=0.3, trim="gold")
+    body.bind(box(bm, (0.3, 0.05, 0.34), (0, 0.15, 1.2), "steel"), "spine")
+    body.bind(cyl(bm, 0.1, 0.1, 0.03, 10, (0, 0.18, 1.22), "holy", rot=(math.pi / 2, 0, 0)), "spine")
+    for k in range(8):
+        a = k * math.pi / 4
+        body.bind(box(bm, (0.03, 0.02, 0.07), (math.sin(a) * 0.14, 0.18, 1.22 + math.cos(a) * 0.14), "gold",
+                      rot=(0, a, 0)), "spine")
+    arms(body, "robe_white", "steel", bracer="gold", thick=1.1, shoulder="gold",
+         shoulder_size=(0.25, 0.25, 0.15), glove="steel")
+    head(body, "skin", "hair_blond", "long")
+    for k in range(7):
+        a = (k - 3) * 0.32
+        body.bind(box(bm, (0.04, 0.03, 0.16 if k % 2 == 0 else 0.11), (math.sin(a) * 0.2, -0.06 + math.cos(a) * 0.02,
+                  1.83 + math.cos(a) * 0.06), "holy", rot=(0, a, 0)), "head")
+    body.bind(cyl(bm, 0.2, 0.2, 0.04, 10, (0, -0.01, 1.77), "gold"), "head")
+    cape(body, "robe_white", "gold", length=0.9, width=1.1)
+
+
+def corsair_body(body):
+    """Corsaire des marées (skin) : long manteau bleu nuit à revers corail, ceinture rouge, bottes hautes
+    et tricorne."""
+    bm = body.bm
+    legs(body, "cloth_white", "boots", thick=1.08, cuff="leather")
+    torso(body, "abyss", "cloth_white", "cloth", buckle="gold", width=1.1, skirt="abyss", skirt_len=0.36,
+          trim="coral")
+    body.bind(box(bm, (0.16, 0.05, 0.36), (0, 0.15, 1.2), "cloth_white"), "spine")  # chemise
+    for s in (1, -1):
+        body.bind(box(bm, (0.07, 0.04, 0.38), (0.1 * s, 0.16, 1.18), "coral", rot=(0, 0.15 * s, 0)), "spine")
+    body.bind(box(bm, (0.44, 0.3, 0.09), (0, 0, 1.0), "cloth"), "hips")  # écharpe
+    body.bind(box(bm, (0.08, 0.04, 0.24), (0.16, 0.15, 0.86), "cloth", rot=(0, 0.2, 0)), "hips")
+    arms(body, "abyss", "skin", bracer="coral", thick=1.08, glove="leather")
+    head(body, "skin", "hair_black", "long", brows="hair_black")
+    body.bind(box(bm, (0.2, 0.05, 0.04), (0, 0.18, 1.53), "hair_black"), "head")
+    body.bind(cyl(bm, 0.3, 0.3, 0.04, 3, (0, -0.02, 1.76), "abyss"), "head")  # tricorne
+    body.bind(cyl(bm, 0.17, 0.15, 0.17, 8, (0, -0.02, 1.78), "abyss"), "head")
+    body.bind(cyl(bm, 0.175, 0.175, 0.04, 8, (0, -0.02, 1.8), "gold"), "head")
+    body.bind(box(bm, (0.04, 0.2, 0.24), (0.14, -0.05, 1.95), "foam", rot=(0.4, 0, -0.3)), "head")  # plume
+
+
+def astral_body(body):
+    """Arcaniste astral (skin) : robe nébuleuse étoilée, haut col, épaulières de cristal et couronne
+    d'étoiles flottantes."""
+    bm = body.bm
+    legs(body, "void", "void", thick=1.0)
+    torso(body, "nebula", "void", "astral", buckle="star", width=1.04)
+    robe(body, "nebula", "star", width=1.08)
+    for k in range(6):
+        a = k * math.pi / 3
+        body.bind(ico(bm, 0.025, (math.sin(a) * 0.27, math.cos(a) * 0.27, 0.36 + (k % 3) * 0.14), "star", 1), "hips")
+    body.bind(cyl(bm, 0.24, 0.3, 0.12, 8, (0, -0.05, 1.33), "void"), "spine")  # haut col
+    arms(body, "nebula", "skin", wide_sleeve="void")
+    for s in (1, -1):
+        body.bind(cyl(bm, 0.07, 0.0, 0.18, 5, (0.27 * s, 0, 1.37), "crystal", rot=(0, 0.6 * s, 0)), "spine")
+    head(body, "skin", "hair_white", "long", brows="hair_white")
+    for k in range(5):
+        a = (k - 2) * 0.5
+        body.bind(ico(bm, 0.04 if k != 2 else 0.06, (math.sin(a) * 0.24, -0.02 + math.cos(a) * 0.04,
+                  1.95 + math.cos(a) * 0.04), "star", 1), "head")
+    cape(body, "void", "nebula_light", length=0.8)
+
+
+SKINS = {"santa": santa_body, "ombre": shadow_knight_body, "solaire": solar_paladin_body,
+         "corsaire": corsair_body, "astral": astral_body}
 
 NPC_BUILDERS = {
     "artisan": build_artisan, "marchand": build_marchand, "banquier": build_banquier, "garde": build_garde,
     "bucheron": build_bucheron, "tailleuse": build_tailleuse, "outilleur": build_outilleur,
     "tisserande": build_tisserande, "pecheur": build_pecheur, "brigand": build_brigand,
-    "tanneur": build_tanneur, "alchimiste": build_alchimiste,
+    "tanneur": build_tanneur, "alchimiste": build_alchimiste, "joailliere": build_joailliere,
 }
 
 BUILDERS = {

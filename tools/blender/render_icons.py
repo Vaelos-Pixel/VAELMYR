@@ -307,6 +307,17 @@ def gem(bm, crown, pavilion, glow):
     cyl(bm, 0.3, 0.3, 0.02, 8, (0, 0, 0.28), glow)
 
 
+def gem_big(bm, crown, pavilion, glow):
+    """Grosse gemme : taille brillant à 12 facettes sur deux étages, tenue par quatre griffes d'or."""
+    cyl(bm, 0.8, 0.64, 0.16, 12, (0, 0, 0.0), pavilion)
+    cyl(bm, 0.64, 0.4, 0.22, 12, (0, 0, 0.16), crown)
+    cyl(bm, 0.0, 0.8, 0.8, 12, (0, 0, -0.8), pavilion)
+    cyl(bm, 0.36, 0.36, 0.02, 12, (0, 0, 0.38), glow)
+    for k in range(4):
+        a = k * math.pi / 2 + math.pi / 4
+        box(bm, (0.08, 0.08, 0.26), (math.cos(a) * 0.74, math.sin(a) * 0.74, 0.08), "gold", rot=(0, 0, a))
+
+
 _ELEMENT_COLORS = {"water": ("sea", "foam", "water_light"), "air": ("sky", "cloud", "wind"),
                    "fire": ("lava", "ember", "magma_dark"), "cosmic": ("nebula", "star", "astral")}
 _GEM_COLORS = {"water": ("water_light", "sea", "foam"), "air": ("wind", "storm", "cloud"),
@@ -314,6 +325,7 @@ _GEM_COLORS = {"water": ("water_light", "sea", "foam"), "air": ("wind", "storm",
 for _el, (_a, _b, _c) in _ELEMENT_COLORS.items():
     ITEMS["dust_" + _el] = (lambda a, b, c: lambda bm: dust(bm, a, b, c))(_a, _b, _c)
     ITEMS["gem_" + _el] = (lambda a, b, c: lambda bm: gem(bm, c, a, b))(*_GEM_COLORS[_el])
+    ITEMS["gem_big_" + _el] = (lambda a, b, c: lambda bm: gem_big(bm, c, a, b))(*_GEM_COLORS[_el])
 
 
 # Variantes par tier (couleurs de la palette échangées), façon Albion : bois de pin, chêne, cèdre...

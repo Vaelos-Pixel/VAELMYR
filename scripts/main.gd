@@ -81,6 +81,7 @@ func _build_portal_square() -> void:
 	paving.material_override = mat
 	paving.position = at + Vector3(0, 0.03, 0)
 	add_child(paving)
+	_build_jeweler_stall(at)
 	# Écurie : un enclos de barrières, du foin et le cheval de trait de Rurik
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.45, 0.3, 0.18)
@@ -114,6 +115,82 @@ func _build_portal_square() -> void:
 			pen_root.add_child(deco)
 	for child in pen_root.get_children():
 		_placed.append(child.global_position if child.is_inside_tree() else pen_root.position)
+
+
+## L'échoppe de Séraphine, la joaillière, à côté du portail : un comptoir, des gemmes qui brillent
+## sous une petite lanterne, et un auvent violet.
+func _build_jeweler_stall(portal_at: Vector3) -> void:
+	var spot := portal_at + Vector3(-6.0, 0, 1.5)
+	var npc := Npc.create("Séraphine")
+	npc.position = spot
+	var d := portal_at + Vector3(0, 0, 5.0) - spot
+	npc.rotation.y = atan2(-d.x, -d.z)
+	add_child(npc)
+	_placed.append(spot)
+	var stall := Node3D.new()
+	stall.name = "JewelerStall"
+	stall.position = spot
+	stall.rotation.y = npc.rotation.y
+	add_child(stall)
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.42, 0.27, 0.16)
+	var cloth := StandardMaterial3D.new()
+	cloth.albedo_color = Color(0.36, 0.18, 0.5)
+	var velvet := StandardMaterial3D.new()
+	velvet.albedo_color = Color(0.45, 0.08, 0.12)
+	var trim := StandardMaterial3D.new()
+	trim.albedo_color = Color(0.95, 0.78, 0.36)
+	trim.metallic = 0.6
+	# Comptoir devant elle (le modèle regarde vers -Z)
+	_add_box(Vector3(2.2, 0.9, 0.7), Vector3(0, 0.45, -1.1), wood, stall)
+	_add_box(Vector3(2.0, 0.05, 0.55), Vector3(0, 0.93, -1.1), velvet, stall)
+	_add_box(Vector3(2.3, 0.06, 0.06), Vector3(0, 0.9, -1.46), trim, stall)
+	for x in [-1.0, 1.0]:
+		_add_box(Vector3(0.1, 2.5, 0.1), Vector3(x * 1.15, 1.25, -1.4), wood, stall)
+		_add_box(Vector3(0.1, 2.5, 0.1), Vector3(x * 1.15, 1.25, 0.6), wood, stall)
+	var roof := MeshInstance3D.new()
+	var prism := PrismMesh.new()
+	prism.size = Vector3(2.7, 0.6, 2.4)
+	roof.mesh = prism
+	roof.material_override = cloth
+	roof.position = Vector3(0, 2.8, -0.4)
+	roof.rotation.y = PI / 2
+	stall.add_child(roof)
+	# Gemmes en vitrine, une par élément
+	var k := 0
+	for el in Content.GEM_ORDER:
+		var gem := MeshInstance3D.new()
+		var shape := CylinderMesh.new()
+		shape.top_radius = 0.0
+		shape.bottom_radius = 0.1
+		shape.height = 0.16
+		shape.radial_segments = 6
+		gem.mesh = shape
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Content.GEMS[el]["color"]
+		m.emission_enabled = true
+		m.emission = Content.GEMS[el]["color"]
+		m.emission_energy_multiplier = 1.6
+		gem.material_override = m
+		gem.position = Vector3(-0.66 + k * 0.44, 1.06, -1.1)
+		gem.rotation.x = PI
+		stall.add_child(gem)
+		k += 1
+	var lamp := OmniLight3D.new()
+	lamp.light_color = Color(0.85, 0.7, 1.0)
+	lamp.light_energy = 1.6
+	lamp.omni_range = 4.5
+	lamp.position = Vector3(0, 2.1, -1.0)
+	stall.add_child(lamp)
+	var sign := Label3D.new()
+	sign.text = "◆ Joaillerie ◆"
+	sign.font_size = 56
+	sign.pixel_size = 0.006
+	sign.outline_size = 10
+	sign.modulate = Color(0.95, 0.82, 1.0)
+	sign.position = Vector3(0, 4.3, -0.4)
+	sign.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	stall.add_child(sign)
 
 
 func _add_box(size: Vector3, at: Vector3, mat: Material, parent: Node = null) -> void:

@@ -17,6 +17,11 @@ import vlib  # noqa: E402
 OUT = os.path.join(vlib.ROOT, "assets", "icons", "items")
 JOBS = [(os.path.join(vlib.MODELS_DIR, "mounts", f"{m}.glb"), f"mount_{m}") for m in ("ane", "cheval", "loup", "renne")]
 JOBS.append((os.path.join(vlib.MODELS_DIR, "characters", "gardien_santa.glb"), "skin_pere_noel"))
+for _cls, _skin in (("gardien", "ombre"), ("pretre", "solaire"), ("archer", "corsaire"), ("mage", "astral")):
+    JOBS.append((os.path.join(vlib.MODELS_DIR, "characters", f"{_cls}_{_skin}.glb"), f"skin_{_skin}"))
+ONLY = [a for a in sys.argv[sys.argv.index("--") + 1:]] if "--" in sys.argv else []
+if ONLY:
+    JOBS = [j for j in JOBS if j[1] in ONLY]
 
 
 def main():
