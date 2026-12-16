@@ -1,7 +1,8 @@
 """Ressources récoltables de Vaelmyr, du tier 1 au tier 12.
 
 Cinq familles, douze modèles chacune, tous différents : arbres (bois), plantes (coton),
-gisements (minerai), peaux roulées (peau) et poissons (pêche). Chaque tier a sa propre
+gisements (minerai), peaux roulées (peau) et poissons (pêche). Plus les gemmes de la
+joaillière : 4 éléments (marées, braise, vents, étoiles), en grande et petite taille, et leurs poussières. Chaque tier a sa propre
 couleur, et plus le tier monte, plus le modèle est riche : plus de détails, des reflets
 métalliques, puis des cristaux et une lueur pour les tiers les plus hauts.
 
@@ -11,7 +12,7 @@ créations originales de Vaelmyr. © 2026 VAELOS (Vaelos-Pixel). Tous droits ré
 Usage (depuis la racine du projet) :
     blender --background --factory-startup --python tools/blender/build_resources.py
 Options après "--" :
-    --family wood|fiber|ore|hide|fish   une seule famille (par défaut : toutes)
+    --family gem|wood|fiber|ore|hide|fish   une seule famille (par défaut : toutes)
     --preview dossier                   une planche d'aperçu PNG par famille
     --no-export                         ne pas écrire les .glb
 """
@@ -140,8 +141,6 @@ FISH = [
          glow="#ffd76a", glow_power=2.2, motes="#fff0a0"),
 ]
 
-FAMILIES = {"wood": WOOD, "fiber": FIBER, "ore": ORE, "hide": HIDE, "fish": FISH}
-FAMILY_TITLES = {"wood": "Bois", "fiber": "Coton", "ore": "Minerai", "hide": "Peau", "fish": "Pêche"}
 
 
 # --- Matériaux -------------------------------------------------------------------
@@ -288,150 +287,243 @@ def motes(md, spec, radius, z0, z1, count=10):
         cube(md, (s, s, s), m, xf((math.cos(a) * rr, math.sin(a) * rr, z), (0.6, 0.6, a)))
 
 
+# --- Couleurs et dégradés ------------------------------------------------------------
+
+def mix(c1, c2, t):
+    a, b = rgb(c1), rgb(c2)
+    return "#%02x%02x%02x" % tuple(int(max(0, min(1, x + (y - x) * t)) * 255) for x, y in zip(a, b))
+
+
+def lighten(c, f):
+    """f > 0 éclaircit vers le blanc, f < 0 assombrit vers le noir."""
+    return mix(c, "#ffffff", f) if f > 0 else mix(c, "#000000", -f)
+
+
+def ramp_mats(key, dark, light, n=5, rough=0.85, metal=0.0, emit=0.0, top_boost=0.22):
+    """n teintes du sombre au clair (la dernière un peu plus lumineuse : reflet du soleil)."""
+    out = []
+    for i in range(n):
+        t = i / (n - 1)
+        c = mix(dark, light, t)
+        if i == n - 1:
+            c = lighten(c, top_boost)
+        out.append(material("%s%d" % (key, i), c, rough, metal, emit * t))
+    return out
+
+
+def ramp_paint(md, faces, mats, zlo, zhi, hw=0.55, noise=0.12):
+    """Dégradé « peint à la main » : plus clair en haut et sur les faces tournées vers le ciel."""
+    n = len(mats)
+    for f in faces:
+        f.normal_update()
+        c = f.calc_center_median()
+        h = (c.z - zlo) / max(zhi - zlo, 1e-4)
+        up = f.normal.z * 0.5 + 0.5
+        v = hw * h + (1 - hw) * up + md.rng.uniform(-noise, noise)
+        md.paint([f], mats[max(0, min(n - 1, int(v * n)))])
+
+
+def puff(md, r, center, squash=0.85, flat=0.3, rough=0.16, subdiv=2):
+    """Boule de feuillage stylisée : bosselée, au dessous aplati (look « nuage » des jeux 3/4)."""
+    res = bmesh.ops.create_icosphere(md.bm, subdivisions=subdiv, radius=r)
+    vs = res["verts"]
+    c = Vector(center)
+    for v in vs:
+        d = v.co.normalized()
+        bump = 1 + md.rng.uniform(-rough, rough) + 0.12 * math.sin(d.x * 7 + d.y * 5) * math.cos(d.z * 6)
+        v.co = d * r * bump
+        v.co.z *= squash
+        if v.co.z < -r * flat:
+            v.co.z = -r * flat + (v.co.z + r * flat) * 0.15
+        v.co += c
+    return vs, faces_of(vs)
+
+
+def tufts(md, center, radius, mats, n=8, h=0.22):
+    """Touffes d'herbe et cailloux autour d'un socle."""
+    for i in range(n):
+        a = md.rng.uniform(0, math.tau)
+        rr = radius * md.rng.uniform(0.75, 1.05)
+        p = Vector(center) + Vector((math.cos(a) * rr, math.sin(a) * rr, 0.03))
+        for k in range(3):
+            tilt = Euler((md.rng.uniform(-0.45, 0.45), md.rng.uniform(-0.45, 0.45), 0))
+            cone(md, 0.035, 0.0, h * md.rng.uniform(0.6, 1.1), mats[k % len(mats)], Matrix.Translation(p) @ tilt.to_matrix().to_4x4(), segs=3)
+
+
+def base_disc(md, r, grass_dark="#355f28", grass_light="#6a9e3c", soil="#5a3f28"):
+    """Socle : motte de terre et herbe en dégradé, touffes et petits cailloux."""
+    v, fs = cone(md, r * 1.05, r * 0.95, 0.08, None, segs=14, jitter=0.02)
+    gm = ramp_mats("grass", grass_dark, grass_light, 4, top_boost=0.0)
+    ramp_paint(md, fs, gm, 0.0, 0.08, hw=0.2)
+    for f in fs:
+        if f.normal.z < 0.5:
+            md.paint([f], material("soil", soil, 0.95))
+    tufts(md, (0, 0, 0.06), r * 0.85, gm[1:], n=7)
+    stone = material("pebble", "#8a8680", 0.9)
+    for i in range(3):
+        a = md.rng.uniform(0, math.tau)
+        ico(md, md.rng.uniform(0.06, 0.11), stone, xf((math.cos(a) * r * 0.8, math.sin(a) * r * 0.8, 0.07), scale=(1, 1, 0.6)), jitter=0.2)
+
+
 # --- Arbres ------------------------------------------------------------------------
 
 def make_tree(spec, tier):
     md = Model(100 + tier)
     rng = md.rng
     metal = spec.get("metal", 0.0)
-    bark = material("bark", spec["bark"], 0.9, metal)
-    bark2 = material("bark2", spec["bark2"], 0.9, metal)
-    g = glow_of(spec)
-    leaf = material("leaf", spec["leaf"], 0.8, 0.0, g * (0.6 if spec["style"] == "crystal" else 0.15))
-    leaf2 = material("leaf2", spec["leaf2"], 0.8, 0.0, g * 0.1)
     style = spec["style"]
+    g = glow_of(spec)
     grow = 1.0 + 0.035 * (tier - 1)
+    bark_m = ramp_mats("bark", spec["bark2"], spec["bark"], 4, 0.9, metal, top_boost=0.08)
+    leaf_m = ramp_mats("leaf", lighten(spec["leaf2"], -0.25), spec["leaf"], 5, 0.8, 0.0,
+                       g * (0.5 if style == "crystal" else 0.12))
 
-    # Tronc : segments légèrement tordus, plus épais à la base.
-    h = {"birch": 2.6, "pine": 2.0, "cedar": 1.6, "twisted": 2.0, "crystal": 2.2, "aurora": 2.3}.get(style, 1.8) * grow
-    r0 = {"birch": 0.16, "pine": 0.2}.get(style, 0.24) * grow
-    segs = 4
-    pts = [Vector((0, 0, 0))]
-    twist = 0.22 if style == "twisted" else 0.08
+    h = {"birch": 2.6, "pine": 2.0, "cedar": 1.6, "twisted": 2.1, "crystal": 2.2, "aurora": 2.3}.get(style, 1.9) * grow
+    r0 = {"birch": 0.15, "pine": 0.19}.get(style, 0.23) * grow
+    base_disc(md, max(0.9, r0 * 4.2))
+
+    # Tronc : 5 segments, base évasée, légère torsion.
+    segs = 5
+    pts = [Vector((0, 0, 0.02))]
+    twist = 0.24 if style == "twisted" else 0.07
     for i in range(1, segs + 1):
-        p = pts[-1] + Vector((rng.uniform(-twist, twist), rng.uniform(-twist, twist), h / segs))
-        pts.append(p)
+        pts.append(pts[-1] + Vector((rng.uniform(-twist, twist), rng.uniform(-twist, twist), h / segs)))
+    trunk = []
     for i in range(segs):
-        ra = r0 * (1 - 0.18 * i)
-        rb = r0 * (1 - 0.18 * (i + 1))
-        _, fs = limb(md, pts[i], pts[i + 1] + Vector((0, 0, 0.05)), ra, rb, bark, segs=7, jitter=0.012)
-        if style == "birch":
-            for f in fs:
-                if rng.random() < 0.28:
-                    md.paint([f], bark2)
-        else:
-            shade_faces(md, fs, bark, bark, bark2, up=0.9, down=-0.9, noise=0.0)
-            for f in fs:
-                if rng.random() < 0.2:
-                    md.paint([f], bark2)
-    # Racines (à partir du T3) : plus nombreuses aux tiers élevés.
-    for i in range(0 if tier < 3 else 3 + tier // 3):
-        a = i / (3 + tier // 3) * math.tau + rng.uniform(-0.3, 0.3)
+        ra = r0 * (1 - 0.15 * i) * (1.45 if i == 0 else 1.0)
+        rb = r0 * (1 - 0.15 * (i + 1))
+        _, fs = limb(md, pts[i], pts[i + 1] + Vector((0, 0, 0.04)), ra, rb, None, segs=9, jitter=0.01)
+        trunk += fs
+    ramp_paint(md, trunk, bark_m, 0, h, hw=0.25, noise=0.25)
+    if style == "birch":
+        dark = material("birchmark", spec["bark2"], 0.9)
+        for f in trunk:
+            if rng.random() < 0.22:
+                md.paint([f], dark)
+    # Racines
+    n_roots = 4 + tier // 3
+    for i in range(n_roots):
+        a = i / n_roots * math.tau + rng.uniform(-0.3, 0.3)
         d = Vector((math.cos(a), math.sin(a), 0))
-        limb(md, d * r0 * 0.4 + Vector((0, 0, r0 * 0.9)), d * r0 * 2.6 + Vector((0, 0, -0.02)),
-             r0 * 0.45, r0 * 0.12, bark, segs=5)
+        _, fs = limb(md, d * r0 * 0.5 + Vector((0, 0, r0 * 1.1)), d * r0 * (2.4 + 0.1 * tier) + Vector((0, 0, 0.02)),
+                     r0 * 0.5, r0 * 0.1, None, segs=5)
+        ramp_paint(md, fs, bark_m, 0, h * 0.3, hw=0.3)
     top = pts[-1]
 
-    # Branches (feuillus et formes spéciales)
-    if style in ("oak", "ash", "twisted", "aurora", "crystal"):
+    canopy = []
+    if style in ("oak", "ash", "twisted", "aurora", "birch"):
         n_br = 3 + tier // 4
         for i in range(n_br):
             a = i / n_br * math.tau + rng.uniform(-0.4, 0.4)
-            base = pts[2] + (pts[3] - pts[2]) * rng.uniform(0.2, 0.9)
-            tip = base + Vector((math.cos(a) * 0.8, math.sin(a) * 0.8, 0.6)) * grow
-            limb(md, base, tip, r0 * 0.45, r0 * 0.15, bark, segs=5)
-
-    canopy = []
-    if style == "pine":
+            base = pts[2].lerp(pts[4], rng.uniform(0.1, 0.9))
+            tip = base + Vector((math.cos(a) * 0.75, math.sin(a) * 0.75, 0.55)) * grow
+            _, fs = limb(md, base, tip, r0 * 0.42, r0 * 0.14, None, segs=6)
+            ramp_paint(md, fs, bark_m, 0, h, hw=0.3)
+        # Feuillage : une grosse masse centrale + des grappes autour, puis de petites touffes.
+        spread = {"oak": 1.0, "ash": 1.1, "twisted": 1.15, "aurora": 1.05, "birch": 0.6}[style] * grow
+        big = {"birch": 0.62}.get(style, 0.85) * grow
+        _, fs = puff(md, big, top + Vector((0, 0, 0.45 * grow)), squash=0.85)
+        canopy += fs
+        n = {"oak": 6, "ash": 7, "twisted": 6, "aurora": 8, "birch": 5}[style] + tier // 3
+        for i in range(n):
+            a = i / n * math.tau + rng.uniform(-0.35, 0.35)
+            rr = spread * rng.uniform(0.6, 0.95)
+            z = top.z + rng.uniform(-0.2, 0.55) * grow
+            if style == "birch":
+                z = top.z + rng.uniform(-0.9, 0.6) * grow
+            s = rng.uniform(0.42, 0.62) * grow
+            _, fs = puff(md, s, (top.x + math.cos(a) * rr, top.y + math.sin(a) * rr, z),
+                         squash=0.8 if style != "birch" else 1.15)
+            canopy += fs
+        for i in range(5 + tier // 2):
+            a = rng.uniform(0, math.tau)
+            rr = spread * rng.uniform(0.2, 0.7)
+            _, fs = puff(md, rng.uniform(0.25, 0.35) * grow, (top.x + math.cos(a) * rr, top.y + math.sin(a) * rr,
+                                                             top.z + rng.uniform(0.7, 1.0) * grow), squash=0.8, subdiv=1)
+            canopy += fs
+    elif style == "pine":
         layers = 5
         for i in range(layers):
-            z = h * 0.35 + i * h * 0.17
-            rr = (1.15 - i * 0.2) * grow
-            v, fs = cone(md, rr, 0.05, h * 0.32, None, xf((0, 0, z), (0, 0, rng.uniform(0, 1))), segs=8, jitter=0.04)
-            canopy += fs
-        shade_faces(md, canopy, leaf, leaf2, leaf2, up=0.55)
-        # pommes de pin
+            z = h * 0.28 + i * h * 0.19
+            rr = (1.2 - i * 0.2) * grow
+            res = bmesh.ops.create_cone(md.bm, cap_ends=True, cap_tris=False, segments=12, radius1=rr,
+                                        radius2=0.0001, depth=h * 0.36, matrix=Matrix.Translation((0, 0, z + h * 0.18)))
+            vs = res["verts"]
+            for k, v in enumerate(vs):
+                if v.co.z < z + 0.01:
+                    # bord dentelé qui retombe
+                    v.co.z -= 0.12 if k % 2 else 0.0
+                    v.co.x *= 1.0 + (0.12 if k % 2 else -0.04)
+                    v.co.y *= 1.0 + (0.12 if k % 2 else -0.04)
+            canopy += faces_of(vs)
         pc = material("cone", "#7a4a2a")
-        for i in range(4):
+        for i in range(6):
             a = rng.uniform(0, math.tau)
-            ico(md, 0.07, pc, xf((math.cos(a) * 0.7, math.sin(a) * 0.7, h * 0.45 + rng.uniform(0, 0.5)), scale=(1, 1, 1.6)))
+            ico(md, 0.07, pc, xf((math.cos(a) * 0.75, math.sin(a) * 0.75, h * 0.35 + rng.uniform(0, 0.6)), scale=(1, 1, 1.6)))
     elif style == "cedar":
-        # Étages plats et larges, typiques du cèdre.
         for i in range(5):
             z = h * 0.5 + i * 0.5 * grow
             rr = (1.5 - i * 0.24) * grow
             for k in range(3 if i < 4 else 1):
                 a = k / 3 * math.tau + i
-                off = Vector((math.cos(a), math.sin(a), 0)) * rr * 0.35 if i < 4 else Vector()
-                v, fs = ico(md, rr * 0.6, None, xf(off + Vector((0, 0, z)), (0, 0, a), (1, 1, 0.22)), jitter=0.08)
+                off = Vector((math.cos(a), math.sin(a), 0)) * rr * 0.38 if i < 4 else Vector()
+                _, fs = puff(md, rr * 0.62, off + Vector((0, 0, z)), squash=0.3, flat=0.2, subdiv=2)
                 canopy += fs
-        shade_faces(md, canopy, leaf, leaf2, leaf2, up=0.5)
-    elif style == "birch":
-        for i in range(7):
-            a = rng.uniform(0, math.tau)
-            rr = rng.uniform(0.1, 0.6)
-            z = h * rng.uniform(0.6, 1.08)
-            s = rng.uniform(0.42, 0.62)
-            v, fs = ico(md, s, None, xf((math.cos(a) * rr, math.sin(a) * rr, z), scale=(1, 1, 1.25)), jitter=0.12)
-            canopy += fs
-        shade_faces(md, canopy, leaf, leaf2, leaf2)
+        for i in range(4):
+            a = i / 4 * math.tau
+            limb(md, (0, 0, h * 0.5 + i * 0.4), (math.cos(a) * 1.0, math.sin(a) * 1.0, h * 0.6 + i * 0.4),
+                 r0 * 0.35, r0 * 0.1, bark_m[1], segs=5)
     elif style == "crystal":
-        # Feuillage de glace : grappes de cristaux.
-        ice = leaf
-        ice2 = leaf2
-        for i in range(16 + tier):
+        for i in range(3):
+            a = i / 3 * math.tau
+            limb(md, pts[3], pts[3] + Vector((math.cos(a) * 0.7, math.sin(a) * 0.7, 0.9)), r0 * 0.4, r0 * 0.12,
+                 bark_m[2], segs=6)
+        ice = ramp_mats("ice", spec["leaf2"], spec["leaf"], 3, 0.25, 0.0, g * 0.6)
+        for i in range(20 + tier):
             a = rng.uniform(0, math.tau)
-            rr = rng.uniform(0.0, 1.0) * grow
-            z = h * rng.uniform(0.75, 1.25)
+            rr = rng.uniform(0.0, 1.05) * grow
+            z = h * rng.uniform(0.75, 1.3)
             tilt = Vector((math.cos(a) * rr, math.sin(a) * rr, 0.7)).normalized()
-            rot = tilt.to_track_quat("Z", "Y").to_euler()
-            crystal(md, rng.uniform(0.09, 0.16), rng.uniform(0.35, 0.7),
-                    ice if rng.random() < 0.6 else ice2, xf((math.cos(a) * rr * 0.6, math.sin(a) * rr * 0.6, z), rot))
-    else:
-        # Feuillus : grappes de boules facettées (plus nombreuses quand le tier monte).
-        n = {"oak": 6, "ash": 8, "twisted": 6, "aurora": 9}[style] + tier // 2
-        spread = {"oak": 0.95, "ash": 1.05, "twisted": 1.1, "aurora": 1.0}[style] * grow
-        for i in range(n):
-            a = i / n * math.tau + rng.uniform(-0.4, 0.4)
-            rr = spread * rng.uniform(0.35, 0.85) if i else 0.0
-            z = top.z + rng.uniform(-0.15, 0.55) * grow + (0.35 if i == 0 else 0)
-            s = rng.uniform(0.55, 0.8) * grow * (0.8 if style == "ash" else 1.0)
-            v, fs = ico(md, s, None, xf((top.x + math.cos(a) * rr, top.y + math.sin(a) * rr, z), scale=(1, 1, 0.82)),
-                        jitter=0.1)
-            canopy += fs
-        shade_faces(md, canopy, leaf, leaf2, leaf2)
-        if style == "aurora":
-            # Feuilles roses accrochées et fleurs brillantes.
-            pink = material("petal", spec["leaf2"], 0.6, 0.0, 0.6)
-            for f in canopy:
-                if rng.random() < 0.18:
-                    md.paint([f], pink)
+            crystal(md, rng.uniform(0.08, 0.15), rng.uniform(0.35, 0.75), ice[i % 3],
+                    xf((math.cos(a) * rr * 0.6, math.sin(a) * rr * 0.6, z), tilt.to_track_quat("Z", "Y").to_euler()))
+    if canopy:
+        zs = [f.calc_center_median().z for f in canopy]
+        ramp_paint(md, canopy, leaf_m, min(zs), max(zs))
+    if style == "aurora":
+        pink = ramp_mats("petal", lighten(spec["leaf2"], -0.2), spec["leaf2"], 3, 0.6, 0.0, 0.8)
+        for f in canopy:
+            if rng.random() < 0.22:
+                md.paint([f], pink[min(2, int(f.normal.z + 1.2))])
     # Fruits
     if spec.get("fruit"):
         fm = material("fruit", spec["fruit"], 0.6)
+        hi = material("fruithi", lighten(spec["fruit"], 0.35), 0.5)
         for i in range(12):
             a = rng.uniform(0, math.tau)
-            rr = rng.uniform(0.95, 1.25) * grow
-            z = top.z + rng.uniform(-0.2, 0.5)
+            rr = rng.uniform(1.0, 1.3) * grow
+            z = top.z + rng.uniform(-0.1, 0.6)
+            p = Vector((math.cos(a) * rr, math.sin(a) * rr, z))
             if spec["fruit_kind"] == "burr":
-                ico(md, 0.13, fm, xf((math.cos(a) * rr, math.sin(a) * rr, z)), jitter=0.45)
+                ico(md, 0.12, fm, xf(p), jitter=0.45)
             elif spec["fruit_kind"] == "apple":
-                ico(md, 0.14, fm, xf((math.cos(a) * rr, math.sin(a) * rr, z), scale=(1, 1, 1.3)))
+                ico(md, 0.13, fm, xf(p, scale=(1, 1, 1.3)))
+                ico(md, 0.04, hi, xf(p + Vector((0.04, -0.06, 0.06))))
             else:
-                ico(md, 0.12, fm, xf((math.cos(a) * rr, math.sin(a) * rr, z)))
-    # Lueurs
+                ico(md, 0.11, fm, xf(p))
     if g >= 1.0:
         gm = material("glowleaf", spec["glow"], 0.5, 0.0, 3.0)
         for i in range(10 + tier):
             a = rng.uniform(0, math.tau)
-            rr = rng.uniform(0.4, 1.2) * grow
-            s = 0.07
-            cube(md, (s, s, s * 1.6), gm, xf((math.cos(a) * rr, math.sin(a) * rr, top.z + rng.uniform(-0.5, 0.9)),
-                                             (0.5, 0.5, a)))
+            rr = rng.uniform(0.5, 1.3) * grow
+            cube(md, (0.07, 0.07, 0.11), gm, xf((math.cos(a) * rr, math.sin(a) * rr, top.z + rng.uniform(-0.5, 1.0)),
+                                                (0.5, 0.5, a)))
+    elif g > 0:
+        # Ébène : petites lucioles violettes
+        gm = material("firefly", spec["glow"], 0.5, 0.0, 2.5)
+        for i in range(8):
+            a = rng.uniform(0, math.tau)
+            ico(md, 0.035, gm, xf((math.cos(a) * 1.3, math.sin(a) * 1.3, top.z + rng.uniform(-0.6, 0.6))))
     motes(md, spec, 1.6 * grow, 0.3, h + 1.2, 14)
-    # Socle d'herbe
-    grass = material("grass", "#4f8a3a")
-    cone(md, r0 * 3.2, r0 * 2.6, 0.06, grass, segs=9, jitter=0.03)
     return md
 
 
@@ -448,8 +540,7 @@ def make_fiber(spec, tier):
     style = spec["style"]
     grow = 1.0 + 0.03 * (tier - 1)
     n = 6 + tier // 2
-    soil = material("soil", "#5a3f28")
-    cone(md, 0.55 * grow, 0.45 * grow, 0.1, soil, segs=9, jitter=0.03)
+    base_disc(md, 0.6 * grow)
     for i in range(n):
         a = i / n * math.tau + rng.uniform(-0.3, 0.3)
         rr = 0.12 + rng.uniform(0, 0.3) * grow if i else 0.0
@@ -514,6 +605,7 @@ def make_ore(spec, tier):
     light = "#%02x%02x%02x" % tuple(int(min(1, c * 1.22) * 255) for c in (r, gg, b))
     rock_d = material("rockd", dark, 0.95)
     rock_l = material("rockl", light, 0.95)
+    rock_ramp = ramp_mats("rockr", lighten(spec["rock"], -0.45), lighten(spec["rock"], 0.15), 5, 0.95, top_boost=0.1)
     ore = material("ore", spec["ore"], 0.5, metal, g * 0.6)
     ore2 = material("ore2", spec["ore2"], 0.5, metal * 0.8, g)
     style = spec["style"]
@@ -534,7 +626,7 @@ def make_ore(spec, tier):
                 lim = s * grow * 0.62
                 if d > lim:
                     vv.co -= n * (d - lim)
-        shade_faces(md, fs, rock_l, rock, rock_d)
+        ramp_paint(md, fs, rock_ramp, 0.0, 1.3 * grow, hw=0.35, noise=0.1)
         surface += fs
     md.bm.normal_update()
 
@@ -594,6 +686,14 @@ def make_ore(spec, tier):
                 continue
             c = f.calc_center_median()
             crystal(md, 0.05, 0.2, ore2, xf(c, f.normal.to_track_quat("Z", "Y").to_euler()), sides=5)
+    # Gravier autour du gisement
+    gravel = ramp_mats("gravel", lighten(spec["rock"], -0.6), lighten(spec["rock"], -0.25), 3, 0.95, top_boost=0.0)
+    v, fs = cone(md, 1.15 * grow, 1.05 * grow, 0.04, None, segs=14, jitter=0.04)
+    ramp_paint(md, fs, gravel, 0, 0.05, hw=0.1)
+    for i in range(14):
+        a = rng.uniform(0, math.tau)
+        rr = rng.uniform(0.8, 1.15) * grow
+        ico(md, rng.uniform(0.05, 0.12), gravel[i % 3], xf((math.cos(a) * rr, math.sin(a) * rr, 0.06), scale=(1, 1, 0.6)), jitter=0.2)
     # Éclats au sol
     for i in range(3 + tier // 3):
         a = rng.uniform(0, math.tau)
@@ -620,7 +720,7 @@ def make_hide(spec, tier):
 
     # Rouleau principal (axe X), finement subdivisé pour la fourrure.
     rot_x = Euler((0, math.pi / 2, 0)).to_matrix().to_4x4()
-    res = bmesh.ops.create_cone(md.bm, cap_ends=True, cap_tris=False, segments=12, radius1=R, radius2=R,
+    res = bmesh.ops.create_cone(md.bm, cap_ends=True, cap_tris=False, segments=18, radius1=R, radius2=R,
                                 depth=L, matrix=Matrix.Translation((0, 0, R)) @ rot_x)
     verts = res["verts"]
     rings = 4
@@ -729,6 +829,30 @@ def make_hide(spec, tier):
     if tie == "twine":
         # Nœud
         ico(md, 0.05, tie_mat, xf((L * 0.28, -R - 0.02, R + 0.05)))
+    # Touffes de poils qui dépassent du rouleau (sauf écailles)
+    if pattern not in ("scales",):
+        fur_r = ramp_mats("furt", lighten(spec["fur"], -0.25), lighten(spec["fur"], 0.1), 3, 0.95)
+        for i in range(34 + tier * 2):
+            a = rng.uniform(-math.pi * 0.85, math.pi * 0.85)
+            x = rng.uniform(-L / 2 + 0.04, L / 2 - 0.04)
+            n = Vector((0, math.sin(a), math.cos(a)))
+            pos = Vector((x, 0, R)) + n * R * 0.97
+            rot = (n + Vector((rng.uniform(-0.5, 0.5), 0, 0))).normalized().to_track_quat("Z", "Y").to_euler()
+            m = fur_r[i % 3] if pattern not in ("spots", "dots", "half", "fox") else (fur_r[i % 3] if rng.random() < 0.7 else fur2)
+            ico(md, rng.uniform(0.06, 0.09), m, xf(pos, rot, (1.0, 1.0, 0.45)), jitter=0.2)
+        # Bouts du rouleau : spirale de fourrure et de cuir.
+        for sx in (-1, 1):
+            for k, (rad, mm) in enumerate(((0.78, fur), (0.55, skin), (0.32, fur2 if pattern != "tips" else fur))):
+                cone(md, R * rad, R * rad, 0.012 * (k + 1), mm,
+                     Matrix.Translation((sx * L / 2, 0, R)) @ Euler((0, sx * math.pi / 2, 0)).to_matrix().to_4x4(), segs=14)
+    # Tout le rouleau sur un petit présentoir en bois (planches).
+    bmesh.ops.translate(md.bm, vec=(0, 0, 0.12), verts=list(md.bm.verts))
+    wood = ramp_mats("pallet", "#5a3a22", "#a8784a", 3, 0.9)
+    for k in range(4):
+        _, fs = cube(md, (L * 1.2, 0.2, 0.06), None, xf((0, -0.36 + k * 0.24, 0.09), (0, 0, rng.uniform(-0.03, 0.03))), jitter=0.01)
+        ramp_paint(md, fs, wood, 0.06, 0.12, hw=0.2)
+    for sx in (-1, 1):
+        cube(md, (0.14, 1.0, 0.07), wood[0], xf((sx * L * 0.48, 0, 0.035)))
     motes(md, spec, 1.0, 0.2, 1.3, 12)
     return md
 
@@ -916,7 +1040,216 @@ def make_fish(spec, tier):
     return md
 
 
-BUILDERS = {"wood": make_tree, "fiber": make_fiber, "ore": make_ore, "hide": make_hide, "fish": make_fish}
+# --- Gemmes et poussières (atelier de la joaillière) --------------------------------------
+
+GEM_ELEMENTS = {
+    "eau": dict(name="des marées", dark="#062a78", light="#3aa8f0", accent="#bff0ff", glow=0.45),
+    "feu": dict(name="de braise", dark="#6a0c04", light="#ff6a1a", accent="#ffd04a", glow=0.9),
+    "air": dict(name="des vents", dark="#1f7a8a", light="#9ff0e0", accent="#ffffff", glow=0.25),
+    "cosmos": dict(name="d'étoiles", dark="#1a0640", light="#9a4ae8", accent="#ffe6a0", glow=0.7),
+}
+ELEMENT_HEX = {"eau": "#5ab8ff", "feu": "#ff6a2a", "air": "#9af0e0", "cosmos": "#c88aff"}
+GEMS = ([dict(name="Grande gemme %s" % e["name"], element=k, kind="grande") for k, e in GEM_ELEMENTS.items()]
+        + [dict(name="Gemme %s" % e["name"], element=k, kind="petite") for k, e in GEM_ELEMENTS.items()]
+        + [dict(name="Poussière %s" % e["name"], element=k, kind="poussiere") for k, e in GEM_ELEMENTS.items()])
+
+
+def ribbon(md, pts, r, mat, segs=5):
+    """Ruban (tube fin) qui suit une liste de points."""
+    for a, b in zip(pts, pts[1:]):
+        limb(md, a, b + (b - a) * 0.08, r, r, mat, segs=segs)
+
+
+def swirl(md, radius, z, tilt, mat, r=0.03, turns=0.85, phase=0.0, rise=0.0, n=28):
+    m = Euler(tilt).to_matrix()
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        a = phase + t * turns * math.tau
+        rr = radius * (0.85 + 0.15 * math.sin(t * math.pi))
+        pts.append(m @ Vector((math.cos(a) * rr, math.sin(a) * rr, rise * t)) + Vector((0, 0, z)))
+    for i, (a, b) in enumerate(zip(pts, pts[1:])):
+        w = r * math.sin((i + 0.5) / n * math.pi) + 0.004
+        limb(md, a, b + (b - a) * 0.1, w, w, mat, segs=5)
+
+
+def star(md, size, pos, mat):
+    """Étoile à 4 branches (deux losanges croisés)."""
+    for rot in ((0, 0, 0), (0, 0, math.pi / 2)):
+        ico(md, size, mat, xf(pos, rot, (1.0, 0.18, 0.18)), subdiv=1)
+    ico(md, size * 0.35, mat, xf(pos))
+
+
+def make_gem(spec, idx):
+    md = Model(600 + idx)
+    rng = md.rng
+    el = GEM_ELEMENTS[spec["element"]]
+    kind = spec["kind"]
+    k = spec["element"]
+    g = el["glow"]
+    cr = ramp_mats("gem" + k, el["dark"], el["light"], 4, 0.15, 0.0, g * 0.5, top_boost=0.12)
+    accent = material("acc" + k, el["accent"], 0.3, 0.0, 1.5)
+    S = 1.0 if kind == "grande" else 0.62
+    if kind == "poussiere":
+        return make_dust(md, spec, el, cr, accent)
+    gold = material("gold", "#f2c24a", 0.25, 1.0)
+    gold_d = material("goldd", "#a8741e", 0.35, 1.0)
+
+    def cluster(n, h0, spread, z0=0.35):
+        for i in range(n):
+            a = i / max(n - 1, 1) * math.tau + rng.uniform(-0.3, 0.3)
+            rr = spread * (0 if i == 0 else rng.uniform(0.55, 1.0))
+            hh = h0 * (1.0 if i == 0 else rng.uniform(0.45, 0.7))
+            d = Vector((math.cos(a) * rr * 1.3, math.sin(a) * rr * 1.3, 1.0)).normalized()
+            crystal(md, hh * 0.24, hh, cr[min(3, 1 + i % 3)] if i else cr[2],
+                    xf((math.cos(a) * rr, math.sin(a) * rr, z0), d.to_track_quat("Z", "Y").to_euler()), sides=6, tip=0.45)
+            # facette claire sur le cristal principal
+        crystal(md, h0 * 0.12, h0 * 0.8, cr[3], xf((0.02, -h0 * 0.1, z0 + 0.02), (0.1, 0, 0.3)), sides=4, tip=0.5)
+
+    if k == "eau":
+        cluster(5 + (2 if kind == "grande" else 0), 1.25 * S, 0.32 * S)
+        water = material("wave", "#2a8ad8", 0.1, 0.0, 0.3)
+        foam = material("foam2", "#c8f0ff", 0.2, 0.0, 0.5)
+        swirl(md, 0.75 * S, 0.55 * S, (0.35, 0.1, 0), water, r=0.055 * S, turns=0.9)
+        swirl(md, 0.7 * S, 0.65 * S, (-0.3, -0.15, 1.2), water, r=0.05 * S, turns=0.8, phase=2.5)
+        if kind == "grande":
+            swirl(md, 0.82 * S, 0.45 * S, (0.15, -0.3, 2.4), foam, r=0.025, turns=0.6, phase=1.0)
+        for i in range(10 if kind == "grande" else 5):
+            a = rng.uniform(0, math.tau)
+            ico(md, rng.uniform(0.03, 0.06) * S, foam, xf((math.cos(a) * 0.9 * S, math.sin(a) * 0.9 * S, rng.uniform(0.3, 1.2) * S)))
+    elif k == "feu":
+        # Couronne sombre à pointes, cristaux et flammes au centre.
+        crown = ramp_mats("crown", "#1a0e0c", "#5a3020", 3, 0.5, 0.4)
+        v, fs = cone(md, 0.62 * S, 0.5 * S, 0.22 * S, None, segs=10)
+        ramp_paint(md, fs, crown, 0, 0.22 * S)
+        n_sp = 10 if kind == "grande" else 7
+        for i in range(n_sp):
+            a = i / n_sp * math.tau
+            d = Vector((math.cos(a), math.sin(a), 0))
+            tip = d * 0.95 * S + Vector((0, 0, (0.45 if i % 2 else 0.25) * S))
+            limb(md, d * 0.5 * S + Vector((0, 0, 0.12 * S)), tip, 0.1 * S, 0.01, crown[i % 3], segs=4)
+        ico(md, 0.09 * S, accent, xf((0, -0.6 * S, 0.12 * S), scale=(0.8, 0.5, 1.3)))
+        cluster(5 + (2 if kind == "grande" else 0), 1.15 * S, 0.3 * S, z0=0.2 * S)
+        flame = ramp_mats("flame", "#d82a04", "#ffb21a", 3, 0.3, 0.0, 1.6)
+        for i in range(9 if kind == "grande" else 5):
+            a = i / 9 * math.tau + rng.uniform(-0.2, 0.2)
+            rr = rng.uniform(0.3, 0.5) * S
+            hh = rng.uniform(0.4, 0.75) * S
+            tilt = Euler((rng.uniform(-0.25, 0.25), rng.uniform(-0.25, 0.25), 0))
+            cone(md, 0.11 * S, 0.0, hh, flame[i % 3], Matrix.Translation((math.cos(a) * rr, math.sin(a) * rr, 0.25 * S)) @ tilt.to_matrix().to_4x4(), segs=5)
+        for i in range(8 if kind == "grande" else 4):
+            a = rng.uniform(0, math.tau)
+            cube(md, (0.04, 0.04, 0.04), accent, xf((math.cos(a) * 0.8 * S, math.sin(a) * 0.8 * S, rng.uniform(0.5, 1.6) * S), (0.6, 0.6, a)))
+    elif k == "air":
+        # Un grand cristal, deux ailes en éventail et une spirale argentée.
+        crystal(md, 0.28 * S, 1.15 * S, cr[2], xf((0, 0, 0.35 * S)), sides=6, tip=0.4)
+        crystal(md, 0.28 * S, 0.3 * S, cr[1], xf((0, 0, 0.36 * S), (math.pi, 0, 0)), sides=6, tip=0.01)
+        crystal(md, 0.1 * S, 0.9 * S, cr[3], xf((0.05, -0.18 * S, 0.45 * S), (0.05, 0, 0.3)), sides=4, tip=0.4)
+        feather = ramp_mats("feath", "#8ab8c4", "#f4fbff", 3, 0.7, 0.0, 0.0)
+        n_f = 7 if kind == "grande" else 5
+        for side in (-1, 1):
+            for i in range(n_f):
+                t = i / (n_f - 1)
+                ang = 0.25 + t * 1.05
+                length = (1.1 - 0.45 * t) * S
+                base = Vector((side * 0.22 * S, 0.05 * S, (0.95 - 0.25 * t) * S))
+                d = Vector((side * math.cos(ang), 0.0, math.sin(ang) * 0.55 + 0.15))
+                center = base + d.normalized() * length * 0.5
+                rot = Euler((0, -math.atan2(d.z, d.x) if side > 0 else math.pi - math.atan2(d.z, -d.x) * -1, 0))
+                ico(md, length * 0.55, feather[i % 3], Matrix.Translation(center) @ d.normalized().to_track_quat("X", "Z").to_matrix().to_4x4()
+                    @ Matrix.Diagonal((1.0, 0.06, 0.3, 1.0)))
+        silver = material("silver", "#c8d4e0", 0.25, 1.0)
+        swirl(md, 0.32 * S, 0.3 * S, (0, 0, 0), silver, r=0.04 * S, turns=1.6, rise=0.9 * S, n=36)
+        wind = material("wind", "#e8fffb", 0.2, 0.0, 0.6)
+        swirl(md, 0.9 * S, 0.5 * S, (0.4, 0, 0.6), wind, r=0.02, turns=0.5)
+    else:
+        # Orbe cosmique dans un cadre doré, anneau d'orbite et étoiles.
+        res = bmesh.ops.create_icosphere(md.bm, subdivisions=3, radius=0.48 * S)
+        orb = res["verts"]
+        bmesh.ops.transform(md.bm, matrix=Matrix.Translation((0, 0, 0.85 * S)) @ Matrix.Diagonal((0.85, 0.7, 1.05, 1.0)), verts=orb)
+        nebula = ramp_mats("neb", "#12052a", "#6a2ac0", 4, 0.1, 0.0, 0.5)
+        ramp_paint(md, faces_of(orb), nebula, 0.4 * S, 1.35 * S, hw=0.3, noise=0.35)
+        core = material("core", "#ffb8f8", 0.2, 0.0, 3.0)
+        ico(md, 0.1 * S, core, xf((0, -0.3 * S, 0.85 * S)), subdiv=2)
+        for i in range(10):
+            a = rng.uniform(0, math.tau)
+            ico(md, 0.022 * S, material("speck", "#ffffff", 0.2, 0.0, 5.0), xf((math.cos(a) * 0.3 * S, -0.33 * S, 0.85 * S + math.sin(a) * 0.35 * S)))
+        # Cadre : anneau ovale doré (tube) + pointes en losange
+        pts = [Vector((math.cos(a) * 0.46 * S, -0.02, 0.85 * S + math.sin(a) * 0.58 * S)) for a in [i / 24 * math.tau for i in range(25)]]
+        ribbon(md, pts, 0.055 * S, gold, segs=6)
+        for zz, sgn in ((0.85 * S + 0.62 * S, 1), (0.85 * S - 0.62 * S, -1)):
+            crystal(md, 0.08 * S, 0.12 * S, gold_d, xf((0, -0.02, zz), (0 if sgn > 0 else math.pi, 0, 0)), sides=4, tip=1.2)
+            ico(md, 0.07 * S, cr[3], xf((0, -0.1 * S, zz + sgn * 0.12 * S), scale=(0.7, 0.5, 1.4)))
+        if kind == "grande":
+            for side in (-1, 1):
+                swirl(md, 0.12 * S, 0.85 * S, (0, 0, 0), gold, r=0.03, turns=0.7, phase=side * 1.5)
+        ring = material("orbit", "#c8a8ff", 0.2, 0.0, 0.6)
+        swirl(md, 0.85 * S, 0.85 * S, (1.25, 0.25, 0), ring, r=0.022, turns=1.0, n=40)
+        sm = material("star", el["accent"], 0.2, 0.0, 4.0)
+        for i in range(6 if kind == "grande" else 3):
+            a = rng.uniform(0, math.tau)
+            star(md, rng.uniform(0.08, 0.14) * S, (math.cos(a) * 0.85 * S, math.sin(a) * 0.4 * S, rng.uniform(0.4, 1.5) * S), sm)
+        # Socle doré
+        _, fs = cone(md, 0.32 * S, 0.22 * S, 0.22 * S, None, segs=8)
+        md.paint(fs, gold_d)
+    return md
+
+
+def make_dust(md, spec, el, cr, accent):
+    """Petit tas de poussière scintillante, aux couleurs de l'élément."""
+    rng = md.rng
+    k = spec["element"]
+    res = bmesh.ops.create_cone(md.bm, cap_ends=True, cap_tris=False, segments=16, radius1=0.85, radius2=0.0001,
+                                depth=0.65, matrix=Matrix.Translation((0, 0, 0.325)))
+    vs = res["verts"]
+    bmesh.ops.subdivide_edges(md.bm, edges=faces_of_edges(vs, md.bm), cuts=2, use_grid_fill=True)
+    vs = [v for v in md.bm.verts]
+    for v in vs:
+        if v.co.z > 0.01:
+            v.co += Vector((rng.uniform(-0.04, 0.04), rng.uniform(-0.04, 0.04), rng.uniform(-0.03, 0.04)))
+            v.co.z *= 1.0 + 0.25 * math.sin(v.co.x * 4) * math.cos(v.co.y * 5)
+    fs = faces_of(vs)
+    ramp_paint(md, fs, cr, 0, 0.65, hw=0.75, noise=0.08)
+    for i in range(110):
+        a = rng.uniform(0, math.tau)
+        rr = rng.uniform(0.05, 1.05)
+        z = max(0.02, 0.65 * (1 - rr / 0.85)) if rr < 0.85 else 0.02
+        m = cr[rng.randrange(4)] if rng.random() < 0.75 else accent
+        ico(md, rng.uniform(0.02, 0.05), m, xf((math.cos(a) * rr, math.sin(a) * rr, z + 0.02)), subdiv=1)
+    if k == "eau":
+        drop = material("drop2", "#bff0ff", 0.05, 0.0, 1.0)
+        for i in range(6):
+            a = rng.uniform(0, math.tau)
+            ico(md, 0.06, drop, xf((math.cos(a) * 1.0, math.sin(a) * 1.0, 0.05), scale=(1, 1, 0.6)))
+        swirl(md, 0.55, 0.35, (0.2, 0.1, 0), material("wave2", "#7ad0ff", 0.1, 0.0, 0.8), r=0.025, turns=0.7)
+    elif k == "feu":
+        flame = ramp_mats("flame", "#d82a04", "#ffb21a", 3, 0.3, 0.0, 1.6)
+        for i in range(5):
+            a = rng.uniform(0, math.tau)
+            rr = rng.uniform(0.15, 0.5)
+            cone(md, 0.07, 0.0, rng.uniform(0.2, 0.35), flame[i % 3], xf((math.cos(a) * rr, math.sin(a) * rr, 0.55 * (1 - rr / 0.85))), segs=5)
+        for i in range(6):
+            a = rng.uniform(0, math.tau)
+            cube(md, (0.035, 0.035, 0.035), accent, xf((math.cos(a) * 0.5, math.sin(a) * 0.5, rng.uniform(0.6, 1.0)), (0.6, 0.6, a)))
+    elif k == "air":
+        wind = material("wind", "#f4fffd", 0.2, 0.0, 0.6)
+        swirl(md, 0.7, 0.3, (0.3, 0, 0), wind, r=0.03, turns=1.2, rise=0.3)
+        feather = material("feath1", "#ffffff", 0.7)
+        for i in range(2):
+            a = rng.uniform(0, math.tau)
+            ico(md, 0.18, feather, xf((math.cos(a) * 0.9, math.sin(a) * 0.9, 0.06), (0, 0, a), (1, 0.3, 0.05)))
+    else:
+        sm = material("star", "#ffe6a0", 0.2, 0.0, 4.0)
+        for i in range(4):
+            a = rng.uniform(0, math.tau)
+            star(md, rng.uniform(0.08, 0.12), (math.cos(a) * 0.8, math.sin(a) * 0.5, rng.uniform(0.4, 0.9)), sm)
+        swirl(md, 0.95, 0.25, (1.3, 0.2, 0), material("orbit", "#e8d8ff", 0.2, 0.0, 1.5), r=0.018, turns=1.0, n=40)
+    return md
+
+
+FAMILIES = {"gem": GEMS, "wood": WOOD, "fiber": FIBER, "ore": ORE, "hide": HIDE, "fish": FISH}
+FAMILY_TITLES = {"gem": "Gemmes", "wood": "Bois", "fiber": "Coton", "ore": "Minerai", "hide": "Peau", "fish": "Pêche"}
+BUILDERS = {"gem": make_gem, "wood": make_tree, "fiber": make_fiber, "ore": make_ore, "hide": make_hide, "fish": make_fish}
 
 
 # --- Export et aperçu -----------------------------------------------------------------
@@ -1006,17 +1339,23 @@ def main():
         for i, spec in enumerate(FAMILIES[fam]):
             tier = i + 1
             md = BUILDERS[fam](spec, tier)
-            obj = md.finish("%s_t%02d" % (fam, tier))
+            name = "%s_t%02d" % (fam, tier) if fam != "gem" else "%s_%s" % (spec["kind"], spec["element"])
+            obj = md.finish(name)
             objs.append(obj)
             if export:
-                export_glb(obj, os.path.join(OUT_DIR, fam, "%s_t%02d.glb" % (fam, tier)))
+                export_glb(obj, os.path.join(OUT_DIR, fam, name + ".glb"))
         print("%s : %d modèles" % (fam, len(objs)))
         if preview_dir:
             os.makedirs(preview_dir, exist_ok=True)
             tiles = preview(objs, fam, os.path.join(preview_dir, "%s.png" % fam))
-            names = ["T%d · %s" % (i + 1, spec["name"]) for i, spec in enumerate(FAMILIES[fam])]
+            if fam == "gem":
+                names = [spec["name"] for spec in GEMS]
+                colors = [ELEMENT_HEX[spec["element"]] for spec in GEMS]
+            else:
+                names = ["T%d · %s" % (i + 1, spec["name"]) for i, spec in enumerate(FAMILIES[fam])]
+                colors = TIER_HEX
             with open(os.path.join(preview_dir, "%s_tiles.txt" % fam), "w", encoding="utf-8") as fh:
-                fh.write("\n".join("%s\t%s\t%s" % (t, n, TIER_HEX[i]) for i, (t, n) in enumerate(zip(tiles, names))))
+                fh.write("\n".join("%s\t%s\t%s" % (t, n, colors[i]) for i, (t, n) in enumerate(zip(tiles, names))))
 
 
 if __name__ == "__main__":
