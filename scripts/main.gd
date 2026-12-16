@@ -150,6 +150,8 @@ func enter_dungeon(id: String) -> void:
 	dungeon.finished.connect(_on_dungeon_finished)
 	player.in_dungeon = id
 	player.global_position = dungeon.entrance()
+	player.reset_physics_interpolation()
+	$CameraRig.snap()
 	player.move_to(player.global_position)
 	hud.on_dungeon_entered(dungeon)
 
@@ -160,6 +162,8 @@ func leave_dungeon() -> void:
 	player.in_dungeon = ""
 	var spot := portal_spot()
 	player.global_position = spot + (-spot).normalized() * 3.0 + Vector3(0, 0.1, 0)  # côté ville
+	player.reset_physics_interpolation()
+	$CameraRig.snap()
 	player.move_to(player.global_position)
 	dungeon.queue_free()
 	dungeon = null
@@ -290,7 +294,8 @@ func travel(target: String, via: String = "") -> void:
 	player.global_position = point
 	player.velocity = Vector3.ZERO
 	player._move_target = null
-	$CameraRig.global_position = point
+	player.reset_physics_interpolation()
+	$CameraRig.snap()
 	player._zone_timer = 0.0
 	_apply_zone_mood(WorldMap.zone(target))
 	if hud.has_method("flash_travel"):
@@ -326,6 +331,7 @@ func rebuild_island() -> void:
 	island = Island.create(player.island_level, player.mounts)
 	add_child(island)
 	player.global_position = keep
+	player.reset_physics_interpolation()
 
 
 ## Ambiance : brouillard plus épais dans les marais, plus froid et bleuté en altitude.

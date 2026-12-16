@@ -112,6 +112,8 @@ var _roll_dir := Vector3.ZERO
 var _dash: Dictionary = {} ## bond en cours (charge, saut...)
 var _invisible := 0.0
 var _push := Vector3.ZERO ## recul reçu
+var _turn_rate := 0.0 ## vitesse de rotation (rad/s), pour pencher dans les virages
+var _step_timer := 0.0 ## petites bouffées de neige sous les pas
 var _zone_timer := 0.0
 var _regen_tick := 0.0
 # Chemin calculé sur la carte de navigation (contourne murs, maisons, arbres)
@@ -212,6 +214,7 @@ func roll(direction: Vector3) -> void:
 	if direction.length() < 0.1:
 		direction = -model.global_basis.z
 	_roll_dir = direction.normalized()
+	CombatFx.dust(self, global_position, 9, 1.4)
 	_roll_time = ROLL_TIME
 	roll_cooldown = ROLL_COOLDOWN + ROLL_TIME
 	_pending_hit = {}
@@ -1793,6 +1796,21 @@ func _update_animation(delta: float) -> void:
 	var ratio := Vector2(velocity.x, velocity.z).length() / BASE_SPEED
 	if hero and not is_rolling():
 		hero.rotation.x = lerpf(hero.rotation.x, -0.08 * minf(ratio, 1.3), minf(1.0, delta * 8.0))
+		# On penche dans les virages, comme en vrai quand on court.
+		_turn_rate = move_toward(_turn_rate, 0.0, delta * 12.0)
+		var lean := clampf(_turn_rate * 0.035, -0.2, 0.2) * minf(ratio, 1.0)
+		hero.rotation.z = lerpf(hero.rotation.z, lean, minf(1.0, delta * 9.0))
+	# Bouffées de neige sous les pas quand on court
+	if ratio > 0.55 and is_on_floor() and not is_instance_valid(mounted) and not is_rolling():
+		_step_timer -= delta
+		if _step_timer <= 0.0:
+			_step_timer = 0.32 / clampf(ratio, 0.8, 1.6)
+			CombatFx.dust(self, global_position, 4, 0.7)
+	elif is_instance_valid(mounted) and ratio > 0.5:
+		_step_timer -= delta
+		if _step_timer <= 0.0:
+			_step_timer = 0.22
+			CombatFx.dust(self, global_position - model.global_transform.basis.z * -0.6, 6, 1.0)
 	if is_instance_valid(mounted):
 		hero.rotation.x = 0.0
 		mounted.animate(ratio, delta)
@@ -2013,7 +2031,10 @@ func _face(point: Vector3, delta: float) -> void:
 	if Vector2(direction.x, direction.z).length() < 0.01:
 		return
 	var yaw := atan2(-direction.x, -direction.z)
+	var before := model.rotation.y
 	model.rotation.y = lerp_angle(model.rotation.y, yaw, minf(1.0, delta * TURN_SPEED))
+	if delta > 0.0:
+		_turn_rate = lerpf(_turn_rate, angle_difference(before, model.rotation.y) / delta, minf(1.0, delta * 10.0))
 
 
 func _face_now(point: Vector3) -> void:
@@ -2234,6 +2255,7 @@ func _on_died() -> void:
 
 func _respawn() -> void:
 	global_position = spawn_position
+	reset_physics_interpolation()
 	health.reset()
 	model.visible = true
 	collision.set_deferred("disabled", false)

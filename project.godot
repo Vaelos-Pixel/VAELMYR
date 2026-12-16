@@ -118,6 +118,16 @@ toggle_calendar={
 3d_physics/layer_3="monstres"
 3d_physics/layer_4="interactifs"
 
+[physics]
+
+common/physics_interpolation=true
+
 [rendering]
+
+textures/default_filters/anisotropic_filtering_level=4
+lights_and_shadows/directional_shadow/size=8192
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
+lights_and_shadows/positional_shadow/soft_shadow_filter_quality=3
+anti_aliasing/quality/screen_space_aa=1
 
 anti_aliasing/quality/msaa_3d=2

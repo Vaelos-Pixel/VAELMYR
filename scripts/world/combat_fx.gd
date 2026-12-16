@@ -153,6 +153,52 @@ static func _sparks(owner: Node3D, at: Vector3, color: Color, amount: int, speed
 	owner.get_tree().create_timer(p.lifetime + 0.3, true, false, true).timeout.connect(p.queue_free)
 
 
+## Petite bouffée de neige soulevée par les pas, une roulade ou un galop.
+static func dust(owner: Node3D, at: Vector3, amount: int, size: float) -> void:
+	if not enabled or not owner.is_inside_tree():
+		return
+	var p := CPUParticles3D.new()
+	p.one_shot = true
+	p.explosiveness = 0.9
+	p.amount = amount
+	p.lifetime = 0.55
+	p.local_coords = false
+	p.direction = Vector3.UP
+	p.spread = 70.0
+	p.gravity = Vector3(0, -1.5, 0)
+	p.initial_velocity_min = 0.6 * size
+	p.initial_velocity_max = 1.4 * size
+	p.damping_min = 2.5
+	p.damping_max = 4.0
+	p.scale_amount_min = 0.6 * size
+	p.scale_amount_max = 1.0 * size
+	var curve := Curve.new()
+	curve.add_point(Vector2(0, 0.5))
+	curve.add_point(Vector2(0.35, 1.0))
+	curve.add_point(Vector2(1, 1.3))
+	p.scale_amount_curve = curve
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.11
+	mesh.height = 0.2
+	mesh.radial_segments = 6
+	mesh.rings = 3
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.roughness = 1.0
+	mesh.material = mat
+	p.mesh = mesh
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(0.96, 0.97, 1.0, 0.85))
+	ramp.set_color(1, Color(0.9, 0.93, 1.0, 0.0))
+	p.color_ramp = ramp
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	owner.get_tree().current_scene.add_child(p)
+	p.global_position = at + Vector3(0, 0.08, 0)
+	p.emitting = true
+	owner.get_tree().create_timer(p.lifetime + 0.3, true, false, true).timeout.connect(p.queue_free)
+
+
 static func _shock_ring(owner: Node3D, at: Vector3, color: Color, radius: float, duration: float, flat := false) -> void:
 	var ring := MeshInstance3D.new()
 	var torus := TorusMesh.new()
