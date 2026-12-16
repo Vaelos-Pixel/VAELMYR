@@ -316,7 +316,7 @@ def limb_c(bm, a, b, r, color):
     return vlib.limb(bm, a, b, r, r, 5, color)
 
 
-WALL_RADIUS = 20.9
+WALL_RADIUS = 31.0  # agrandie : un second anneau de quartiers (écurie, portail, maisons)
 GATE_ANGLES = (0, 180, 270)  # est, ouest, sud (comme les routes)
 GATE_HALF_GAP = 2.7          # demi-ouverture d'une porte, en mètres
 
@@ -503,6 +503,41 @@ def make_stall(mat, name, canopy, goods, seed):
     return vlib.new_object(name, bm, mat)
 
 
+def make_stable(mat, seed=50):
+    """Écurie : grange en planches ouverte devant, trois stalles, foin, abreuvoir, enseigne au fer à cheval."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    w, d, h = 9.0, 4.6, 3.0
+    box(bm, (w + 0.3, d + 0.3, 0.2), (0, 0, 0.1), "stone_dark")
+    box(bm, (w, 0.25, h), (0, -d / 2, h / 2), "plank")  # mur du fond
+    for sx in (-1, 1):
+        box(bm, (0.25, d, h), (sx * w / 2, 0, h / 2), "plank")
+    for k in range(int(w / 0.5)):  # planches verticales du fond
+        box(bm, (0.04, 0.05, h), (-w / 2 + 0.25 + k * 0.5, -d / 2 + 0.14, h / 2), "plank_dark")
+    for x in (-w / 2, -w / 6, w / 6, w / 2):  # poteaux de façade et cloisons des stalles
+        box(bm, (0.26, 0.26, h + 0.1), (x, d / 2 - 0.1, (h + 0.1) / 2), "timber")
+        if -w / 2 < x < w / 2:
+            box(bm, (0.12, d * 0.8, 1.3), (x, 0, 0.65), "plank_dark")
+    box(bm, (w + 0.2, 0.3, 0.3), (0, d / 2 - 0.1, h), "timber")
+    gable_roof(bm, w + 0.6, d + 0.8, 1.6, 0.4, (0, 0, h), "snow", "roof_red", "plank")
+    for k in range(3):  # bottes de foin, mangeoires
+        x = -w / 3 + k * w / 3
+        box(bm, (1.2, 0.7, 0.55), (x, -d / 2 + 0.6, 0.47), "cloth_yellow", rot=(0, 0, rng.uniform(-0.1, 0.1)))
+        box(bm, (1.0, 0.4, 0.3), (x + 0.2, -d / 2 + 0.6, 0.9), "cloth_yellow", rot=(0, 0, rng.uniform(-0.2, 0.2)))
+    box(bm, (2.4, 0.6, 0.5), (w / 2 + 1.5, d / 2 + 0.2, 0.25), "plank_dark")  # abreuvoir
+    box(bm, (2.2, 0.45, 0.05), (w / 2 + 1.5, d / 2 + 0.2, 0.48), "water_light")
+    box(bm, (1.4, 0.12, 0.7), (0, d / 2 + 0.05, h + 0.75), "plank_dark")  # enseigne
+    for k in range(7):
+        a = math.pi * (0.1 + 0.8 * k / 6)
+        box(bm, (0.1, 0.06, 0.1), (math.cos(a) * 0.28, d / 2 + 0.13, h + 0.65 + math.sin(a) * 0.28), "metal")
+    for k in range(4):  # barrière devant les stalles
+        box(bm, (0.12, 0.12, 1.0), (-w / 2 - 2.6 + k * 0.85, d / 2 + 1.4, 0.5), "timber")
+    box(bm, (2.8, 0.08, 0.1), (-w / 2 - 1.3, d / 2 + 1.4, 0.8), "timber")
+    obj = vlib.new_object("Stable", bm, mat)
+    obj["footprint"] = (w + 0.6, d + 0.6)
+    return obj
+
+
 def make_fountain(mat):
     bm = bmesh.new()
     ring(bm, 1.75, 2.1, 0.6, 8, 0, "stone", "stone_light")
@@ -625,7 +660,7 @@ def make_plaza(mat, seed=5):
     for ang in (0, 180, 270):  # routes : est, ouest, sud (terre tassée, bords enneigés)
         a = math.radians(ang)
         d, nrm = Vector((math.cos(a), math.sin(a), 0)), Vector((-math.sin(a), math.cos(a), 0))
-        for i in range(10):
+        for i in range(14):
             s0, s1 = 11.2 + i * 2.2, 11.2 + (i + 1) * 2.2
             wob = rng.uniform(-0.2, 0.2)
             quad = [d * s0 - nrm * (1.7 + wob), d * s1 - nrm * 1.7, d * s1 + nrm * 1.7, d * s0 + nrm * (1.7 - wob)]
@@ -999,6 +1034,9 @@ def build_hub(mat, tree):
     plaza = proto(make_plaza(mat))
     xmas, snowman, gate = proto(make_xmas_tree(mat)), proto(make_snowman(mat)), proto(make_gate(mat))
     drift = proto(make_drift(mat))
+    stable = proto(make_stable(mat))
+    stalls = [proto(make_stall(mat, "StallA", "cloth", ("apple", "bread", "gold"), 3)),
+              proto(make_stall(mat, "StallB", "cloth_green", ("bauble_red", "gift_green", "light_warm"), 4))]
     workshops = {kind: proto(make_workshop(mat, kind, i + 1)) for i, kind in
                  enumerate(("forge", "sawmill", "mason", "weaver", "toolmaker", "fisher", "tanner", "alchemist"))}
     tree_proto = tree
@@ -1043,9 +1081,56 @@ def build_hub(mat, tree):
     ox, oy = math.cos(math.radians(50)) * 9.0, math.sin(math.radians(50)) * 9.0
     spot("Oswin", ox, oy, facing_center(ox, oy))  # devant ses tonneaux
     spot("Aldric", 0.0, 10.4, facing_center(0.0, 10.4))  # au pied des marches de la banque
-    spot("Hilda", 17.8, -2.6, facing_center(17.8, -2.6))
-    spot("Bertil", -17.8, 2.6, facing_center(-17.8, 2.6))
-    spot("Edwin", 2.6, -17.8, facing_center(2.6, -17.8))
+    gr = WALL_RADIUS - 3.0  # gardes juste devant les portes
+    spot("Hilda", gr, -2.6, facing_center(gr, -2.6))
+    spot("Bertil", -gr, 2.6, facing_center(-gr, 2.6))
+    spot("Edwin", 2.6, -gr, facing_center(2.6, -gr))
+
+    # --- Second anneau : quartiers de la ville agrandie -------------------------------
+    # Écurie de Rurik au nord-est, portail des donjons au nord (derrière la banque),
+    # maisons tout autour, deux étals du marché de Noël.
+    sa = math.radians(32)
+    sx_, sy_ = math.cos(sa) * 25.0, math.sin(sa) * 25.0
+    rz = facing_center(sx_, sy_)
+    objs.append(place(stable, "Stable", (sx_, sy_), rz, coll))
+    objs.append(collider("StableCol", (9.6, 5.2, 4.0), (sx_, sy_, 2.0), rz, coll))
+    ra = math.radians(42)  # Rurik devant, entre la grange et l'enclos
+    rx, ry = math.cos(ra) * 21.6, math.sin(ra) * 21.6
+    spot("Rurik", rx, ry, facing_center(rx, ry))
+    pa_ = math.radians(53)  # enclos (barrières, foin, chevaux : posés par le jeu)
+    e = bpy.data.objects.new("Pen_Stable", None)
+    e.location = (math.cos(pa_) * 25.0, math.sin(pa_) * 25.0, 0)
+    e.rotation_euler.z = facing_center(e.location.x, e.location.y)
+    coll.objects.link(e)
+    objs.append(e)
+    pa = math.radians(302)  # portail des donjons au sud-est : visible depuis la place (la caméra regarde vers le nord)
+    e = bpy.data.objects.new("Portal_Spot", None)
+    e.location = (math.cos(pa) * 24.5, math.sin(pa) * 24.5, 0)
+    e.rotation_euler.z = facing_center(e.location.x, e.location.y)
+    coll.objects.link(e)
+    objs.append(e)
+    outer_houses = [(118, 0), (146, 2), (212, 1), (238, 0), (328, 1)]
+    for i, (ang, kind) in enumerate(outer_houses):
+        if ang % 360 in (0, 90, 180, 270):
+            continue
+        a = math.radians(ang)
+        x, y = math.cos(a) * 26.0, math.sin(a) * 26.0
+        rz = facing_center(x, y)
+        h = houses[kind]
+        objs.append(place(h, f"OuterHouse{i}", (x, y), rz, coll))
+        fw, fd = h["footprint"]
+        objs.append(collider(f"OuterHouse{i}Col", (fw, fd, 5.0), (x, y, 2.5), rz, coll))
+        objs.append(place(drift, f"OuterDrift{i}", (math.cos(a + 0.12) * 23.6, math.sin(a + 0.12) * 23.6), a + math.pi / 2, coll))
+    for k, ang in enumerate((196, 344)):
+        a = math.radians(ang)
+        x, y = math.cos(a) * 22.5, math.sin(a) * 22.5
+        rz = facing_center(x, y)
+        objs.append(place(stalls[k], f"Stall{k}", (x, y), rz, coll))
+        objs.append(collider(f"Stall{k}Col", (2.6, 2.0, 2.5), (x, y, 1.25), rz, coll))
+    for k in range(12):  # lampadaires du second anneau
+        ang = 15 + k * 30
+        a = math.radians(ang)
+        objs.append(place(lamp, f"OuterLamp{k}", (math.cos(a) * 21.0, math.sin(a) * 21.0), a + math.pi, coll))
 
     # Maisons au nord-est, derrière le marché
     house_spots = []  # les maisons du nord-est ont laissé la place au tanneur et à l'alchimiste
@@ -1080,7 +1165,7 @@ def build_hub(mat, tree):
         objs.append(place(snowman, f"Snowman{k}", (x, y), rz, coll))
     for k, ang in enumerate((0, 180, 270)):
         a = math.radians(ang)
-        p = Vector((math.cos(a), math.sin(a))) * 20.5
+        p = Vector((math.cos(a), math.sin(a))) * (WALL_RADIUS - 0.4)
         objs.append(place(gate, f"Gate{k}", (p.x, p.y), facing_center(p.x, p.y), coll))
 
     # Palissade et tours de guet (un seul objet, déjà à sa place) + collisions

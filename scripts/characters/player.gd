@@ -36,6 +36,8 @@ signal silver_changed(amount: int)
 signal stable_opened
 signal portal_used(portal: Node)
 signal mounts_changed
+signal collection_changed
+signal load_changed ## le poids porté ou la charge maximale a changé ## skins ou titres gagnés / changés
 signal advent_changed
 
 const BASE_DAMAGE := 5.0
@@ -62,7 +64,7 @@ const SKILL_KEYS := ClassData.SKILL_KEYS
 
 @export var move_speed := BASE_SPEED
 
-var equipment := {"head": "", "weapon": "", "armor": "", "offhand": "", "feet": ""}
+var equipment := {"head": "", "weapon": "", "armor": "", "offhand": "", "feet": "", "mount": ""}
 var mana := BASE_MAX_MANA
 var max_mana := BASE_MAX_MANA
 var level := 1
@@ -126,6 +128,11 @@ var mounts: Array = [] ## montures possédées
 var mount_id := "" ## monture choisie
 var mounted: Mount = null ## monture sur laquelle on est assis
 var advent_opened: Array = [] ## cases du calendrier de l'Avent déjà ouvertes (1 à 24)
+var skins: Dictionary = {} ## skin -> date d'obtention {year, month, day}
+var active_skin := "" ## "" = tenue de base
+var titles: Dictionary = {} ## titre -> date d'obtention
+var active_title := ""
+var _nameplate: Label3D
 var in_dungeon := "" ## identifiant du donjon en cours ("" = monde ouvert)
 var weapon_visuals: Array[Node3D] = []
 var anim: AnimationPlayer
@@ -148,6 +155,19 @@ func _ready() -> void:
 				anim.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR
 		anim.play("idle")
 	_refresh_equipment()
+	_nameplate = Label3D.new()
+	_nameplate.name = "Nameplate"
+	_nameplate.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_nameplate.no_depth_test = true
+	_nameplate.font_size = 34  # comme les noms des habitants
+	_nameplate.pixel_size = 0.006
+	_nameplate.outline_size = 10
+	_nameplate.position.y = 2.35
+	add_child(_nameplate)
+	if titles.is_empty():
+		give_title("aventurier", {}, false)
+	inventory.changed.connect(func(): load_changed.emit())
+	_update_nameplate()
 
 
 # --- Commandes (appelées par le PlayerController, plus tard par le réseau) ---
@@ -351,7 +371,37 @@ func speed_multiplier() -> float:
 		bonus += passive("chase_dot")
 	if is_instance_valid(mounted):
 		bonus += float(Content.MOUNTS[mounted.mount_id]["speed"])
-	return 1.0 + bonus
+	return (1.0 + bonus) * load_speed_factor()
+
+
+# --- Poids et charge ---------------------------------------------------------------
+
+## Charge maximale (kg) : le héros, plus la monture équipée.
+func carry_capacity() -> float:
+	var total := Content.BASE_CARRY + Content.CARRY_PER_LEVEL * (level - 1)
+	if mount_id != "":
+		total += float(Content.MOUNTS[mount_id]["carry"])
+	return total
+
+
+## Poids du sac (l'équipement porté ne compte pas).
+func carried_weight() -> float:
+	var total := 0.0
+	for id in inventory.items:
+		total += GameData.item_weight(id) * int(inventory.items[id])
+	return total
+
+
+func load_ratio() -> float:
+	return carried_weight() / maxf(1.0, carry_capacity())
+
+
+## Surcharge : jusqu'à 100 % rien ne change, puis on ralentit (moitié de la vitesse à 150 %).
+func load_speed_factor() -> float:
+	var r := load_ratio()
+	if r <= 1.0:
+		return 1.0
+	return maxf(0.3, 1.0 - (r - 1.0))
 
 
 # --- Argent, montures, calendrier ---------------------------------------------------
@@ -374,13 +424,18 @@ func spend_silver(amount: int) -> bool:
 	return true
 
 
+## Une monture gagnée arrive dans le sac comme objet « mount_<id> ». Si l'emplacement Monture
+## est vide, elle y est équipée tout de suite.
 func give_mount(id: String) -> void:
 	if not Content.MOUNTS.has(id) or mounts.has(id):
 		return
 	mounts.append(id)
-	if mount_id == "":
-		mount_id = id
-	message.emit("Nouvelle monture : %s ! Appuie sur %s pour monter en selle." % [Content.mount_name(id), Settings.key_of("toggle_mount")])
+	inventory.add("mount_" + id)
+	if equipment["mount"] == "":
+		equip("mount_" + id)
+	message.emit("Nouvelle monture : %s ! Elle est dans ton sac (charge +%d kg). Appuie sur %s pour monter en selle." % [
+		Content.mount_name(id), int(Content.MOUNTS[id]["carry"]), Settings.key_of("toggle_mount")])
+	give_title("cavalier")
 	mounts_changed.emit()
 
 
@@ -395,17 +450,21 @@ func buy_mount(id: String) -> bool:
 		return false
 	Sfx.play("coin_ui")
 	give_mount(id)
-	mount_id = id
-	mounts_changed.emit()
+	select_mount(id)
 	return true
 
 
+## Choisir sa monture = l'équiper depuis le sac (emplacement « Monture »).
 func select_mount(id: String) -> void:
-	if not mounts.has(id):
+	if not mounts.has(id) or mount_id == id:
 		return
-	mount_id = id
-	if is_instance_valid(mounted):
-		dismount()
+	if inventory.count("mount_" + id) == 0:
+		message.emit("%s n'est pas dans ton sac (regarde dans ton coffre)." % Content.mount_name(id))
+		return
+	var was_riding := is_instance_valid(mounted)
+	dismount()
+	equip("mount_" + id)
+	if was_riding:
 		mount_up()
 	mounts_changed.emit()
 
@@ -414,7 +473,7 @@ func select_mount(id: String) -> void:
 func mount_up() -> bool:
 	if _dead or mount_id == "" or is_instance_valid(mounted) or is_rolling() or is_dashing():
 		if mount_id == "":
-			message.emit("Tu n'as pas encore de monture. Rurik l'écuyer, près de la porte est, en vend.")
+			message.emit("Aucune monture équipée. Équipe-en une depuis ton sac, ou va voir Rurik à l'écurie (nord-est de la ville).")
 		return false
 	if _since_hurt < 3.0:
 		message.emit("Impossible de monter en selle en plein combat.")
@@ -465,9 +524,81 @@ func open_advent(day: int, date: Dictionary = {}) -> bool:
 		inventory.add(id, items[id])
 	if reward.has("mount"):
 		give_mount(reward["mount"])
+	if reward.has("skin"):
+		give_skin(reward["skin"], date)
+	if reward.has("title"):
+		give_title(reward["title"], date)
 	message.emit("Calendrier de l'Avent, jour %d : %s." % [day, Content.advent_text(day)])
 	advent_changed.emit()
 	return true
+
+
+# --- Skins et titres -------------------------------------------------------------
+
+static func _today(date: Dictionary = {}) -> Dictionary:
+	var d := date if not date.is_empty() else Time.get_date_dict_from_system()
+	return {"year": int(d.get("year", 2026)), "month": int(d.get("month", 12)), "day": int(d.get("day", 1))}
+
+
+func give_skin(id: String, date: Dictionary = {}) -> void:
+	if not Content.SKINS.has(id) or skins.has(id):
+		return
+	skins[id] = _today(date)
+	message.emit("Nouveau skin : %s ! Inventaire → onglet Skins pour le porter." % Content.SKINS[id]["name"])
+	collection_changed.emit()
+
+
+func wear_skin(id: String) -> void:
+	if id != "" and not skins.has(id):
+		return
+	active_skin = id
+	GameData.selected_skin = id
+	if is_instance_valid(hero):
+		var pos := hero.position
+		model.remove_child(hero)
+		hero.queue_free()
+		_load_hero(GameData.selected_hero)
+		hero.position = pos
+		if anim:
+			for anim_name in ["idle", "run", "work"]:
+				if anim.has_animation(anim_name):
+					anim.get_animation(anim_name).loop_mode = Animation.LOOP_LINEAR
+			anim.play("ride" if is_instance_valid(mounted) and anim.has_animation("ride") else "idle")
+		for node in weapon_visuals:
+			node.visible = equipment["weapon"] != ""
+	collection_changed.emit()
+
+
+func give_title(id: String, date: Dictionary = {}, announce := true) -> void:
+	if not Content.TITLES.has(id) or titles.has(id):
+		return
+	titles[id] = _today(date)
+	if active_title == "" or active_title == "aventurier":
+		active_title = id
+	if announce:
+		message.emit("Nouveau titre : « %s » !" % Content.TITLES[id]["name"])
+	_update_nameplate()
+	collection_changed.emit()
+
+
+func set_title(id: String) -> void:
+	if id != "" and not titles.has(id):
+		return
+	active_title = id
+	_update_nameplate()
+	collection_changed.emit()
+
+
+func title_text() -> String:
+	return Content.TITLES[active_title]["name"] if Content.TITLES.has(active_title) else ""
+
+
+func _update_nameplate() -> void:
+	if _nameplate == null:
+		return
+	var t := title_text()
+	_nameplate.text = GameData.player_name + ("\n« %s »" % t if t != "" else "")
+	_nameplate.modulate = Color(1.0, 0.86, 0.5)
 
 
 ## Bonus de dégâts selon la cible (passifs : cible blessée, cible lointaine).
@@ -1114,7 +1245,8 @@ func to_save() -> Dictionary:
 	return {"inventory": inventory.items.duplicate(), "equipment": equipment.duplicate(), "quests": quests.duplicate(true),
 		"bank": bank.items.duplicate(), "level": level, "xp": xp, "professions": professions.duplicate(true),
 		"skill_choice": skill_choice.duplicate(), "silver": silver, "mounts": mounts.duplicate(), "mount_id": mount_id,
-		"advent": advent_opened.duplicate()}
+		"advent": advent_opened.duplicate(), "skins": skins.duplicate(true), "active_skin": active_skin,
+		"titles": titles.duplicate(true), "active_title": active_title}
 
 
 func load_save(data: Dictionary) -> void:
@@ -1137,9 +1269,33 @@ func load_save(data: Dictionary) -> void:
 	for id in data.get("mounts", []):
 		if Content.MOUNTS.has(id) and not mounts.has(id):
 			mounts.append(id)
-	mount_id = str(data.get("mount_id", ""))
-	if not mounts.has(mount_id):
-		mount_id = mounts[0] if not mounts.is_empty() else ""
+	# Anciennes sauvegardes : les montures n'étaient pas encore des objets
+	for id in mounts:
+		var item: String = "mount_" + id
+		if inventory.count(item) == 0 and bank.count(item) == 0 and equipment["mount"] != item:
+			inventory.add(item)
+	if equipment["mount"] == "" and mounts.has(str(data.get("mount_id", ""))):
+		var legacy: String = "mount_" + str(data.get("mount_id", ""))
+		if inventory.remove(legacy):
+			equipment["mount"] = legacy
+	skins.clear()
+	var saved_skins: Dictionary = data.get("skins", {})
+	for id in saved_skins:
+		if Content.SKINS.has(id):
+			skins[id] = _today(saved_skins[id])
+	var saved_titles: Dictionary = data.get("titles", {})
+	for id in saved_titles:
+		if Content.TITLES.has(id):
+			titles[id] = _today(saved_titles[id])
+	if titles.is_empty():
+		give_title("aventurier", {}, false)
+	active_title = str(data.get("active_title", active_title))
+	if not titles.has(active_title):
+		active_title = "aventurier"
+	var skin_id := str(data.get("active_skin", ""))
+	if skins.has(skin_id) and skin_id != active_skin:
+		wear_skin(skin_id)
+	_update_nameplate()
 	advent_opened.clear()
 	for d in data.get("advent", []):
 		advent_opened.append(int(d))
@@ -1975,6 +2131,12 @@ func _refresh_equipment() -> void:
 	max_mana = BASE_MAX_MANA + 4.0 * (level - 1)
 	_set_mana(mana)
 	move_speed = BASE_SPEED + speed
+	var new_mount: String = GameData.ITEMS[equipment["mount"]]["mount"] if equipment["mount"] != "" else ""
+	if new_mount != mount_id:
+		dismount()
+		mount_id = new_mount
+		mounts_changed.emit()
+	load_changed.emit()
 	for node in weapon_visuals:
 		node.visible = equipment["weapon"] != ""
 	equipment_changed.emit()

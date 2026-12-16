@@ -12,7 +12,7 @@ const BUSH_SCENE := preload("res://scenes/world/bush.tscn")
 const FIBER_SCENE := preload("res://scenes/world/fiber.tscn")
 const HOLE_SCENE := preload("res://scenes/world/fishing_hole.tscn")
 
-const LAKE_CENTER := Vector3(0, 0, 80)
+const LAKE_CENTER := Vector3(0, 0, 94)
 const LAKE_RADIUS := 16.0
 
 ## Contenu de chaque zone : [type, id (objet ou monstre), nombre]
@@ -34,7 +34,7 @@ const FISHING_HOLES := [
 	[Vector2(0, -11), 2], [Vector2(-5, 2), 3], [Vector2(5, -2), 3], [Vector2(0, 9), 2],
 ]
 
-@export var map_size := 200.0
+@export var map_size := 240.0  # agrandi avec la ville (rayon 32)
 @export var world_seed := 1337
 
 var _placed: Array[Vector3] = []
@@ -80,22 +80,28 @@ func _ready() -> void:
 
 # --- Place des portails, écurie et donjons -------------------------------------------
 
-const PORTAL_SPOT := Vector3(31.0, 0, -11.0)
+## Repli si la ville n'a pas de repère « Portal_Spot » (sud-est de la ville).
+const PORTAL_SPOT := Vector3(13.0, 0, 20.8)
 const DUNGEON_ORIGIN := Vector3(0, 0, -1200)
 var dungeon: Dungeon
 var _town_portal: Portal
 
 
-## Juste à l'est de la porte : le portail des donjons, l'écurie de Rurik et un cheval attaché.
+func portal_spot() -> Vector3:
+	return _town_portal.global_position if is_instance_valid(_town_portal) else PORTAL_SPOT
+
+
+## Dans la ville agrandie : le portail des donjons au sud-est et l'enclos
+## de l'écurie de Rurik au nord-est (repères « Portal_Spot » et « Pen_Stable » de hub.glb).
 func _build_portal_square() -> void:
 	_town_portal = Portal.create()
-	_town_portal.position = PORTAL_SPOT
-	_town_portal.rotation.y = -0.35
+	var marker := $Hub.find_child("Portal_Spot", true, false) as Node3D
+	if marker:
+		_town_portal.transform = _hub_transform(marker)
+	else:
+		_town_portal.position = PORTAL_SPOT
 	add_child(_town_portal)
-	# On garde la place dégagée (pas d'arbres ni de rochers)
-	for x in range(-6, 9, 2):
-		for z in range(-18, 14, 2):
-			_placed.append(Vector3(27.0 + x, 0, z))
+	var at := _town_portal.position
 	var paving := MeshInstance3D.new()
 	var disc := CylinderMesh.new()
 	disc.top_radius = 3.6
@@ -107,34 +113,44 @@ func _build_portal_square() -> void:
 	mat.albedo_color = Color(0.38, 0.4, 0.46)
 	mat.roughness = 1.0
 	paving.material_override = mat
-	paving.position = PORTAL_SPOT + Vector3(0, 0.03, 0)
+	paving.position = at + Vector3(0, 0.03, 0)
 	add_child(paving)
 	# Écurie : un enclos de barrières, du foin et le cheval de trait de Rurik
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.45, 0.3, 0.18)
 	var hay := StandardMaterial3D.new()
 	hay.albedo_color = Color(0.92, 0.78, 0.38)
-	var pen := Vector3(28.5, 0, 6.5)
+	var pen_marker := $Hub.find_child("Pen_Stable", true, false) as Node3D
+	var pen_root := Node3D.new()
+	pen_root.name = "StablePen"
+	if pen_marker:
+		pen_root.transform = _hub_transform(pen_marker)
+	else:
+		pen_root.position = Vector3(20, 0, -14)
+	add_child(pen_root)
+	var pen := Vector3.ZERO
 	for i in 5:
 		for side in [-1, 1]:
-			_add_box(Vector3(0.12, 0.9, 0.12), pen + Vector3(-3.0 + i * 1.5, 0.45, side * 2.4), wood)
-		_add_box(Vector3(0.12, 0.9, 0.12), pen + Vector3(3.0, 0.45, -2.4 + i * 1.2), wood)
+			_add_box(Vector3(0.12, 0.9, 0.12), pen + Vector3(-3.0 + i * 1.5, 0.45, side * 2.4), wood, pen_root)
+		_add_box(Vector3(0.12, 0.9, 0.12), pen + Vector3(3.0, 0.45, -2.4 + i * 1.2), wood, pen_root)
 	for side in [-1, 1]:
-		_add_box(Vector3(6.1, 0.1, 0.08), pen + Vector3(0, 0.75, side * 2.4), wood)
-		_add_box(Vector3(6.1, 0.1, 0.08), pen + Vector3(0, 0.4, side * 2.4), wood)
-	_add_box(Vector3(0.08, 0.1, 4.9), pen + Vector3(3.0, 0.75, 0), wood)
+		_add_box(Vector3(6.1, 0.1, 0.08), pen + Vector3(0, 0.75, side * 2.4), wood, pen_root)
+		_add_box(Vector3(6.1, 0.1, 0.08), pen + Vector3(0, 0.4, side * 2.4), wood, pen_root)
+	_add_box(Vector3(0.08, 0.1, 4.9), pen + Vector3(3.0, 0.75, 0), wood, pen_root)
 	for k in 3:
-		_add_box(Vector3(0.9, 0.55, 0.6), pen + Vector3(1.8, 0.28 + (0.55 if k == 2 else 0.0), -1.6 + k * 0.65 - (0.3 if k == 2 else 0.0)), hay)
+		_add_box(Vector3(0.9, 0.55, 0.6), pen + Vector3(1.8, 0.28 + (0.55 if k == 2 else 0.0), -1.6 + k * 0.65 - (0.3 if k == 2 else 0.0)), hay, pen_root)
 	for id in ["cheval", "ane"]:
 		var scene := load(Content.MOUNTS[id]["model"]) as PackedScene
 		if scene:
 			var deco := scene.instantiate() as Node3D
 			deco.position = pen + (Vector3(0.3, 0, 0.9) if id == "cheval" else Vector3(-1.2, 0, -1.0))
 			deco.rotation.y = 0.6 if id == "cheval" else -2.2
-			add_child(deco)
+			pen_root.add_child(deco)
+	for child in pen_root.get_children():
+		_placed.append(child.global_position if child.is_inside_tree() else pen_root.position)
 
 
-func _add_box(size: Vector3, at: Vector3, mat: Material) -> void:
+func _add_box(size: Vector3, at: Vector3, mat: Material, parent: Node = null) -> void:
 	var body := StaticBody3D.new()
 	var mesh := MeshInstance3D.new()
 	var box := BoxMesh.new()
@@ -148,7 +164,7 @@ func _add_box(size: Vector3, at: Vector3, mat: Material) -> void:
 	shape.shape = bs
 	body.add_child(shape)
 	body.position = at
-	add_child(body)
+	(parent if parent else self).add_child(body)
 
 
 func _on_portal_used(portal: Node) -> void:
@@ -176,7 +192,8 @@ func leave_dungeon() -> void:
 	if dungeon == null:
 		return
 	player.in_dungeon = ""
-	player.global_position = PORTAL_SPOT + Vector3(-3.0, 0.1, 0)
+	var spot := portal_spot()
+	player.global_position = spot + (-spot).normalized() * 3.0 + Vector3(0, 0.1, 0)  # côté ville
 	player.move_to(player.global_position)
 	dungeon.queue_free()
 	dungeon = null
@@ -186,6 +203,10 @@ func leave_dungeon() -> void:
 
 func _on_dungeon_finished(success: bool) -> void:
 	hud.on_dungeon_finished(success)
+	if success and dungeon != null:
+		player.give_title("explorateur")
+		if dungeon.dungeon_id == "citadelle":
+			player.give_title("conquerant")
 	save_game()
 
 
@@ -309,10 +330,10 @@ func _spawn_fishing_holes() -> void:
 ## Panneaux aux portes de la ville qui indiquent les zones.
 func _add_signposts() -> void:
 	var signs := [
-		[Vector3(26, 0, -3.5), "→ Collines de Pierregel (T2)\n→ Bois de Givrebranche (T1)", -90.0],
-		[Vector3(3.5, 0, 26), "↓ Lac Miroir-d'Argent (T2-T3)\nPêche · Spectres", 180.0],
-		[Vector3(-26, 0, 3.5), "← Forêt des Murmures (T3)\nOurs des glaces", 90.0],
-		[Vector3(-3.5, 0, -26), "↑ Crocs du Nord (T4)\nGolems de givre", 0.0],
+		[Vector3(35, 0, -3.5), "→ Collines de Pierregel (T2)\n→ Bois de Givrebranche (T1)", -90.0],
+		[Vector3(3.5, 0, 35), "↓ Lac Miroir-d'Argent (T2-T3)\nPêche · Spectres", 180.0],
+		[Vector3(-35, 0, 3.5), "← Forêt des Murmures (T3)\nOurs des glaces", 90.0],
+		[Vector3(-3.5, 0, -35), "↑ Crocs du Nord (T4)\nGolems de givre", 0.0],
 	]
 	var scene := load("res://assets/models/signpost.glb") as PackedScene
 	for entry in signs:

@@ -11,7 +11,7 @@ extends RefCounted
 const MAX_TIER := 4
 const TIER_COLORS := {1: Color(0.80, 0.80, 0.80), 2: Color(0.45, 0.85, 0.45), 3: Color(0.45, 0.65, 1.0),
 	4: Color(0.78, 0.5, 1.0)}
-const SLOT_NAMES := {"head": "Tête", "weapon": "Arme", "armor": "Torse", "offhand": "Main gauche", "feet": "Pieds"}
+const SLOT_NAMES := {"head": "Tête", "weapon": "Arme", "armor": "Torse", "offhand": "Main gauche", "feet": "Pieds", "mount": "Monture"}
 
 ## Familles de ressources brutes : noms par tier, outil requis, atelier d'affinage.
 const RESOURCES := {
@@ -148,7 +148,7 @@ const MOBS := {
 
 ## Zones autour de la ville, comme les régions d'Albion. Le tier indique le danger et les ressources.
 ## Repérées par l'angle autour de la ville (0° = est, 90° = sud dans le jeu) et la distance au centre.
-const HUB_RADIUS := 22.0
+const HUB_RADIUS := 32.0
 const ZONES := [
 	{"id": "town", "name": "Vaelmyr", "tier": 0, "color": Color(0.95, 0.85, 0.55), "desc": "Ville · zone sûre"},
 	{"id": "givrebranche", "name": "Bois de Givrebranche", "tier": 1, "color": Color(0.78, 0.9, 0.78),
@@ -162,7 +162,7 @@ const ZONES := [
 	{"id": "crocs", "name": "Crocs du Nord", "tier": 4, "color": Color(0.8, 0.55, 1.0),
 		"desc": "Zone T4 · golems de givre, cèdre, marbre, fleur de givre"},
 ]
-const INNER_RING := 58.0 ## au-delà : les quatre grandes zones
+const INNER_RING := 68.0 ## au-delà : les quatre grandes zones
 
 
 ## Zone à une position du monde (x, z).
@@ -211,7 +211,7 @@ const NPCS := {
 		"lines": ["Le lac est au sud. Les trous dans la glace sont déjà percés, profites-en."]},
 	"Oswin": {"model": "marchand", "title": "Marchand", "role": "merchant",
 		"lines": ["Des baies fraîches, du pain chaud ! Enfin... bientôt.", "Joyeux Noël, voyageur !"]},
-	"Rurik": {"model": "bucheron", "title": "Écuyer", "role": "stable", "pos": Vector3(25.5, 0, 6.5), "yaw": -1.9,
+	"Rurik": {"model": "bucheron", "title": "Écuyer", "role": "stable",
 		"lines": ["Un bon cheval vaut mieux qu'une bonne épée. Enfin, presque.", "Le portail ? Il mène aux donjons. Prends des potions !"]},
 	"Aldric": {"model": "banquier", "title": "Banquier", "role": "bank",
 		"lines": ["Ton coffre est en sécurité ici."]},
@@ -365,7 +365,26 @@ static func _build_items() -> Dictionary:
 				"tool": kind, "gather_speed": 1.0 + 0.35 * t,
 				"desc": "Permet de %s jusqu'au tier %d (%s). Il suffit de l'avoir dans son sac." % [
 					tool["verb"], t, String(gathered["names"][t - 1]).to_lower()]}
+	# Montures : un objet dans le sac, à équiper dans l'emplacement « Monture ».
+	for id in Content.MOUNTS:
+		var m: Dictionary = Content.MOUNTS[id]
+		items["mount_" + id] = {"name": m["name"], "tier": m["tier"], "type": "Monture", "slot": "mount", "mount": id,
+			"carry": m["carry"], "desc": "%s\nVitesse +%d %% · charge +%d kg. Équipe-la, puis A pour monter en selle." % [
+				m["desc"], roundi(m["speed"] * 100), m["carry"]]}
 	return items
+
+
+## Poids d'un objet (kg).
+static func item_weight(id: String) -> float:
+	var item: Dictionary = ITEMS.get(id, {})
+	if item.has("weight"):
+		return float(item["weight"])
+	var base: float = Content.FAMILY_WEIGHTS.get(item.get("family", ""), Content.WEIGHTS.get(item.get("type", ""), 1.0))
+	if id == "berries":
+		base = Content.FAMILY_WEIGHTS["berries"]
+	if item.get("type", "") == "Monture":
+		return base
+	return base * (1.0 + 0.25 * (int(item.get("tier", 1)) - 1))
 
 
 static func _build_recipes() -> Array:
@@ -402,7 +421,16 @@ static func hide_hero_tools(hero: Node) -> void:
 		(node as Node3D).visible = false
 
 
-static func hero_model_path(id: String) -> String:
+## Skin porté par le héros en cours (suffixe de modèle, "" = tenue de base).
+static var selected_skin := ""
+
+
+static func hero_model_path(id: String, skin: String = "-") -> String:
+	var suffix := selected_skin if skin == "-" else skin
+	if suffix != "" and Content.SKINS.has(suffix):
+		var path := "res://assets/models/characters/%s_%s.glb" % [id, Content.SKINS[suffix]["model"]]
+		if ResourceLoader.exists(path):
+			return path
 	return "res://assets/models/characters/%s.glb" % id
 
 

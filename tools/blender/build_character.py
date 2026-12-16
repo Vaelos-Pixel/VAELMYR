@@ -701,6 +701,33 @@ def tool_rod(sk):
 TOOLS = {"hatchet": tool_hatchet, "pickaxe": tool_pickaxe, "sickle": tool_sickle, "knife": tool_knife, "rod": tool_rod}
 
 
+def santa_body(body):
+    """Tenue du Père Noël (skin) : manteau rouge bordé de fourrure blanche, grosse ceinture noire,
+    bottes noires, barbe blanche et bonnet à pompon."""
+    bm = body.bm
+    legs(body, "cloth", "shadow", thick=1.1, cuff="cloth_white")
+    torso(body, "cloth", "cloth", "shadow", buckle="gold", width=1.2, skirt="cloth", skirt_len=0.24, trim="cloth_white")
+    body.bind(box(bm, (0.12, 0.05, 0.42), (0, 0.15, 1.18), "cloth_white"), "spine")  # fourrure du devant
+    for z in (1.08, 1.2, 1.3):
+        body.bind(box(bm, (0.04, 0.03, 0.04), (0, 0.18, z), "shadow"), "spine")  # boutons
+    body.bind(cyl(bm, 0.24, 0.22, 0.08, 10, (0, 0, 1.36), "cloth_white"), "spine")  # col de fourrure
+    arms(body, "cloth", "skin", bracer="cloth_white", thick=1.15, glove="shadow")
+    head(body, "skin", "cloth_white", "short", brows="cloth_white")
+    body.bind(ico(bm, 0.045, (0, 0.18, 1.57), "apple", 1), "head")  # nez rouge
+    beard(body, "cloth_white", long=True)
+    body.bind(rounded_box(bm, (0.32, 0.12, 0.2), (0, 0.15, 1.34), "cloth_white"), "head")  # bout de la barbe
+    # Bonnet : bord de fourrure, cône rouge qui retombe, pompon
+    body.bind(cyl(bm, 0.2, 0.2, 0.08, 10, (0, 0, 1.75), "cloth_white"), "head")
+    body.bind(cyl(bm, 0.18, 0.05, 0.36, 8, (0, -0.02, 1.8), "cloth", rot=(-0.55, 0, 0)), "head")
+    body.bind(ico(bm, 0.065, (0, 0.18, 2.1), "cloth_white", 1), "head")
+    # Hotte de cadeaux dans le dos
+    body.bind(rounded_box(bm, (0.36, 0.22, 0.4), (0, -0.25, 1.22), "leather"), "spine")
+    for k, c in enumerate(("bauble_red", "gift_green", "gold")):
+        body.bind(box(bm, (0.12, 0.1, 0.12), (-0.11 + k * 0.11, -0.24, 1.47 + 0.02 * k), c), "spine")
+
+
+SKINS = {"santa": santa_body}
+
 NPC_BUILDERS = {
     "artisan": build_artisan, "marchand": build_marchand, "banquier": build_banquier, "garde": build_garde,
     "bucheron": build_bucheron, "tailleuse": build_tailleuse, "outilleur": build_outilleur,
@@ -1035,7 +1062,7 @@ ATTACK_STYLE = {"gardien": "melee", "berserker": "melee", "assassin": "dual", "a
                 "mage": "cast", "pretre": "cast", "garde": "melee", "brigand": "melee"}
 
 
-def build_class(name, bake=True):
+def build_class(name, bake=True, skin=""):
     out_dir = OUT_DIR
     builder = BUILDERS.get(name)
     if builder is None:
@@ -1046,6 +1073,10 @@ def build_class(name, bake=True):
     arm = make_armature()
     body, weapon, offhand = Skinned(), Skinned(), Skinned()
     builder(body, weapon, offhand)
+    if skin:  # même arme et mêmes outils, mais la tenue du skin à la place du corps
+        body.bm.free()
+        body = Skinned()
+        SKINS[skin](body)
     objs = [skinned_object("Body", body, mat, arm)]
     parts = [("Weapon", weapon), ("Offhand", offhand)]
     if name in BUILDERS:
@@ -1067,12 +1098,12 @@ def build_class(name, bake=True):
     anim_ride(arm)
     anim_attacks(arm, ATTACK_STYLE.get(name, "melee"))
     if bake:
-        vlib.painted_bake(objs, f"hero_{name}", size=1024, height=2.0, rest_armature=arm)
+        vlib.painted_bake(objs, f"hero_{name}{'_' + skin if skin else ''}", size=1024, height=2.0, rest_armature=arm)
     arm.animation_data.action = bpy.data.actions["idle"]
     os.makedirs(out_dir, exist_ok=True)
     vlib.select_only([arm] + objs)
     bpy.ops.export_scene.gltf(
-        filepath=os.path.join(out_dir, name + ".glb"), export_format="GLB", use_selection=True,
+        filepath=os.path.join(out_dir, name + ("_" + skin if skin else "") + ".glb"), export_format="GLB", use_selection=True,
         export_yup=True, export_apply=True, export_animations=True, export_animation_mode="ACTIONS",
         export_force_sampling=True, export_def_bones=True)
     print(f"[Vaelmyr] {name}.glb : " + ", ".join(f"{o.name} {len(o.data.polygons)} faces" for o in objs))
@@ -1083,8 +1114,9 @@ def main():
     args = vlib.cli_args()
     which = args[args.index("--class") + 1] if "--class" in args else "all"
     names = CLASSES if which == "all" else list(NPC_BUILDERS) if which == "npcs" else [which]
+    skin = args[args.index("--skin") + 1] if "--skin" in args else ""
     for name in names:
-        arm, objs = build_class(name, bake="--no-bake" not in args)
+        arm, objs = build_class(name, bake="--no-bake" not in args, skin=skin)
     if "--preview" in args and len(names) == 1:
         path = args[args.index("--preview") + 1]
         posename = args[args.index("--pose") + 1] if "--pose" in args else "idle"

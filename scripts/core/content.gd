@@ -5,17 +5,50 @@ extends RefCounted
 ## Montures. price : en pièces d'argent chez Rurik l'écuyer (0 = ne s'achète pas).
 ## speed : bonus de vitesse en selle. source : comment l'obtenir.
 const MOUNTS := {
-	"ane": {"name": "Âne bâté", "model": "res://assets/models/mounts/ane.glb", "speed": 0.35, "price": 0,
+	"ane": {"name": "Âne bâté", "model": "res://assets/models/mounts/ane.glb", "speed": 0.35, "price": 0, "carry": 250, "tier": 2,
 		"source": "Quête de Rurik : « Un âne pour la route »",
-		"desc": "Un âne gris têtu mais fidèle, chargé de deux sacoches de cuir. Ses sacoches donnent accès à ton coffre partout."},
-	"cheval": {"name": "Cheval de trait", "model": "res://assets/models/mounts/cheval.glb", "speed": 0.55, "price": 1500,
+		"desc": "Un âne gris têtu mais fidèle, chargé de deux sacoches de cuir. Le meilleur porteur : ses sacoches ouvrent aussi ton coffre partout."},
+	"cheval": {"name": "Cheval de trait", "model": "res://assets/models/mounts/cheval.glb", "speed": 0.55, "price": 1500, "carry": 150, "tier": 3,
 		"source": "En vente chez Rurik", "desc": "Robuste et calme, il ne craint ni la neige ni les loups."},
-	"loup": {"name": "Loup des neiges", "model": "res://assets/models/mounts/loup.glb", "speed": 0.7, "price": 6000,
-		"source": "En vente chez Rurik (niveau 6)", "level": 6, "desc": "Un grand loup blanc dressé par les gardes du Nord. Rapide et effrayant."},
-	"renne": {"name": "Renne de Noël", "model": "res://assets/models/mounts/renne.glb", "speed": 0.65, "price": 0,
+	"loup": {"name": "Loup des neiges", "model": "res://assets/models/mounts/loup.glb", "speed": 0.7, "price": 6000, "carry": 90, "tier": 4,
+		"source": "En vente chez Rurik (niveau 6)", "level": 6, "desc": "Un grand loup blanc dressé par les gardes du Nord. Rapide, mais il porte peu."},
+	"renne": {"name": "Renne de Noël", "model": "res://assets/models/mounts/renne.glb", "speed": 0.65, "price": 0, "carry": 180, "tier": 4,
 		"source": "Calendrier de l'Avent, case du 24 décembre", "desc": "Son nez rouge éclaire les nuits d'hiver. Ses grelots tintent à chaque pas."},
 }
 const MOUNT_ORDER := ["ane", "cheval", "loup", "renne"]
+
+## Charge : ce que le héros porte sans être ralenti (kg). La monture équipée ajoute sa charge (« carry »).
+const BASE_CARRY := 120.0
+const CARRY_PER_LEVEL := 6.0
+## Poids par type d'objet (kg, au tier 1 ; +25 % par tier).
+const WEIGHTS := {"Ressource": 2.0, "Matériau": 1.5, "Outil": 3.0, "Arme": 4.0, "Arme de classe": 4.0, "Bouclier": 5.0,
+	"Torse": 6.0, "Tête": 2.0, "Pieds": 2.0, "Potion": 0.5, "Nourriture": 0.5, "Trophée": 1.0, "Monture": 20.0}
+const FAMILY_WEIGHTS := {"fish": 1.0, "hide": 3.0, "berries": 0.3, "stone": 3.0, "block": 2.5}
+
+## Skins : tenues qui changent l'apparence du héros (même arme, mêmes compétences).
+## model : suffixe du modèle (assets/models/characters/<classe>_<suffixe>.glb).
+const SKINS := {
+	"pere_noel": {"name": "Père Noël", "model": "santa", "color": Color(0.85, 0.2, 0.2),
+		"desc": "Manteau rouge bordé de fourrure, barbe blanche, bonnet à pompon et hotte pleine de cadeaux.",
+		"source": "Calendrier de l'Avent, case du 24 décembre"},
+}
+
+## Titres : affichés sous le nom du héros.
+const TITLES := {
+	"aventurier": {"name": "Aventurier", "desc": "Tout le monde commence quelque part.", "source": "Dès le départ"},
+	"cavalier": {"name": "Cavalier", "desc": "A gagné sa première monture.", "source": "Obtenir une monture"},
+	"lutin": {"name": "Lutin de Noël", "desc": "A ouvert la case du 12 décembre.", "source": "Calendrier de l'Avent, 12 décembre"},
+	"esprit_noel": {"name": "Esprit de Noël", "desc": "A ouvert la dernière case du calendrier.", "source": "Calendrier de l'Avent, 24 décembre"},
+	"explorateur": {"name": "Explorateur des donjons", "desc": "A terminé un premier donjon.", "source": "Terminer un donjon"},
+	"conquerant": {"name": "Conquérant du givre", "desc": "A vaincu le golem de la Citadelle de givre.", "source": "Terminer la Citadelle de givre"},
+}
+const MONTHS := ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+
+
+static func date_text(date: Dictionary) -> String:
+	if date.is_empty():
+		return ""
+	return "%d %s %d" % [int(date["day"]), MONTHS[clampi(int(date["month"]) - 1, 0, 11)], int(date["year"])]
 
 ## Donjons accessibles par le portail. Chaque donjon est une arène fermée, en vagues, avec un boss.
 ## silver : pièces gagnées par monstre (min, max) ; bonus : coffre du boss.
@@ -47,10 +80,11 @@ const BOSS_DAMAGE := 1.4
 const ADVENT := [
 	{"silver": 100}, {"items": {"potion_health": 3}}, {"silver": 150}, {"items": {"berries": 10}},
 	{"items": {"potion_mana": 3}}, {"silver": 250}, {"items": {"plank": 10}}, {"items": {"fish_stew": 3}},
-	{"silver": 300}, {"items": {"potion_health": 5}}, {"items": {"block": 10}}, {"silver": 400},
+	{"silver": 300}, {"items": {"potion_health": 5}}, {"items": {"block": 10}}, {"silver": 400, "title": "lutin"},
 	{"items": {"cloth": 8}}, {"items": {"potion_mana": 5}}, {"silver": 500}, {"items": {"leather": 6}},
 	{"silver": 600}, {"items": {"potion_health": 6, "potion_mana": 6}}, {"silver": 750}, {"items": {"plank_2": 8}},
-	{"silver": 900}, {"items": {"fish_stew": 6}}, {"silver": 1200}, {"mount": "renne", "silver": 2000},
+	{"silver": 900}, {"items": {"fish_stew": 6}}, {"silver": 1200},
+	{"mount": "renne", "skin": "pere_noel", "title": "esprit_noel", "silver": 2000},
 ]
 
 
@@ -61,8 +95,12 @@ static func mount_name(id: String) -> String:
 static func advent_text(day: int) -> String:
 	var reward: Dictionary = ADVENT[day - 1]
 	var parts := []
+	if reward.has("skin"):
+		parts.append("Skin : " + SKINS[reward["skin"]]["name"])
 	if reward.has("mount"):
 		parts.append("Monture : " + mount_name(reward["mount"]))
+	if reward.has("title"):
+		parts.append("Titre : « %s »" % TITLES[reward["title"]]["name"])
 	if reward.has("silver"):
 		parts.append("%d pièces d'argent" % reward["silver"])
 	if reward.has("items"):

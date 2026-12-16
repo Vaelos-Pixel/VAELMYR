@@ -6,7 +6,7 @@ extends Control
 ## centered = true : petite carte ronde centrée sur le joueur (en haut à droite) ;
 ## centered = false : grande carte de tout le monde (touche M).
 
-const WORLD_HALF := 100.0
+const WORLD_HALF := 120.0
 const PAPER := Color(0.86, 0.88, 0.9)
 const INK := Color(0.16, 0.13, 0.1)
 
@@ -75,7 +75,7 @@ func _draw() -> void:
 		var dir := Vector2.from_angle(deg_to_rad(a))
 		_dashed(center + dir * GameData.INNER_RING * k, center + dir * WORLD_HALF * 1.5 * k, Color(INK, 0.25))
 	# Lac
-	var lake := _w(Vector2(0, 80))
+	var lake := _w(Vector2(0, 94))
 	draw_circle(lake, 17.0 * k, Color(0.42, 0.62, 0.82))
 	draw_circle(lake, 15.0 * k, Color(0.55, 0.75, 0.92))
 	draw_arc(lake, 12.0 * k, PI * 1.1, PI * 1.6, 12, Color(1, 1, 1, 0.5), 1.5)

@@ -127,6 +127,15 @@ var _destiny: DestinyBoard
 var _preview: CharacterPreview
 var _inv_subtitle: Label
 var _bag_count: Label
+var _weight_label: Label
+var _weight_bar: ProgressBar
+var _bag_view: Control
+var _collection_view: Control
+var _collection_list: VBoxContainer
+var _inv_tab := "bag"
+var _inv_tab_buttons := {}
+var _inv_title: Label
+var _portrait_title: Label
 
 var _craft_window: PanelContainer
 var _craft_tabs: HBoxContainer
@@ -175,6 +184,10 @@ func setup(target: Player) -> void:
 		_stable_window.visible = true
 		Sfx.play("open"))
 	player.mounts_changed.connect(_refresh_stable)
+	player.load_changed.connect(_refresh_weight)
+	player.collection_changed.connect(_on_collection_changed)
+	_on_collection_changed()
+	_refresh_weight()
 	_silver_label.text = _silver_text(player.silver)
 	player.took_hit.connect(func(amount: float):
 		_hurt_amount = clampf(_hurt_amount + 0.35 + amount / maxf(1.0, player.health.max_health) * 3.0, 0.0, 1.0))
@@ -443,7 +456,7 @@ func _refresh_stable() -> void:
 		h.add_theme_constant_override("separation", 10)
 		var text := VBoxContainer.new()
 		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		text.add_child(_label("%s  · vitesse +%d %%" % [info["name"], roundi(info["speed"] * 100)], 17, GOLD if owned else TEXT))
+		text.add_child(_label("%s  · vitesse +%d %% · charge +%d kg" % [info["name"], roundi(info["speed"] * 100), int(info["carry"])], 17, GOLD if owned else TEXT))
 		var desc := _label(info["desc"], 12, TEXT_DIM)
 		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		desc.custom_minimum_size.x = 300
@@ -728,7 +741,7 @@ func _fill_grid(grid: GridContainer, inv: Inventory) -> void:
 
 
 func _sort_key(id: String) -> String:
-	var order := ["Arme de classe", "Arme", "Bouclier", "Tête", "Torse", "Pieds", "Outil", "Potion", "Nourriture",
+	var order := ["Monture", "Arme de classe", "Arme", "Bouclier", "Tête", "Torse", "Pieds", "Outil", "Potion", "Nourriture",
 		"Trophée", "Matériau", "Ressource"]
 	var item: Dictionary = GameData.ITEMS.get(id, {})
 	return "%02d%s%d%s" % [order.find(item.get("type", "")), item.get("family", ""), item.get("tier", 1), id]
@@ -801,7 +814,10 @@ func _item_tooltip(id: String) -> String:
 		lines.append("[color=#%s]Réservée au %s[/color]" % [dim, GameData.hero_name(item["class"])])
 	if item.has("tool"):
 		lines.append("[color=#%s]Vitesse de récolte x%.2f[/color]" % [good, item["gather_speed"]])
+	if item.has("carry"):
+		lines.append("[color=#%s]+%d kg de charge (équipée)[/color]" % [good, item["carry"]])
 	lines.append(item.get("desc", ""))
+	lines.append("[color=#%s]Poids : %s kg[/color]" % [dim, _kg(GameData.item_weight(id))])
 	var recipe := GameData.recipe_for(id)
 	if not recipe.is_empty():
 		var station: Dictionary = GameData.STATIONS[recipe["station"]]
@@ -1546,6 +1562,8 @@ func _build_portrait() -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
 	box.add_child(_label(GameData.player_name, 20, GOLD))
+	_portrait_title = _label("", 13, Color(0.95, 0.8, 0.55))
+	box.add_child(_portrait_title)
 	_portrait_level = _label("", 14, TEXT_DIM)
 	box.add_child(_portrait_level)
 	_silver_label = _label("", 15, Color(0.85, 0.9, 1.0))
@@ -2137,6 +2155,8 @@ func _build_inventory() -> void:
 	titles.add_theme_constant_override("separation", -2)
 	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	titles.add_child(_label(GameData.player_name, 22, GOLD))
+	_inv_title = _label("", 13, Color(0.95, 0.8, 0.55))
+	titles.add_child(_inv_title)
 	_inv_subtitle = _label("", 13, TEXT_DIM)
 	titles.add_child(_inv_subtitle)
 	header.add_child(titles)
@@ -2190,7 +2210,7 @@ func _build_inventory() -> void:
 	stage.add_child(hint)
 	doll.add_child(stage)
 	doll.add_child(right)
-	for slot in ["head", "armor", "feet", "weapon", "offhand"]:
+	for slot in ["head", "armor", "feet", "weapon", "offhand", "mount"]:
 		var cell := _make_slot(Vector2(56, 56))
 		cell.mouse_filter = Control.MOUSE_FILTER_STOP
 		var slot_name: String = slot
@@ -2235,14 +2255,42 @@ func _build_inventory() -> void:
 		badge.mouse_exited.connect(_hide_tooltip)
 		passive_row.add_child(badge)
 
+	# Onglets : Sac, Skins, Titres
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 4)
+	for entry in [["bag", "Sac"], ["skins", "Skins"], ["titles", "Titres"]]:
+		var tab_id: String = entry[0]
+		var tab := _button(entry[1], func(): _set_inv_tab(tab_id), Vector2(0, 30))
+		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab.add_theme_font_size_override("font_size", 13)
+		tabs.add_child(tab)
+		_inv_tab_buttons[tab_id] = tab
+	body.add_child(tabs)
+
 	# Sac
+	var bag_view := VBoxContainer.new()
+	bag_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bag_view.add_theme_constant_override("separation", 6)
+	_bag_view = bag_view
+	body.add_child(bag_view)
 	var bag_head := HBoxContainer.new()
-	var bag_title := _label("SAC", 13, GOLD)
-	bag_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bag_head.add_child(bag_title)
+	_weight_label = _label("", 13, TEXT)
+	_weight_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bag_head.add_child(_weight_label)
 	_bag_count = _label("", 13, TEXT_DIM)
 	bag_head.add_child(_bag_count)
-	body.add_child(bag_head)
+	bag_view.add_child(bag_head)
+	_weight_bar = ProgressBar.new()
+	_weight_bar.show_percentage = false
+	_weight_bar.custom_minimum_size = Vector2(0, 8)
+	_weight_bar.max_value = 1.5
+	_weight_bar.step = 0.001
+	_weight_bar.add_theme_stylebox_override("background", _flat_style(Color(0.03, 0.03, 0.03)))
+	_weight_bar.add_theme_stylebox_override("fill", _flat_style(GOOD))
+	_weight_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_weight_bar.mouse_entered.connect(func(): _show_tooltip(_weight_tooltip()))
+	_weight_bar.mouse_exited.connect(_hide_tooltip)
+	bag_view.add_child(_weight_bar)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -2251,8 +2299,136 @@ func _build_inventory() -> void:
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	center.add_child(_bag_grid)
 	scroll.add_child(center)
-	body.add_child(scroll)
-	body.add_child(_label("Clic : équiper, boire ou ranger au coffre · clic droit : un seul", 11, TEXT_DIM))
+	bag_view.add_child(scroll)
+	bag_view.add_child(_label("Clic : équiper, boire ou ranger au coffre · clic droit : un seul", 11, TEXT_DIM))
+
+	# Collection : skins et titres
+	var coll_scroll := ScrollContainer.new()
+	coll_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	coll_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_collection_list = VBoxContainer.new()
+	_collection_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_collection_list.add_theme_constant_override("separation", 6)
+	coll_scroll.add_child(_collection_list)
+	coll_scroll.visible = false
+	_collection_view = coll_scroll
+	body.add_child(coll_scroll)
+	_set_inv_tab("bag")
+
+
+func _set_inv_tab(tab: String) -> void:
+	_inv_tab = tab
+	_bag_view.visible = tab == "bag"
+	_collection_view.visible = tab != "bag"
+	for id in _inv_tab_buttons:
+		var b: Button = _inv_tab_buttons[id]
+		b.modulate = Color.WHITE if id == tab else Color(0.6, 0.6, 0.6)
+	if tab != "bag":
+		_refresh_collection()
+
+
+func _refresh_weight() -> void:
+	if _weight_label == null or player == null:
+		return
+	var w := player.carried_weight()
+	var cap := player.carry_capacity()
+	var r := w / maxf(1.0, cap)
+	var color := GOOD if r <= 0.8 else (Color(0.95, 0.75, 0.3) if r <= 1.0 else Color(0.95, 0.35, 0.3))
+	_weight_label.text = "Poids  %s / %s kg%s" % [_kg(w), _kg(cap), "  · surchargé !" if r > 1.0 else ""]
+	_weight_label.add_theme_color_override("font_color", color if r > 0.8 else TEXT)
+	_weight_bar.value = minf(r, 1.5)
+	(_weight_bar.get_theme_stylebox("fill") as StyleBoxFlat).bg_color = color
+
+
+func _kg(value: float) -> String:
+	return ("%.1f" % value).replace(".", ",").trim_suffix(",0")
+
+
+func _weight_tooltip() -> String:
+	var g := TEXT_DIM.to_html(false)
+	var lines := "[font_size=18][color=#%s]Charge[/color][/font_size]\n" % GOLD.to_html(false)
+	lines += "[color=#%s]Héros (niveau %d)[/color]  %s kg\n" % [g, player.level, _kg(Content.BASE_CARRY + Content.CARRY_PER_LEVEL * (player.level - 1))]
+	if player.mount_id != "":
+		lines += "[color=#%s]%s[/color]  +%d kg\n" % [g, Content.mount_name(player.mount_id), int(Content.MOUNTS[player.mount_id]["carry"])]
+	else:
+		lines += "[color=#%s]Aucune monture équipée[/color]\n" % g
+	lines += "Au-delà de 100 %, tu ralentis (vitesse ×%.2f)." % player.load_speed_factor()
+	return lines
+
+
+func _on_collection_changed() -> void:
+	var t := player.title_text()
+	var shown := "« %s »" % t if t != "" else ""
+	if _portrait_title:
+		_portrait_title.text = shown
+	if _inv_title:
+		_inv_title.text = shown
+	if _preview and _preview.hero and GameData.selected_skin != str(_preview.get_meta("skin", "")):
+		_preview.setup(GameData.selected_hero)
+		_preview.set_meta("skin", GameData.selected_skin)
+		_preview.show_weapon(player.equipment["weapon"] != "")
+	if _collection_view and _collection_view.visible:
+		_refresh_collection()
+
+
+func _refresh_collection() -> void:
+	_clear(_collection_list)
+	if _inv_tab == "skins":
+		_collection_list.add_child(_collection_row("", "Tenue de base", "La tenue de ta classe.", "", {}, true,
+			player.active_skin == "", func(): player.wear_skin("")))
+		for id in Content.SKINS:
+			var info: Dictionary = Content.SKINS[id]
+			var skin_id: String = id
+			_collection_list.add_child(_collection_row("skin_" + id, info["name"], info["desc"], info["source"],
+				player.skins.get(id, {}), player.skins.has(id), player.active_skin == id, func(): player.wear_skin(skin_id)))
+	else:
+		for id in Content.TITLES:
+			var info: Dictionary = Content.TITLES[id]
+			var title_id: String = id
+			_collection_list.add_child(_collection_row("", "« %s »" % info["name"], info["desc"], info["source"],
+				player.titles.get(id, {}), player.titles.has(id), player.active_title == id, func(): player.set_title(title_id)))
+
+
+func _collection_row(icon: String, title: String, desc: String, source: String, date: Dictionary, owned: bool,
+		active: bool, on_use: Callable) -> Control:
+	var row := PanelContainer.new()
+	var style := _flat_style(Color(0.12, 0.1, 0.09, 0.95) if owned else Color(0.07, 0.065, 0.06, 0.9), 7.0)
+	style.border_color = GOLD if active else (GOLD_DARK if owned else Color(0.2, 0.18, 0.16))
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(4)
+	row.add_theme_stylebox_override("panel", style)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	if icon != "":
+		var tex := TextureRect.new()
+		tex.texture = load("res://assets/icons/items/%s.png" % icon) as Texture2D
+		tex.custom_minimum_size = Vector2(52, 52)
+		tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		if not owned:
+			tex.modulate = Color(0.25, 0.25, 0.28)
+		h.add_child(tex)
+	var text := VBoxContainer.new()
+	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text.add_theme_constant_override("separation", 0)
+	text.add_child(_label(title, 15, GOLD if owned else TEXT_DIM))
+	var d := _label(desc, 11, TEXT_DIM)
+	d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	d.custom_minimum_size.x = 180
+	text.add_child(d)
+	if owned and not date.is_empty():
+		text.add_child(_label("Obtenu le " + Content.date_text(date), 11, Color(0.6, 0.85, 1.0)))
+	elif not owned:
+		text.add_child(_label("🔒 " + source, 11, Color(0.75, 0.6, 0.5)))
+	h.add_child(text)
+	if owned:
+		var b := _button("Actif" if active else "Choisir", func():
+			on_use.call()
+			Sfx.play("click"), Vector2(76, 32), not active)
+		b.disabled = active
+		h.add_child(b)
+	row.add_child(h)
+	return row
 
 
 func _grid(on_click: Callable, cell_size := SLOT_SIZE) -> GridContainer:

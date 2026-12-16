@@ -41,6 +41,20 @@ func _run() -> void:
 	_check(player.quest_state("ane") == "ready", "quête de l'âne prête")
 	player.turn_in_quest("ane")
 	_check(player.mounts.has("ane") and player.silver == 200, "âne gagné avec 150 pièces")
+	_check(player.equipment["mount"] == "mount_ane" and player.mount_id == "ane", "l'âne est un objet, équipé dans l'emplacement Monture")
+	_check(player.titles.has("cavalier"), "titre « Cavalier » à la première monture")
+	# Poids : l'âne ajoute 250 kg, la surcharge ralentit
+	var cap := player.carry_capacity()
+	player.unequip("mount")
+	_check(player.inventory.count("mount_ane") == 1 and player.mount_id == "" and is_equal_approx(cap - player.carry_capacity(), 250.0),
+		"déséquipée, la monture revient dans le sac (-250 kg)")
+	player.equip("mount_ane")
+	_check(player.mount_id == "ane" and is_equal_approx(player.carry_capacity(), cap), "rééquipée : +250 kg")
+	var light := player.speed_multiplier()
+	player.inventory.add("stone_4", 200)
+	_check(player.load_ratio() > 1.0 and player.speed_multiplier() < light * 0.9, "surchargé : plus lent")
+	player.inventory.remove("stone_4", 200)
+	_check(is_equal_approx(player.speed_multiplier(), light), "vitesse normale une fois allégé")
 	# En selle : plus rapide, tombe quand on est touché
 	var before := player.speed_multiplier()
 	_check(player.mount_up(), "monter sur l'âne")
@@ -60,9 +74,20 @@ func _run() -> void:
 	_check(not player.open_advent(1, dec10), "une case ne s'ouvre qu'une fois")
 	_check(not player.open_advent(3, {"year": 2026, "month": 11, "day": 30}), "fermé hors de décembre")
 	_check(player.open_advent(24, {"year": 2026, "month": 12, "day": 24}) and player.mounts.has("renne"), "renne le 24 décembre")
+	_check(player.inventory.count("mount_renne") == 1 and player.mount_id == "cheval", "le renne arrive dans le sac")
+	_check(player.skins.has("pere_noel") and Content.date_text(player.skins["pere_noel"]) == "24 décembre 2026", "skin Père Noël daté du 24 décembre 2026")
+	_check(player.titles.has("esprit_noel") and player.title_text() != "", "titre « Esprit de Noël »")
+	player.wear_skin("pere_noel")
+	await physics_frame
+	_check(player.active_skin == "pere_noel" and GameData.hero_model_path(GameData.selected_hero).ends_with("_santa.glb"), "porter le skin")
+	player.set_title("esprit_noel")
+	_check(player._nameplate.text.contains("Esprit de Noël"), "titre affiché sous le nom")
 	# Sauvegarde
 	var data := player.to_save()
 	_check(data["silver"] == player.silver and data["mounts"].size() == 3 and data["advent"].size() == 2, "sauvegarde argent, montures, calendrier")
+	_check(data["skins"].has("pere_noel") and data["active_title"] == "esprit_noel" and data["equipment"]["mount"] == "mount_cheval",
+		"sauvegarde skins, titres, monture équipée")
+	player.wear_skin("")
 	# Donjon
 	player.health.reset()
 	main.enter_dungeon("grotte")
@@ -87,7 +112,7 @@ func _run() -> void:
 	_check(dungeon.find_children("*", "Portal", true, false).size() == 1, "portail de sortie ouvert")
 	main.leave_dungeon()
 	await physics_frame
-	_check(main.dungeon == null and player.in_dungeon == "" and player.global_position.distance_to(main.PORTAL_SPOT) < 6.0, "retour en ville près du portail")
+	_check(main.dungeon == null and player.in_dungeon == "" and player.global_position.distance_to(main.portal_spot()) < 6.0, "retour en ville près du portail")
 	print("RÉSULTAT : ", "ÉCHEC" if failed else "OK")
 	quit(1 if failed else 0)
 
